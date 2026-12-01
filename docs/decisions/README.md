@@ -16,6 +16,7 @@ These files record what Max agreed on 15 November 2026. They are read-only for A
 | [0010](0010-file-storage.md) | File storage |
 | [0011](0011-patient-index.md) | Patient index, portal, third-party access |
 | [0012](0012-ai-module.md) | AI module |
+| [0013](0013-package-naming-and-ci.md) | Package naming, CI host, security contact |
 
 ## Template for a new decision or proposal
 
