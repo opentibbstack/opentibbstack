@@ -1,0 +1,33 @@
+# Decisions
+
+These files record what Max agreed on 15 November 2026. They are read-only for AI coders. To change one, follow `AGENTS.md` section 7.
+
+| File | Topic |
+| --- | --- |
+| [0001](0001-stack-and-licence.md) | Stack, licence, UI |
+| [0002](0002-hosting.md) | Hosting and infrastructure |
+| [0003](0003-tenancy.md) | Tenancy |
+| [0004](0004-accounts-and-roles.md) | Accounts, roles, access |
+| [0005](0005-encryption-and-keys.md) | Encryption and keys |
+| [0006](0006-search-on-encrypted-data.md) | Search on encrypted data |
+| [0007](0007-audit-and-security-controls.md) | Audit and security controls |
+| [0008](0008-tenant-lifecycle.md) | Tenant states, exit, deletion |
+| [0009](0009-developer-layer.md) | Packaging, pages, modules, API, themes |
+| [0010](0010-file-storage.md) | File storage |
+| [0011](0011-patient-index.md) | Patient index, portal, third-party access |
+| [0012](0012-ai-module.md) | AI module |
+
+## Template for a new decision or proposal
+
+```
+# NNNN — Title
+
+Status: Proposed | Agreed
+Date:
+Affects: (decision files)
+
+## Decision
+## Why
+## Rules for coders
+## Consequences
+```

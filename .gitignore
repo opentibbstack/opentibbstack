@@ -1,0 +1,19 @@
+# IDE
+/.idea/
+*.iml
+
+# Claude Code personal files (shared settings in .claude/settings.json are committed)
+/.claude/settings.local.json
+CLAUDE.local.md
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Secrets, wherever they appear
+.env
+.env.local
+.env.production
+*.key
+*.pem

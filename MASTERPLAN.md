@@ -1,0 +1,394 @@
+# OpenTibbStack (OTS) — Masterplan
+
+Version 1.0, 15 November 2026. Owner: Max.
+
+This plan turns the agreed decisions in `docs/decisions/` into build phases. Every AI coder must read `AGENTS.md` first. Phases are built in order. A phase is finished only when every acceptance check passes and a human signs it off.
+
+## How to use this plan
+
+1. Pick the lowest-numbered phase that is not signed off.
+2. Break it into tasks no larger than one deliverable each.
+3. Give each task to an AI coder with: the phase number, the deliverable, and the decision files listed for that phase.
+4. The coder follows the workflow in `AGENTS.md` and reports with its template.
+5. At the end of the phase, run the phase review (below) before sign-off.
+
+### Phase review
+
+- All acceptance checks pass in CI.
+- A reviewer who did not write the code (a human, or a separate AI session with no access to the build conversation) checks the phase against `AGENTS.md` section 3.
+- Security-sensitive phases (1, 2, 3, 4, 6, 7, 9, 10) also get a focused security review: tenant isolation, access control, data leakage, key handling.
+- Max signs off. The sign-off is recorded in the table at the end of this file.
+
+## Fixed foundations
+
+| Item | Decision | Decision file |
+| --- | --- | --- |
+| Framework | Laravel 13 on PHP 8.4 | 0001 |
+| Licence | MPL 2.0 | 0001 |
+| Database | MySQL 8.4 LTS only in v1 | 0001 |
+| Hosting | Ubuntu LTS, app server and DB server on a private network | 0002 |
+| UI | Blade, Livewire, Tailwind, Alpine, own component set | 0001 |
+| Tenancy | One database per tenant, subdomain per tenant, spatie/laravel-multitenancy v4 | 0003 |
+| Packaging | Composer packages plus a thin app skeleton | 0009 |
+
+## Release map
+
+| Release | Phases | Contents |
+| --- | --- | --- |
+| v1.0 | 0 to 5 | Tenancy, accounts and roles, encryption, audit, procedural pages, admin screens |
+| v1.1 | 6 | Module system and API |
+| v1.2 | 7 and 8 | File storage, tenant exit archive |
+| v1.3 | 9 | Patient index, patient portal, third-party access |
+| v1.4 | 10 | AI module |
+
+---
+
+## Phase 0 — Foundations
+
+**Goal:** a repo where every later task is checked automatically.
+
+**Decision files:** 0001, 0009.
+
+**Deliverables**
+1. Monorepo with the layout in `AGENTS.md` section 9.
+2. Thin Laravel 13 skeleton app that loads the core package.
+3. Full check command (one command) that runs: code style check, static analysis at a strict level, the test suite, and architecture tests.
+4. Architecture tests that enforce: landlord and tenant models never mix, modules never import core internals, no direct use of cryptographic primitives outside the encryption service, no raw SQL concatenation patterns.
+5. CI pipeline that runs the full check command on every push and blocks merging on failure.
+6. Dependency audit in CI (known-vulnerability scan for Composer and npm).
+7. `SECURITY.md` (how to report a vulnerability), `CONTRIBUTING.md`, `CHANGELOG.md`, MPL 2.0 `LICENSE` and file header.
+8. Local development guide, including wildcard subdomains for tenants.
+
+**Acceptance checks**
+- A fresh clone installs and passes the full check command with one documented sequence of commands.
+- A deliberately wrong commit (for example a tenant model importing a landlord model) fails CI.
+- Every framework source file has the MPL 2.0 header, checked automatically.
+
+**Out of scope:** any feature code.
+
+---
+
+## Phase 1 — Tenancy
+
+**Goal:** tenants exist, are isolated, and can be created, suspended and resolved by subdomain.
+
+**Decision files:** 0003, 0008, 0002.
+
+**Deliverables**
+1. Landlord database with a tenants table: name, subdomain, database name, state, key reference.
+2. Tenant resolution by subdomain. Unknown subdomains get a neutral not-found page.
+3. Reserved subdomain list (for example `admin`, `api`, `auth`, `www`, `my`) that cannot be used as tenant names.
+4. Tenant creation command: creates the database, a MySQL user that can reach only that database, runs tenant migrations, seeds defaults. Fails cleanly and rolls back on error.
+5. Per-tenant switching tasks for: database connection, cache, sessions, queues, file storage paths.
+6. Tenant-aware queued jobs and scheduled commands, plus a helper to run code for each tenant.
+7. Tenant states: `active`, `read-only`, `suspended`, `exited`.
+   - `read-only`: every state-changing request is refused with a clear message.
+   - `suspended`: a notice page; no logins, no API, no background jobs.
+   - `exited`: no access except the platform admin's exit tools.
+8. Platform-admin commands to change a tenant's state, with a required reason.
+9. Tenant-isolation test suite used by all later phases.
+
+**Acceptance checks**
+- Creating two tenants gives two databases, two MySQL users, and each user is refused on the other's database.
+- A request on tenant A's subdomain can never read tenant B's rows, cache entries, session, queued job data or files. Each has a test.
+- A queued job dispatched in tenant A runs in tenant A after a worker restart.
+- In `read-only`, a write attempt through the UI, a procedural page and a model call all fail.
+- In `suspended`, login, API and scheduled jobs are all refused.
+- Reserved subdomains are refused at creation.
+
+**Out of scope:** user accounts, exit archive (Phase 8).
+
+---
+
+## Phase 2 — Accounts, roles and access
+
+**Goal:** one identity per person, access set per tenant, deny by default.
+
+**Decision files:** 0004, 0007.
+
+**Deliverables**
+1. Central identity in the landlord database: logins, credentials, MFA, account type, tenant memberships.
+2. Account types: `platform admin`, `practice user`, `patient`, `third party`. Patient and third-party types are created now but get their screens in Phase 9.
+3. Central sign-in on one domain, then a handoff token to the tenant subdomain. The token is single-use, short-lived, and bound to one user and one tenant.
+4. Tenant picker for users who belong to several tenants.
+5. MFA: time-based codes and passkeys. Mandatory for practice users and platform admins. Recovery codes.
+6. Roles and permissions stored in each tenant database.
+7. Built-in tenant roles: `Doctor`, `Staff`, `Tenant Admin`.
+8. Custom roles created by copying a base role and adjusting its permissions.
+9. Permission registry: core and (later) modules register their permissions in code.
+10. Deny-by-default enforcement for routes, Livewire actions and (Phase 5) procedural pages.
+11. User suspension: central (all tenants) or one tenant membership.
+12. Impersonation by platform admins: reason required, visible banner, one-click exit, logged under both identities.
+13. Session security: idle timeout, absolute timeout, re-authentication for sensitive actions, sign-out everywhere.
+14. Login protection: rate limiting, lockout, password rules, breached-password check if a suitable approved package exists.
+
+**Acceptance checks**
+- One user holds different roles in two tenants and sees only what each role allows.
+- A route with no declared permission is refused, and CI fails if such a route exists.
+- A handoff token cannot be used twice, after expiry, by another user or on another tenant.
+- A practice user without MFA cannot reach tenant data.
+- A centrally suspended user is refused everywhere. A tenant-suspended user is refused only there.
+- Impersonation without a reason is refused. The banner shows on every page while impersonating.
+- A copied role starts with the base role's permissions and can be changed without affecting the base role.
+
+**Out of scope:** field-level permissions and break-glass (Phase 4), patient portal (Phase 9).
+
+---
+
+## Phase 3 — Encryption and search
+
+**Goal:** a stolen database or backup holds no readable personal or clinical data, and staff can still search.
+
+**Decision files:** 0005, 0006.
+
+**Deliverables**
+1. Key hierarchy: one master key on the app server outside the web root, one data key per tenant wrapped by the master key, one platform key for central data. Keys are versioned.
+2. Encryption service: the only code allowed to encrypt or decrypt.
+3. Field classification on every model: `encrypted`, `encrypted + searchable`, `plain`. Unclassified columns are encrypted. A checker fails CI when a `plain` column has no justification.
+4. Encrypted attribute support for models and for the procedural DB helpers.
+5. Hashed index for exact-match search on `encrypted + searchable` fields.
+6. In-memory search service on the app server for partial name search, rebuilt when data changes, never written to disk in readable form.
+7. Benchmark of the in-memory search with 100,000 records in one tenant, with results recorded in `docs/`.
+8. Key rotation command (new key version, re-encrypt in the background, resumable).
+9. Key backup and restore procedure, kept separate from data backups, with a tested restore drill.
+10. Server hardening guide: DB server reachable only from the app server, disk encryption, encrypted backups, per-tenant DB users.
+
+**Acceptance checks**
+- A raw dump of a tenant database contains no readable value from any field classified as encrypted. An automated test scans the dump for seeded plaintext.
+- Tenant A's key cannot decrypt tenant B's data.
+- Exact-match search finds a record by ID number, email and phone without decrypting other rows.
+- Partial name search returns correct results, and the benchmark result at 100,000 records is recorded. If it misses the agreed response time, stop and raise a proposal for the search-service fallback.
+- Key rotation completes on a seeded tenant with no data loss and can resume after being interrupted.
+- Restoring keys from the key backup onto a clean server makes a restored database readable.
+- No decrypted personal data appears in application logs during the test suite. An automated test checks this.
+
+**Open point for this phase:** the acceptable search response time is not yet set. Ask Max before running the benchmark.
+
+**Out of scope:** file encryption (Phase 7), separate key server (future).
+
+---
+
+## Phase 4 — Audit and security controls
+
+**Goal:** every action is traceable and tampering is detectable.
+
+**Decision files:** 0007.
+
+**Deliverables**
+1. Append-only audit log in each tenant database, and a central log for sign-in events and platform-admin actions.
+2. Hash chain: each entry includes a hash of the previous entry, so removal or change is detectable.
+3. Entry fields: user, role, tenant, impersonator if any, IP address, device and browser, session, time, action, record affected, old and new values (encrypted), reason where required.
+4. Automatic audit for model changes, and an explicit audit helper for reads and custom actions.
+5. Read auditing for patient data.
+6. Chain verification command and a scheduled verification with an alert on failure.
+7. Audit viewer for tenant admins (their tenant) and platform admins (central log), with filters.
+8. Field-level permissions: a role can be denied specific fields.
+9. Break-glass access: optional per tenant, inside one tenant only, reason required, time-limited, tenant admin alerted.
+10. Security dashboard: flags weak configuration (for example MFA not enforced, debug mode on, overdue key rotation, failed chain verification).
+
+**Acceptance checks**
+- Changing or deleting one audit row by hand makes the verification command fail and names the break point.
+- The application database user cannot update or delete audit rows.
+- Every action listed in `AGENTS.md` rules 18 and 19 produces an entry. Each has a test.
+- An impersonated action records both identities.
+- A role denied a field cannot read it through the UI, a procedural page or a model call.
+- Break-glass without a reason is refused, expires on time, and alerts the tenant admin.
+
+**Out of scope:** patient-visible access log (Phase 9).
+
+---
+
+## Phase 5 — Developer layer and admin screens
+
+**Goal:** a developer can build a secure page in MVC or procedural PHP with a few lines.
+
+**Decision files:** 0009, 0001.
+
+**Deliverables**
+1. Procedural pages: files in a `pages/` folder served through the Laravel pipeline, never reachable directly. Each page declares its permission in one line at the top.
+2. Helper functions for procedural code: current tenant, current user, permission check, DB access with bound parameters, encrypted field access, audit, CSRF, redirects, flash messages.
+3. OTS component set: layout, navigation, buttons, forms, tables, modals, alerts, pagination.
+4. Theme layer: a theme is a set of Blade layouts and Tailwind tokens. One default theme.
+5. Platform-admin screens: tenants (create, change state), central users, central audit, security dashboard.
+6. Tenant-admin screens: users and memberships, roles and permissions, audit viewer, tenant settings.
+7. User screens: profile, password, MFA, sessions.
+8. Scaffolding commands: new procedural page, new MVC page, new permission.
+9. Developer documentation: getting started, building a page both ways, security rules.
+
+**Acceptance checks**
+- A procedural page with no declared permission is refused, and CI fails if one exists.
+- A procedural page requested by its file path directly returns not found.
+- A scaffolded page (both styles) works, enforces its permission, writes audit entries and passes the tenant-isolation test without further edits.
+- No admin screen loads third-party assets. An automated test checks this.
+- A second theme can be switched on by configuration without changing page code.
+
+**v1.0 release gate:** phases 0 to 5 signed off, an external or independent security review done, upgrade and backup guides written.
+
+---
+
+## Phase 6 — Module system and API
+
+**Goal:** features can be added as modules and used by any app, and apps can use one framework-level API.
+
+**Decision files:** 0009.
+
+**Deliverables**
+1. Module contract: manifest (name, version, required core version), service provider, permissions, landlord and tenant migrations, settings, exit exporter.
+2. Module discovery through Composer, and per-tenant enable and disable.
+3. Module scaffolding command that generates a module with the security wiring and tests in place.
+4. API version 1: token-based, tenant-scoped, same permissions as the UI, rate-limited, every call audited.
+5. API tokens with scopes, expiry and revocation, managed by tenant admins.
+6. API documentation generated from code.
+7. A small example module used in tests and docs.
+
+**Acceptance checks**
+- A module disabled for a tenant exposes no routes, pages, permissions or API endpoints there.
+- A module without an exit exporter or without tests fails CI.
+- An API token for tenant A is refused on tenant B.
+- An API call without the needed permission is refused, and both the refusal and successful calls are audited.
+- Removing the example module leaves core working and CI passing.
+
+---
+
+## Phase 7 — File storage module
+
+**Goal:** encrypted file storage per practice and per patient.
+
+**Decision files:** 0010.
+
+**Deliverables**
+1. Storage module using S3-compatible object storage through Laravel's storage layer.
+2. Folder layout per tenant, with practice-level and per-patient folders.
+3. Files encrypted with the tenant key before upload. Stored names reveal nothing about the patient.
+4. Download only through the app, with a permission check and an audit entry. No public or long-lived links.
+5. Upload validation: type, size, and content checks.
+6. Exit exporter for stored files.
+
+**Acceptance checks**
+- An object fetched straight from the storage bucket is unreadable and its name contains no personal data.
+- A user without permission cannot download a file, including by guessing identifiers.
+- Tenant A cannot reach tenant B's files.
+- Every upload, download and delete is audited.
+
+---
+
+## Phase 8 — Tenant exit
+
+**Goal:** a practice that leaves gets a complete, usable copy of its data.
+
+**Decision files:** 0008.
+
+**Deliverables**
+1. Exit workflow: move the tenant to `read-only`, run every enabled module's exporter, build the archive, record the handover.
+2. Archive contents: all data in open formats, all stored files, and a simple offline read-only viewer.
+3. Archive protection: encrypted, with the secret handed over separately.
+4. Deletion procedure: manual, two-person, logged, only after export and a grace period. No crypto-shredding.
+
+**Acceptance checks**
+- The archive from a seeded tenant, opened on a machine with no network, shows every patient, record and file through the viewer.
+- Record counts in the archive match the tenant database for every exported table.
+- An exit run with a module that has no exporter is refused.
+- Deletion cannot be started by one person alone.
+
+**Open point for this phase:** the length of the grace period is not yet set. Ask Max.
+
+---
+
+## Phase 9 — Patient index, portal and third-party access
+
+**Goal:** a shared, versioned patient demographic record across practices, with the patient in control.
+
+**Decision files:** 0011.
+
+**Deliverables**
+1. Patient index module with a central patient database: demographics, contact details, medical aid membership. Nothing clinical or billing.
+2. Generated UID for every patient: nine characters in three groups, no look-alike characters, random, check digit.
+3. ID number and passport number as attributes. File number unique per patient per practice, format set by each practice, manual entry allowed.
+4. Versioned central record: never overwritten. Each tenant keeps its own copy and the version it holds.
+5. Pull-through at patient creation only:
+   - Staff enter ID or passport number and surname.
+   - If both match, the screen says only that details are on file. Other practices are never named.
+   - Central details can be viewed and brought in only after the file is created.
+6. "Update available" review for linked practices: field-by-field comparison, accept all, some or none. Applies to practice edits and patient edits.
+7. Patient portal on its own subdomain: sign in, view and edit demographics, see which practices are linked, see the access log, dispute a link.
+8. Patient notification by SMS or email when a practice creates a file.
+9. Third-party access: the patient invites a third party, who registers and is linked. Each practice sets what its patients may share. Within that, the patient sets scope and expiry and can delink at any time. Platform admins can view and remove links.
+10. Abuse alerts: staff who create then delete files, or trigger many matches.
+11. Audited merge tool for duplicate patients.
+12. Data model aligned with the FHIR Patient resource.
+
+**Acceptance checks**
+- No screen or API lets staff search or browse the central database.
+- A number-only match, or a surname-only match, shows no hint.
+- Before the file is created, no central detail is returned to the browser. A test inspects the response.
+- A practice edit creates a new central version and does not change any other practice's copy until that practice accepts.
+- A third party sees only what both the practice setting and the patient's choice allow, and nothing after expiry or delinking.
+- Every central read and write appears in the patient-visible access log.
+- A merge can be traced and reversed from the audit trail.
+
+**Gate before this phase starts:** Max has the legal check on the POPIA basis for sharing demographics between practices.
+
+---
+
+## Phase 10 — AI module
+
+**Goal:** AI features available to any app through one interface, under the same security rules as a user.
+
+**Decision files:** 0012.
+
+**Deliverables**
+1. AI module built on Laravel 13's AI SDK, behind one framework interface: transcribe, analyse, generate.
+2. Swappable providers, including self-hosted models, configured per tenant and per feature.
+3. Per-tenant toggle for sending patient data to outside providers.
+4. AI acts with the calling user's permissions and never more.
+5. Every AI call audited: who, feature, provider, records involved.
+6. Usage metering per tenant.
+7. AI output saved as a draft that a human confirms before it enters a clinical record.
+
+**Acceptance checks**
+- With the outside-provider toggle off, no request containing patient data leaves the server. A test asserts this with a fake provider.
+- An AI request cannot return data the calling user has no permission to read.
+- AI output cannot be written to a clinical record without a recorded human confirmation.
+- Usage totals per tenant match the audited calls.
+
+**Gate before this phase starts:** Max has the legal check on sending patient data to outside AI providers, and has decided whether the toggle starts off or on.
+
+---
+
+## Long-term maintenance
+
+- **Versioning:** semantic versioning for core and each module. Public contracts change only in a major version.
+- **Laravel upgrades:** plan one Laravel major upgrade a year. Laravel 13 gets security fixes until 17 March 2028.
+- **Deprecations:** a contract is marked deprecated for at least one minor release before removal.
+- **Security fixes:** released for the current and previous minor version. Process in `SECURITY.md`.
+- **Changelog:** every release lists changes, migrations and upgrade steps.
+- **Dependencies:** reviewed at each release. New ones need approval (`AGENTS.md` rule 4).
+
+## Open items
+
+| Item | Owner | Needed before |
+| --- | --- | --- |
+| Name availability: Packagist vendor, GitHub organisation, domain, trademark | Max | Phase 0 package naming |
+| Acceptable search response time for the benchmark | Max | Phase 3 |
+| Benchmark in-memory search at 100,000 patients per tenant | Build | Phase 3 sign-off |
+| Grace period before tenant deletion | Max | Phase 8 |
+| Legal check: sharing demographics between practices (POPIA) | Max | Phase 9 |
+| Legal check: patient data to outside AI providers | Max | Phase 10 |
+| Outside-AI toggle default for a new tenant | Max | Phase 10 |
+| Choice of packages for roles and permissions, field encryption and passkeys | Build proposes, Max approves | Phases 2 and 3 |
+
+## Sign-off record
+
+| Phase | Signed off by | Date | Notes |
+| --- | --- | --- | --- |
+| 0 | | | |
+| 1 | | | |
+| 2 | | | |
+| 3 | | | |
+| 4 | | | |
+| 5 | | | |
+| 6 | | | |
+| 7 | | | |
+| 8 | | | |
+| 9 | | | |
+| 10 | | | |
