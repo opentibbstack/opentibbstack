@@ -1,0 +1,94 @@
+# Review everything Claude changed since the last commit, before you commit it.
+# Run from the repo root:
+#   powershell -ExecutionPolicy Bypass -File scripts\review-task.ps1
+
+$script:flags = 0
+function Head($m) { Write-Host "`n== $m" -ForegroundColor Cyan }
+function Flag($m) { Write-Host "[CHECK] $m" -ForegroundColor Yellow; $script:flags++ }
+function Ok($m)   { Write-Host "[OK]    $m" -ForegroundColor Green }
+
+$root = Split-Path $PSScriptRoot -Parent
+Set-Location $root
+
+# --- 1. What changed ---
+Head "Changed files (compare with the plan Claude showed you)"
+$status = @(git status --porcelain)
+if ($status.Count -eq 0) { Ok "Nothing changed since the last commit"; exit 0 }
+$status | ForEach-Object { Write-Host "  $_" }
+
+$changed   = @(git diff --name-only HEAD)
+$untracked = @(git ls-files --others --exclude-standard)
+$all       = @($changed + $untracked | Where-Object { $_ } | Select-Object -Unique)
+
+# --- 2. Files Claude should not touch ---
+Head "Protected files"
+$protected = '^(AGENTS\.md|CLAUDE\.md|MASTERPLAN\.md|docs/decisions/0.*\.md|\.claude/.*|\.github/.*|.*phpstan.*\.neon.*|.*deptrac.*\.ya?ml|.*pint\.json|.*phpunit\.xml.*|scripts/.*)$'
+$hits = @($all | Where-Object { $_ -match $protected })
+if ($hits.Count) { $hits | ForEach-Object { Flag "Protected file changed: $_ (was this in the approved plan?)" } }
+else { Ok "No protected files changed" }
+
+# --- 3. Dependencies ---
+Head "Dependencies"
+$composerFiles = @($all | Where-Object { $_ -match 'composer\.json$|package\.json$' })
+if ($composerFiles.Count) {
+    foreach ($f in $composerFiles) {
+        $added = @(git diff HEAD -- $f | Where-Object { $_ -match '^\+\s*"[a-z0-9_.\-]+/[a-z0-9_.\-]+"\s*:' })
+        if ($added.Count) { $added | ForEach-Object { Flag "New or changed dependency in ${f}: $($_.Substring(1).Trim())" } }
+    }
+} else { Ok "No composer.json or package.json changes" }
+
+# --- 4. Deleted tests ---
+Head "Tests"
+$deleted = @(git diff --name-only --diff-filter=D HEAD | Where-Object { $_ -match 'tests?/|Test\.php$' })
+if ($deleted.Count) { $deleted | ForEach-Object { Flag "Test file deleted: $_" } } else { Ok "No test files deleted" }
+
+# --- 5. Risky lines added ---
+Head "Risky lines added"
+$patterns = @(
+    @{ re = '->skip\(|markTestSkipped|->todo\(';                         why = 'Skipped test (rule 27)' },
+    @{ re = '@phpstan-ignore|ignoreErrors|baseline';                     why = 'Static analysis suppressed (rule 27)' },
+    @{ re = 'DB::raw|whereRaw|selectRaw|orderByRaw|havingRaw|DB::statement|unprepared'; why = 'Raw SQL (rule 21)' },
+    @{ re = '\{!!';                                                      why = 'Unescaped Blade output (rule 22)' },
+    @{ re = '\b(dd|dump|var_dump|print_r|eval|exec|shell_exec|system|passthru)\s*\('; why = 'Debug or shell call (rule 11)' },
+    @{ re = '\b(openssl_|sodium_|mcrypt_)';                              why = 'Direct crypto call (rule 14)' },
+    @{ re = '\b(rand|mt_rand|uniqid|md5|sha1)\s*\(';                     why = 'Weak randomness or hash' },
+    @{ re = '\.env\b';                                                   why = 'Mentions .env' },
+    @{ re = 'https?://(?!mozilla\.org|github\.com/opentibbstack)';       why = 'External URL (check it)' }
+)
+
+$addedLines = @()
+$addedLines += @(git diff -U0 HEAD | Where-Object { $_ -match '^\+[^+]' } | ForEach-Object { $_.Substring(1) })
+foreach ($f in $untracked) {
+    if ((Test-Path $f -PathType Leaf) -and ($f -notmatch '\.(png|jpg|ico|lock)$')) {
+        $addedLines += @(Get-Content $f -ErrorAction SilentlyContinue | ForEach-Object { $_ })
+    }
+}
+$anyRisk = $false
+foreach ($p in $patterns) {
+    $m = @($addedLines | Where-Object { $_ -match $p.re })
+    if ($m.Count) {
+        $anyRisk = $true
+        Flag "$($p.why): $($m.Count) line(s)"
+        $m | Select-Object -First 5 | ForEach-Object { Write-Host "          $($_.Trim())" }
+    }
+}
+if (-not $anyRisk) { Ok "No risky patterns in added lines" }
+
+# --- 6. Run the checks yourself ---
+Head "Checks (run here, not taken from Claude's report)"
+Push-Location (Join-Path $root 'skeleton')
+$hasCheck = (Get-Content composer.json -Raw) -match '"check"\s*:'
+if ($hasCheck) { & composer check; $code = $LASTEXITCODE }
+else {
+    & php artisan test; $code = $LASTEXITCODE
+    if ($code -eq 0) { & vendor\bin\pint --test; $code = $LASTEXITCODE }
+}
+Pop-Location
+if ($code -eq 0) { Ok "Checks passed" } else { Flag "Checks FAILED (exit code $code)" }
+
+Write-Host ""
+if ($script:flags -eq 0) {
+    Write-Host "Nothing flagged. Skim the diff in PhpStorm, then commit." -ForegroundColor Green
+} else {
+    Write-Host "$($script:flags) item(s) to look at before committing." -ForegroundColor Yellow
+}
