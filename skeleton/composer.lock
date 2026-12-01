@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "644982d61768dde4b68efe594e5b406d",
+    "content-hash": "254718c748eff4c3a33b0acaf6a233b1",
     "packages": [
         {
             "name": "brick/math",
@@ -2554,6 +2554,82 @@
                 }
             ],
             "time": "2026-11-07T03:57:16+00:00"
+        },
+        {
+            "name": "opentibbstack/core",
+            "version": "dev-main",
+            "dist": {
+                "type": "path",
+                "url": "../packages/core",
+                "reference": "c66c0643ed753f6a9fd759c38c494c6616db91e5"
+            },
+            "require": {
+                "illuminate/support": "^13",
+                "php": "^8.4"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "OpenTibbStack\\Core\\": "src/"
+                }
+            },
+            "autoload-dev": {
+                "psr-4": {
+                    "OpenTibbStack\\Core\\Tests\\": "tests/"
+                }
+            },
+            "license": [
+                "MPL-2.0"
+            ],
+            "description": "The OpenTibbStack framework core: tenancy, accounts, encryption, audit and the developer layer.",
+            "keywords": [
+                "laravel",
+                "medical",
+                "multi-tenant",
+                "opentibbstack"
+            ],
+            "transport-options": {
+                "relative": true
+            }
+        },
+        {
+            "name": "opentibbstack/ui",
+            "version": "dev-main",
+            "dist": {
+                "type": "path",
+                "url": "../packages/ui",
+                "reference": "9a6690995d481feccb596d523378bc91a01f581f"
+            },
+            "require": {
+                "illuminate/support": "^13",
+                "opentibbstack/core": "@dev",
+                "php": "^8.4"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "OpenTibbStack\\Ui\\": "src/"
+                }
+            },
+            "autoload-dev": {
+                "psr-4": {
+                    "OpenTibbStack\\Ui\\Tests\\": "tests/"
+                }
+            },
+            "license": [
+                "MPL-2.0"
+            ],
+            "description": "The OpenTibbStack component set and theme layer: Blade, Livewire, Tailwind and Alpine components for core admin screens.",
+            "keywords": [
+                "blade",
+                "components",
+                "laravel",
+                "livewire",
+                "opentibbstack"
+            ],
+            "transport-options": {
+                "relative": true
+            }
         },
         {
             "name": "phpoption/phpoption",
@@ -9770,7 +9846,10 @@
     ],
     "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": {},
+    "stability-flags": {
+        "opentibbstack/core": 20,
+        "opentibbstack/ui": 20
+    },
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {

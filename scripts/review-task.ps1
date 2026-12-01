@@ -29,13 +29,48 @@ else { Ok "No protected files changed" }
 
 # --- 3. Dependencies ---
 Head "Dependencies"
-$composerFiles = @($all | Where-Object { $_ -match 'composer\.json$|package\.json$' })
-if ($composerFiles.Count) {
-    foreach ($f in $composerFiles) {
-        $added = @(git diff HEAD -- $f | Where-Object { $_ -match '^\+\s*"[a-z0-9_.\-]+/[a-z0-9_.\-]+"\s*:' })
-        if ($added.Count) { $added | ForEach-Object { Flag "New or changed dependency in ${f}: $($_.Substring(1).Trim())" } }
+function Get-Deps($json) {
+    $d = @{}
+    if (-not $json) { return $d }
+    try { $o = ($json -join "`n") | ConvertFrom-Json } catch { return $d }
+    foreach ($sec in 'require','require-dev','dependencies','devDependencies') {
+        if ($o.$sec) { $o.$sec.PSObject.Properties | ForEach-Object { $d["$($_.Name)"] = "$($_.Value) ($sec)" } }
     }
-} else { Ok "No composer.json or package.json changes" }
+    return $d
+}
+$depFiles = @($all | Where-Object { $_ -match '(^|/)(composer|package)\.json$' })
+$depChanges = 0
+foreach ($f in $depFiles) {
+    $before = Get-Deps (git show "HEAD:$f" 2>$null)
+    $after  = Get-Deps (Get-Content $f -ErrorAction SilentlyContinue)
+    foreach ($k in $after.Keys) {
+        if (-not $before.ContainsKey($k)) { Flag "Added in ${f}: $k $($after[$k])"; $depChanges++ }
+        elseif ($before[$k] -ne $after[$k]) { Flag "Changed in ${f}: $k $($before[$k]) -> $($after[$k])"; $depChanges++ }
+    }
+    foreach ($k in $before.Keys) {
+        if (-not $after.ContainsKey($k)) { Flag "Removed from ${f}: $k"; $depChanges++ }
+    }
+}
+$lockFiles = @($all | Where-Object { $_ -match '(^|/)composer\.lock$' })
+function Get-Locked($json) {
+    $d = @{}
+    if (-not $json) { return $d }
+    try { $o = ($json -join "`n") | ConvertFrom-Json } catch { return $d }
+    foreach ($pkg in @($o.packages) + @($o.'packages-dev')) { if ($pkg) { $d["$($pkg.name)"] = "$($pkg.version)" } }
+    return $d
+}
+foreach ($f in $lockFiles) {
+    $before = Get-Locked (git show "HEAD:$f" 2>$null)
+    $after  = Get-Locked (Get-Content $f -ErrorAction SilentlyContinue)
+    foreach ($k in $after.Keys) {
+        if (-not $before.ContainsKey($k)) { Flag "Installed (lock) ${f}: $k $($after[$k])"; $depChanges++ }
+        elseif ($before[$k] -ne $after[$k]) { Flag "Version changed (lock) ${f}: $k $($before[$k]) -> $($after[$k])"; $depChanges++ }
+    }
+    foreach ($k in $before.Keys) {
+        if (-not $after.ContainsKey($k)) { Flag "Uninstalled (lock) ${f}: $k"; $depChanges++ }
+    }
+}
+if ($depChanges -eq 0) { Ok "No dependency changes" }
 
 # --- 4. Deleted tests ---
 Head "Tests"
@@ -53,13 +88,15 @@ $patterns = @(
     @{ re = '\b(openssl_|sodium_|mcrypt_)';                              why = 'Direct crypto call (rule 14)' },
     @{ re = '\b(rand|mt_rand|uniqid|md5|sha1)\s*\(';                     why = 'Weak randomness or hash' },
     @{ re = '\.env\b';                                                   why = 'Mentions .env' },
-    @{ re = 'https?://(?!mozilla\.org|github\.com/opentibbstack)';       why = 'External URL (check it)' }
+    @{ re = 'https?://(?!mozilla\.org|github\.com/opentibbstack|getcomposer\.org/schema)'; why = 'External URL (check it)' }
 )
 
+# The review scripts contain these patterns themselves, so skip them.
+$skip = ':(exclude)scripts/review-task.ps1'
 $addedLines = @()
-$addedLines += @(git diff -U0 HEAD | Where-Object { $_ -match '^\+[^+]' } | ForEach-Object { $_.Substring(1) })
+$addedLines += @(git diff -U0 HEAD -- . $skip | Where-Object { $_ -match '^\+[^+]' } | ForEach-Object { $_.Substring(1) })
 foreach ($f in $untracked) {
-    if ((Test-Path $f -PathType Leaf) -and ($f -notmatch '\.(png|jpg|ico|lock)$')) {
+    if ((Test-Path $f -PathType Leaf) -and ($f -notmatch '\.(png|jpg|ico|lock)$') -and ($f -ne 'scripts/review-task.ps1')) {
         $addedLines += @(Get-Content $f -ErrorAction SilentlyContinue | ForEach-Object { $_ })
     }
 }
@@ -76,6 +113,11 @@ if (-not $anyRisk) { Ok "No risky patterns in added lines" }
 
 # --- 6. Run the checks yourself ---
 Head "Checks (run here, not taken from Claude's report)"
+if (-not (Get-Command php -ErrorAction SilentlyContinue)) {
+    Flag "php is not on PATH in this terminal; fix PATH, reopen the terminal, run this script again"
+    Write-Host "`n$($script:flags) item(s) to look at before committing." -ForegroundColor Yellow
+    exit 1
+}
 Push-Location (Join-Path $root 'skeleton')
 $hasCheck = (Get-Content composer.json -Raw) -match '"check"\s*:'
 if ($hasCheck) { & composer check; $code = $LASTEXITCODE }

@@ -10,4 +10,8 @@ These notes add to AGENTS.md. AGENTS.md wins if anything here conflicts with it.
 - Never read, print or edit any `.env` file. Ask the human for a config value if you need one.
 - Development runs on Windows; production runs on Ubuntu. Write code that works on both: forward slashes in paths, no Windows-only commands in project scripts, LF line endings.
 - Never commit or push. The human reviews and commits.
+- Create and change files only with the Edit and Write tools, never through shell scripts.
+- Never change AGENTS.md, CLAUDE.md, MASTERPLAN.md, decision files or `.claude/` settings. Propose changes in your report instead.
+- Ask before any network access other than Composer installing approved packages.
+- End every task with a list of every file you created, changed or deleted.
 - Development data is fake. Never ask for, paste or generate real patient data.

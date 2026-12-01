@@ -1,0 +1,3 @@
+# First-party modules live here, one Composer package each, named
+# opentibbstack/module-<name> with namespace OpenTibbStack\Modules\<Name>\
+# (decision 0013). The first module arrives in Phase 6.

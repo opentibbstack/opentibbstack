@@ -1,0 +1,12 @@
+# Store text with LF line endings so Windows development matches Ubuntu production.
+* text=auto eol=lf
+
+*.blade.php diff=html
+*.css diff=css
+*.md diff=markdown
+*.php diff=php
+
+# Not shipped in the Composer distribution.
+/tests export-ignore
+/.gitattributes export-ignore
+/.github export-ignore

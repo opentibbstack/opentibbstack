@@ -1,0 +1,27 @@
+{
+    "$schema": "https://getcomposer.org/schema.json",
+    "name": "opentibbstack/core",
+    "description": "The OpenTibbStack framework core: tenancy, accounts, encryption, audit and the developer layer.",
+    "type": "library",
+    "license": "MPL-2.0",
+    "keywords": ["opentibbstack", "laravel", "multi-tenant", "medical"],
+    "require": {
+        "php": "^8.4",
+        "illuminate/support": "^13"
+    },
+    "autoload": {
+        "psr-4": {
+            "OpenTibbStack\\Core\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "OpenTibbStack\\Core\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

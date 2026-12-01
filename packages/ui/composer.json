@@ -1,0 +1,28 @@
+{
+    "$schema": "https://getcomposer.org/schema.json",
+    "name": "opentibbstack/ui",
+    "description": "The OpenTibbStack component set and theme layer: Blade, Livewire, Tailwind and Alpine components for core admin screens.",
+    "type": "library",
+    "license": "MPL-2.0",
+    "keywords": ["opentibbstack", "laravel", "blade", "livewire", "components"],
+    "require": {
+        "php": "^8.4",
+        "illuminate/support": "^13",
+        "opentibbstack/core": "@dev"
+    },
+    "autoload": {
+        "psr-4": {
+            "OpenTibbStack\\Ui\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "OpenTibbStack\\Ui\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

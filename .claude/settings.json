@@ -20,12 +20,7 @@
     "ask": [
       "Bash(composer require *)",
       "Bash(composer remove *)",
-      "Bash(composer update *)",
-      "Bash(composer install *)",
-      "Bash(npm install *)",
-      "Bash(php artisan migrate *)",
-      "Bash(git add *)",
-      "Bash(git commit *)"
+      "Bash(npm install *)"
     ],
     "deny": [
       "Read(**/.env)",
@@ -36,7 +31,15 @@
       "Read(**/*.key)",
       "Read(**/*.pem)",
       "Read(**/storage/keys/**)",
+      "Edit(./AGENTS.md)",
+      "Edit(./CLAUDE.md)",
+      "Edit(./MASTERPLAN.md)",
+      "Edit(./docs/decisions/0*.md)",
+      "Edit(./.claude/**)",
+      "Bash(git commit *)",
       "Bash(git push *)",
+      "Bash(git reset *)",
+      "Bash(git checkout *)",
       "Bash(rm -rf *)",
       "Bash(php artisan migrate:fresh *)",
       "Bash(php artisan db:wipe *)",
