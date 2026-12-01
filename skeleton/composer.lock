@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "254718c748eff4c3a33b0acaf6a233b1",
+    "content-hash": "ba06be857034f03be02eb81739d0638e",
     "packages": [
         {
             "name": "brick/math",
@@ -2561,13 +2561,20 @@
             "dist": {
                 "type": "path",
                 "url": "../packages/core",
-                "reference": "c66c0643ed753f6a9fd759c38c494c6616db91e5"
+                "reference": "e0f51a1ef93e9d58f1e6ba6f0eaf1bedb5fc392f"
             },
             "require": {
                 "illuminate/support": "^13",
                 "php": "^8.4"
             },
             "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "OpenTibbStack\\Core\\CoreServiceProvider"
+                    ]
+                }
+            },
             "autoload": {
                 "psr-4": {
                     "OpenTibbStack\\Core\\": "src/"
@@ -9853,7 +9860,7 @@
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
-        "php": "^8.3"
+        "php": "^8.4"
     },
     "platform-dev": {},
     "plugin-api-version": "2.6.0"

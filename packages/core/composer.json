@@ -19,6 +19,13 @@
             "OpenTibbStack\\Core\\Tests\\": "tests/"
         }
     },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "OpenTibbStack\\Core\\CoreServiceProvider"
+            ]
+        }
+    },
     "config": {
         "sort-packages": true
     },
