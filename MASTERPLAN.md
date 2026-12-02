@@ -369,7 +369,10 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 
 | Item | Owner | Needed before |
 | --- | --- | --- |
-| Name availability: Packagist vendor, GitHub organisation, domain, trademark | Max | Phase 0 package naming |
+| ~~Name availability: Packagist vendor and GitHub organisation~~ Resolved by decision 0013 (2026-12-01) | Max | Done |
+| Domain registration and trademark check for "OpenTibbStack" | Max | v1.0 release |
+| Branch protection on `main`: require CI checks before merge | Max | Done when the repo goes public |
+| ~~Secrets scan of the full git history before going public~~ History checked 2026-12-02, no secrets found | Max | Done |
 | Acceptable search response time for the benchmark | Max | Phase 3 |
 | Benchmark in-memory search at 100,000 patients per tenant | Build | Phase 3 sign-off |
 | Grace period before tenant deletion | Max | Phase 8 |
@@ -377,12 +380,13 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 | Legal check: patient data to outside AI providers | Max | Phase 10 |
 | Outside-AI toggle default for a new tenant | Max | Phase 10 |
 | Choice of packages for roles and permissions, field encryption and passkeys | Build proposes, Max approves | Phases 2 and 3 |
+| Landlord and tenant migration folders (rule 23) | Build | Phase 1, first task |
 
 ## Sign-off record
 
 | Phase | Signed off by | Date | Notes |
 | --- | --- | --- | --- |
-| 0 | | | |
+| 0 | Max | 2026-12-02 | Full check passes (Pint, PHPStan max, Deptrac, Pest 102/102). CI proven to fail on a landlord/tenant mix (PR #1). Merge blocking enabled when the repo went public. Carry-over to Phase 1: landlord and tenant migration folders. |
 | 1 | | | |
 | 2 | | | |
 | 3 | | | |
