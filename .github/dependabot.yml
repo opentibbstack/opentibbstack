@@ -1,0 +1,20 @@
+# Dependabot keeps the SHA-pinned GitHub Actions in .github/workflows up to
+# date: it opens a pull request that moves the pin to the new commit SHA and
+# updates the version comment.
+#
+# GitHub Actions only. Composer and npm updates stay manual, because
+# AGENTS.md rule 4 requires human approval, with package, version, licence and
+# reason, before any Composer or npm dependency changes.
+
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    labels:
+      - dependencies
+      - github-actions

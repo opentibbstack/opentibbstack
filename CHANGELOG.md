@@ -34,6 +34,14 @@ Phase 0 — Foundations. Nothing released yet.
   skeleton is derived from.
 - `SECURITY.md` (GitHub private vulnerability reporting, response times, supported
   versions), `CONTRIBUTING.md` and this changelog.
+- GitHub Actions CI in `.github/workflows/ci.yml`, on every push and pull request to
+  `main`: one job runs the full check command on Ubuntu with PHP 8.4 and a MySQL 8.4
+  service, a second job runs `composer audit` and `npm audit --audit-level=high` and
+  fails on any finding. Read-only token permissions and every third-party action
+  pinned to a full commit SHA.
+- `skeleton/package-lock.json`, so the npm audit runs against a pinned dependency tree.
+- `.github/dependabot.yml` for the GitHub Actions ecosystem, weekly, so the pinned
+  action SHAs get update pull requests.
 - Local development guide in `skeleton/README.md`: requirements, database and user names,
   wildcard subdomains on `ots.test` for Windows and Ubuntu, the daily commands and
   troubleshooting. Replaces the stock Laravel skeleton README.
