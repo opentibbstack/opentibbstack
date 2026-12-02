@@ -95,6 +95,19 @@ Then set these keys in `skeleton/.env`:
 | `DB_DATABASE` | `ots_landlord` |
 | `DB_USERNAME` | `ots` |
 | `DB_PASSWORD` | your local password |
+| `DB_TENANT_HOST` | `127.0.0.1` |
+| `DB_TENANT_PORT` | `3306` |
+
+`DB_TENANT_HOST` and `DB_TENANT_PORT` say where the tenant databases live, and that is
+all the environment gets to say about a tenant. There is no `DB_TENANT_DATABASE`,
+`DB_TENANT_USERNAME` or `DB_TENANT_PASSWORD`: those three are per-tenant and come from
+the tenant's own row. See Tenancy below.
+
+`.env.example` also sets `SESSION_DRIVER=file`, `CACHE_STORE=file` and
+`QUEUE_CONNECTION=sync`. The `database` drivers Laravel ships with would put sessions,
+cache entries and job payloads in the landlord database, where one tenant's data would be
+reachable from another tenant's request. Task T8 moves all three onto Redis with
+per-tenant scoping (`AGENTS.md` rule 8).
 
 Never commit `.env`, and never paste its contents into an issue, a pull request or a chat
 with an AI coder. `.gitignore` already excludes it.
@@ -150,6 +163,62 @@ blocked commands, so tests that need the landlord schema use
 connection and runs `ots:migrate-landlord`, and it refuses to do either unless the
 environment is `testing` and the database name ends in `_testing`. The full
 tenant-isolation harness, which also builds tenant databases, arrives in Phase 1 task T7.
+
+## Tenancy
+
+Tenancy runs on `spatie/laravel-multitenancy` v4 (decision 0003), required by
+`packages/core` and configured in `config/multitenancy.php`.
+
+Two connections, named explicitly in `config/multitenancy.php` so that neither side ever
+depends on whatever `database.default` happens to be:
+
+| Connection | Reaches |
+| --- | --- |
+| `landlord` | the central database: tenants, identities, other shared data |
+| `tenant` | the current tenant's database — a template, see below |
+
+The `tenant` connection in `config/database.php` sets `database`, `username` and
+`password` to the empty string, and nothing in the environment can fill them. Each tenant
+has its own database and its own MySQL user that can reach only that database, so all
+three values belong to the tenant's row in the landlord `tenants` table — the password
+through the `TenantDatabasePassword` cast — and the switch-tenant task is the only code
+that puts them on the connection.
+
+There is no fallback on purpose, and the rule that follows from it is a requirement on
+that task: **using the tenant connection with no current tenant must throw.** A
+development fallback to the landlord credentials would turn a missing tenant into a
+working connection to the wrong database, which is the one failure mode that must never
+be quiet. `OpenTibbStack\Core\Tenancy\TenancyServiceProvider` enforces the configuration
+half of this at boot: it refuses to boot if either connection name is missing, if a named
+connection does not exist, or if the tenant connection carries any of the three
+per-tenant values.
+
+### What is not wired yet
+
+After Phase 1 task T2 the package is installed and both sides are named, but **nothing
+makes a tenant current**:
+
+| Config key | State after T2 | Lands in |
+| --- | --- | --- |
+| `tenant_finder` | `null` — no request resolves a tenant | subdomain finder, Phase 1 deliverable 2 |
+| `switch_tenant_tasks` | `[]` — nothing switches | per-resource tasks, deliverable 5 |
+| `tenant_model` | the package's own model | OTS landlord model and `tenants` table, deliverable 1 |
+
+Each one lands with the task that can also prove isolation for it (`AGENTS.md` rules 7 to
+9). Spatie's own `DomainTenantFinder`, `PrefixCacheTask` and `SwitchTenantDatabaseTask`
+are not used: the finder matches a `domain` column against the whole host where OTS
+resolves a subdomain, and the database task sets only the database name, not the
+per-tenant MySQL user. Every key in `config/multitenancy.php` carries a comment saying
+which it is and why.
+
+Tenant-aware queues are on by default (`queues_are_tenant_aware_by_default`), so a job
+dispatched for a tenant carries that tenant and is made current again before it runs.
+
+All tenancy code lives under `OpenTibbStack\Core\Tenancy`, which is the one namespace
+exempt from the `ots.landlordTenantMix` architecture rule (decision 0014 section 5): it
+is the code that holds a landlord tenant record and a tenant model together. The
+exemption is a namespace prefix, so classes added below it are covered and nothing
+outside it is.
 
 ## Wildcard subdomains
 
@@ -350,6 +419,13 @@ replacement for whichever command you typed. See Migrations above.
 
 **A new migration is not picked up.** It is probably in `database/migrations/` rather than
 in `landlord/` or `tenant/`. Move it, or create the next one with `ots:make-migration`.
+
+**The app refuses to boot with `The [tenant] connection must not configure [...]`** or
+`multitenancy.tenant_database_connection_name must be [tenant]`. That is the tenancy
+provider failing closed. Either a connection name was dropped from
+`config/multitenancy.php`, or a database name, username or password was put on the
+`tenant` connection. Those three are per-tenant and come from the tenant row; see Tenancy
+above.
 
 **Changed `.env` but nothing happened.** `php artisan config:clear`.
 

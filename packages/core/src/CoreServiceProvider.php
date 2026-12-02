@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Console\MakeMigrationCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
+use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 
 /**
  * Service provider for the framework core package.
@@ -26,13 +27,18 @@ use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
  * bootstrap/providers.php, so an app that pulls in the package gets the core
  * wiring without editing its own bootstrap files.
  *
- * Tenancy, encryption, audit and the developer layer bind here in later phases.
+ * Encryption, audit and the developer layer bind here in later phases. Tenancy
+ * has its own provider, registered below, because the tenancy namespace carries
+ * its own architecture exemption (decision 0014 section 5) and keeping its
+ * wiring in one file keeps that boundary visible.
  */
 final class CoreServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
         $this->app->singleton(Core::class, static fn (): Core => new Core);
+
+        $this->app->register(TenancyServiceProvider::class);
     }
 
     public function boot(): void

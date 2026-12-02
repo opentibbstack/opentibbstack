@@ -1,0 +1,181 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Broadcasting\BroadcastEvent;
+use Illuminate\Events\CallQueuedListener;
+use Illuminate\Mail\SendQueuedMailable;
+use Illuminate\Notifications\SendQueuedNotifications;
+use Illuminate\Queue\CallQueuedClosure;
+use Spatie\Multitenancy\Actions\ForgetCurrentTenantAction;
+use Spatie\Multitenancy\Actions\MakeQueueTenantAwareAction;
+use Spatie\Multitenancy\Actions\MakeTenantCurrentAction;
+use Spatie\Multitenancy\Actions\MigrateTenantAction;
+use Spatie\Multitenancy\Jobs\NotTenantAware;
+use Spatie\Multitenancy\Jobs\TenantAware;
+use Spatie\Multitenancy\Models\Tenant;
+
+/*
+|--------------------------------------------------------------------------
+| Multitenancy
+|--------------------------------------------------------------------------
+|
+| Tenancy runs on spatie/laravel-multitenancy v4 (decision 0003): one database
+| per tenant, reached through a unique subdomain, with a landlord database for
+| tenants, identities and other shared data.
+|
+| After Phase 1 task T2 the package is installed and both connections are
+| named, but nothing makes a tenant current yet: there is no tenant finder and
+| no switch-tenant task. That is deliberate. A half-wired finder, or a borrowed
+| vendor switching task that covers the database but not the cache, would look
+| like tenancy while leaking across tenants. Each piece lands with the task
+| that can also prove isolation for it (AGENTS.md rules 7 to 9).
+|
+| OTS writes its own finder and its own switching tasks, under
+| OpenTibbStack\Core\Tenancy, which is the one namespace exempt from the
+| ots.landlordTenantMix rule (decision 0014 section 5).
+|
+*/
+
+return [
+
+    /*
+     * Which tenant is current for a request.
+     *
+     * Null until the subdomain finder lands later in Phase 1 (deliverable 2),
+     * so no request resolves a tenant today.
+     *
+     * Spatie's own DomainTenantFinder is not used: it matches a `domain`
+     * column against the whole host, and OTS stores a `subdomain` and resolves
+     * it under the central domain. The replacement is
+     * OpenTibbStack\Core\Tenancy\SubdomainTenantFinder, and it resolves from
+     * the host only, never from user input (decision 0003).
+     */
+    'tenant_finder' => null,
+
+    /*
+     * Fields the tenant:artisan command matches a tenant on.
+     *
+     * `id` only for now. `subdomain` is added when the tenants table exists
+     * (Phase 1 deliverable 1).
+     */
+    'tenant_artisan_search_fields' => [
+        'id',
+    ],
+
+    /*
+     * What happens when a tenant is made current.
+     *
+     * Empty on purpose. Every tenant-scoped resource in AGENTS.md rule 8 —
+     * database connection, cache, session, queue, file storage path — gets an
+     * OTS task here, each one shipping with the test that proves tenant A
+     * cannot reach tenant B through it (Phase 1 deliverable 5).
+     *
+     * Spatie's PrefixCacheTask, SwitchTenantDatabaseTask and
+     * SwitchRouteCacheTask are not used. SwitchTenantDatabaseTask sets only
+     * the database name on the tenant connection, and in OTS each tenant also
+     * has its own MySQL user (decision 0003), so the OTS task sets the
+     * username and password from the tenant row as well.
+     *
+     * Requirement for that task: using the tenant connection with no current
+     * tenant must throw. The connection template in config/database.php
+     * carries no database name and no credentials, so there is nothing to fall
+     * back to, and the failure has to be an explicit OTS exception rather than
+     * a connection attempt that happens to fail in the driver.
+     */
+    'switch_tenant_tasks' => [],
+
+    /*
+     * The model that holds a tenant's configuration.
+     *
+     * Spatie's own model for now. The OTS model and the landlord `tenants`
+     * table arrive in Phase 1 deliverable 1 (task T3), which points this key
+     * at OpenTibbStack\Core\Models\Landlord\Tenant. That model holds the
+     * tenant's database name and its MySQL credentials, with the password
+     * cast through TenantDatabasePassword.
+     */
+    'tenant_model' => Tenant::class,
+
+    /*
+     * A job dispatched while a tenant is current carries that tenant and makes
+     * it current again before it runs (AGENTS.md rule 7). Tenant-aware by
+     * default, so a new job is bound to its tenant unless it opts out.
+     */
+    'queues_are_tenant_aware_by_default' => true,
+
+    /*
+     * The connection that reaches a tenant database.
+     *
+     * Named rather than left null: null means "the default connection", which
+     * here is the landlord connection, so a tenant query would silently run on
+     * the central database. The template connection itself is in
+     * config/database.php and names no database (AGENTS.md rule 5).
+     */
+    'tenant_database_connection_name' => 'tenant',
+
+    /*
+     * The connection that reaches the landlord database. Named for the same
+     * reason: the central side is never reached by whatever `default` happens
+     * to be at the time.
+     */
+    'landlord_database_connection_name' => 'landlord',
+
+    /*
+     * Where the current tenant is kept, in the context and in the container.
+     * Both are the package defaults; OTS has no reason to differ.
+     */
+    'current_tenant_context_key' => 'tenantId',
+
+    'current_tenant_container_key' => 'currentTenant',
+
+    /*
+     * Route caching shared between tenants. Off: it belongs to spatie's
+     * SwitchRouteCacheTask, which OTS does not use.
+     */
+    'shared_routes_cache' => false,
+
+    /*
+     * The package's own actions. Left at the package defaults. If OTS needs to
+     * change how a tenant is made current, the replacement extends the default
+     * action and is registered here.
+     */
+    'actions' => [
+        'make_tenant_current_action' => MakeTenantCurrentAction::class,
+        'forget_current_tenant_action' => ForgetCurrentTenantAction::class,
+        'make_queue_tenant_aware_action' => MakeQueueTenantAwareAction::class,
+        'migrate_tenant' => MigrateTenantAction::class,
+    ],
+
+    /*
+     * How the package unwraps a queued job to find the job class. Package
+     * defaults: these are Laravel's own wrappers, and OTS adds no wrapper of
+     * its own.
+     */
+    'queueable_to_job' => [
+        SendQueuedMailable::class => 'mailable',
+        SendQueuedNotifications::class => 'notification',
+        CallQueuedClosure::class => 'closure',
+        CallQueuedListener::class => 'class',
+        BroadcastEvent::class => 'event',
+    ],
+
+    /*
+     * The interfaces a job implements to opt in or out of tenancy. Package
+     * defaults.
+     */
+    'tenant_aware_interface' => TenantAware::class,
+
+    'not_tenant_aware_interface' => NotTenantAware::class,
+
+    /*
+     * Per-job overrides for jobs that cannot implement either interface, for
+     * example a job inside a dependency. Empty: with
+     * queues_are_tenant_aware_by_default on, a job that needs tenancy already
+     * has it, and anything listed in not_tenant_aware_jobs is an isolation
+     * exception that has to be argued for in review.
+     */
+    'tenant_aware_jobs' => [],
+
+    'not_tenant_aware_jobs' => [],
+
+];

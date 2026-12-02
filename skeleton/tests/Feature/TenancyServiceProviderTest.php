@@ -1,0 +1,81 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Config\Repository;
+use OpenTibbStack\Core\CoreServiceProvider;
+use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
+use Spatie\Multitenancy\MultitenancyServiceProvider;
+
+/*
+ * The tenancy provider is registered, and its boot-time guards fail closed.
+ *
+ * The guards are exercised against a configuration repository built in the
+ * test rather than by mutating the application's own, so a guard that throws
+ * cannot leave the booted application in a half-configured state for the next
+ * test in the file.
+ */
+
+/**
+ * The configuration the provider expects, so each guard test can break exactly
+ * one value.
+ *
+ * @param  array<string, mixed>  $overrides
+ */
+function tenancyConfig(array $overrides = []): Repository
+{
+    return new Repository(array_replace_recursive([
+        'multitenancy' => [
+            'landlord_database_connection_name' => 'landlord',
+            'tenant_database_connection_name' => 'tenant',
+        ],
+        'database' => [
+            'connections' => [
+                'landlord' => ['driver' => 'mysql', 'database' => 'ots_landlord'],
+                'tenant' => ['driver' => 'mysql', 'database' => '', 'username' => '', 'password' => ''],
+            ],
+        ],
+    ], $overrides));
+}
+
+it('registers the tenancy provider through the core provider', function (): void {
+    expect(app()->providerIsLoaded(CoreServiceProvider::class))->toBeTrue()
+        ->and(app()->providerIsLoaded(TenancyServiceProvider::class))->toBeTrue();
+});
+
+it('loads the multitenancy package through package discovery', function (): void {
+    $discovered = require base_path('bootstrap/cache/packages.php');
+
+    expect($discovered)->toHaveKey('spatie/laravel-multitenancy')
+        ->and(app()->providerIsLoaded(MultitenancyServiceProvider::class))->toBeTrue();
+});
+
+it('boots when both connections are named as OTS expects', function (): void {
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig());
+})->throwsNoExceptions();
+
+it('refuses to boot when a connection name falls back to the default', function (string $key): void {
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig(['multitenancy' => [$key => null]]));
+})->with([
+    'landlord_database_connection_name',
+    'tenant_database_connection_name',
+])->throws(RuntimeException::class);
+
+it('refuses to boot when a named connection does not exist', function (): void {
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig(['database' => ['connections' => ['tenant' => null]]]));
+})->throws(RuntimeException::class, 'Connection [tenant] is not configured');
+
+it('refuses to boot when the tenant connection carries a per-tenant value', function (string $key): void {
+    // A database name, username or password here would be a shared fallback:
+    // a tenant query made with no current tenant would connect to something
+    // instead of failing.
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig(['database' => ['connections' => ['tenant' => [$key => 'shared']]]]));
+})->with(['database', 'username', 'password'])->throws(RuntimeException::class);
