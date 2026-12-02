@@ -31,10 +31,10 @@ return [
     |
     | The connection is named "landlord": it reaches the central database that
     | holds tenants, identities and other shared data (decision 0003). The
-    | "tenant" connection template is added in Phase 1 task T2, and the
-    | per-tenant connections themselves are built at runtime by the core
-    | tenancy layer from the tenant's own row. A tenant database or connection
-    | is never named by hand in application code (AGENTS.md rule 5).
+    | "tenant" connection is a template: it names no database and carries no
+    | credentials, and the switch-tenant task fills all three at runtime from
+    | the current tenant's own row. A tenant database or connection is never
+    | named by hand in application code (AGENTS.md rule 5).
     |
     */
 
@@ -48,6 +48,49 @@ return [
             'database' => env('DB_DATABASE', 'ots_landlord'),
             'username' => env('DB_USERNAME', 'ots'),
             'password' => env('DB_PASSWORD', ''),
+            'unix_socket' => env('DB_SOCKET', ''),
+            'charset' => env('DB_CHARSET', 'utf8mb4'),
+            'collation' => env('DB_COLLATION', 'utf8mb4_unicode_ci'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+            'options' => extension_loaded('pdo_mysql') ? array_filter([
+                Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+            ]) : [],
+        ],
+
+        /*
+         * The tenant connection template.
+         *
+         * Three values are deliberately empty and are never configured through
+         * the environment: the database name, the username and the password.
+         * Each tenant has its own database and its own MySQL user that can
+         * reach only that database (decision 0003), so all three belong to the
+         * tenant row and nowhere else. The switch-tenant task sets them when a
+         * tenant is made current (Phase 1 deliverable 5), reading the password
+         * through the TenantDatabasePassword cast.
+         *
+         * There is no fallback on purpose. A development fallback to the
+         * landlord credentials would make a missing tenant look like a working
+         * connection to whichever database the driver picked, which is the one
+         * failure mode that must never be quiet. Using this connection with no
+         * current tenant must throw: that is a requirement on the
+         * switch-tenant task, and tests/Feature/TenancyConfigTest.php asserts
+         * that this template holds no credentials for it to fall back to.
+         *
+         * Host and port do come from the environment: in production the tenant
+         * databases live on the database server described in decision 0002,
+         * which is reached over the private network and is not where the
+         * application runs.
+         */
+        'tenant' => [
+            'driver' => 'mysql',
+            'host' => env('DB_TENANT_HOST', env('DB_HOST', '127.0.0.1')),
+            'port' => env('DB_TENANT_PORT', env('DB_PORT', '3306')),
+            'database' => '',
+            'username' => '',
+            'password' => '',
             'unix_socket' => env('DB_SOCKET', ''),
             'charset' => env('DB_CHARSET', 'utf8mb4'),
             'collation' => env('DB_COLLATION', 'utf8mb4_unicode_ci'),

@@ -7,7 +7,8 @@
     "keywords": ["opentibbstack", "laravel", "multi-tenant", "medical"],
     "require": {
         "php": "^8.4",
-        "illuminate/support": "^13"
+        "illuminate/support": "^13",
+        "spatie/laravel-multitenancy": "^4"
     },
     "autoload": {
         "psr-4": {

@@ -18,5 +18,12 @@ Desktop.ini
 *.key
 *.pem
 
+# Package dependencies. Packages are consumed through the skeleton's Composer
+# path repositories, so the skeleton holds the one lock file and the one vendor
+# directory. A `composer require` run inside a package creates its own; neither
+# belongs in the repository.
+/packages/*/vendor/
+/packages/*/composer.lock
+
 # Tool caches
 .deptrac.cache
