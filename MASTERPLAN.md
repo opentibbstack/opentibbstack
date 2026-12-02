@@ -130,6 +130,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 - A centrally suspended user is refused everywhere. A tenant-suspended user is refused only there.
 - Impersonation without a reason is refused. The banner shows on every page while impersonating.
 - A copied role starts with the base role's permissions and can be changed without affecting the base role.
+- A suspended tenant refuses sign-in at the central login screen and at the handoff-token exchange, not only at the tenancy middleware. (Carried forward from Phase 1, which had no login surface.)
 
 **Out of scope:** field-level permissions and break-glass (Phase 4), patient portal (Phase 9).
 
@@ -221,6 +222,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 - A scaffolded page (both styles) works, enforces its permission, writes audit entries and passes the tenant-isolation test without further edits.
 - No admin screen loads third-party assets. An automated test checks this.
 - A second theme can be switched on by configuration without changing page code.
+- In a read-only tenant, a write attempted from a procedural page is refused by the server and the page shows the read-only message. (Carried forward from Phase 1, which had no procedural page layer.)
 
 **v1.0 release gate:** phases 0 to 5 signed off, an external or independent security review done, upgrade and backup guides written.
 
@@ -248,6 +250,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 - An API token for tenant A is refused on tenant B.
 - An API call without the needed permission is refused, and both the refusal and successful calls are audited.
 - Removing the example module leaves core working and CI passing.
+- Every API v1 call to a suspended tenant is refused with a clear error, and the refusal is audited. (Carried forward from Phase 1, which had no API surface.)
 
 ---
 
@@ -381,6 +384,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 | Outside-AI toggle default for a new tenant | Max | Phase 10 |
 | Choice of packages for roles and permissions, field encryption and passkeys | Build proposes, Max approves | Phases 2 and 3 |
 | Landlord and tenant migration folders (rule 23) | Build | Phase 1, first task |
+| Phase 1 carry-forward checks landed in Phases 2, 5 and 6 | Build | Phase 6 sign-off |
 
 ## Sign-off record
 
