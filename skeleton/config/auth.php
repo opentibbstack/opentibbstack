@@ -2,8 +2,6 @@
 
 declare(strict_types=1);
 
-use App\Models\User;
-
 return [
 
     /*
@@ -64,9 +62,13 @@ return [
     */
 
     'providers' => [
+        // The model is set in Phase 2, which writes the central identity schema
+        // and its landlord model. Phase 1 has no authentication surface, so
+        // nothing resolves this provider; it is left in place rather than
+        // removed so Phase 2 changes one line instead of rebuilding the file.
         'users' => [
             'driver' => 'eloquent',
-            'model' => env('AUTH_MODEL', User::class),
+            'model' => env('AUTH_MODEL'),
         ],
 
         // 'users' => [

@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\StaticAnalysis\Fixtures\Banned;
 
-use App\Models\User;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Support\Facades\DB;
+use Tests\StaticAnalysis\Fixtures\Support\FixtureRecord;
 
 /**
  * Fixture: raw SQL outside the framework database helpers (rule 21). The same
@@ -40,10 +40,10 @@ final class RawSql
      */
     public function modelQuery(): void
     {
-        User::query()->whereRaw('1 = 1'); // EXPECT: ots.rawSql.whereRaw
-        User::query()->selectRaw('count(*) as total'); // EXPECT: ots.rawSql.selectRaw
-        User::query()->orderByRaw('name desc'); // EXPECT: ots.rawSql.orderByRaw
-        User::query()->groupBy('name')->havingRaw('count(*) > 1'); // EXPECT: ots.rawSql.havingRaw
+        FixtureRecord::query()->whereRaw('1 = 1'); // EXPECT: ots.rawSql.whereRaw
+        FixtureRecord::query()->selectRaw('count(*) as total'); // EXPECT: ots.rawSql.selectRaw
+        FixtureRecord::query()->orderByRaw('name desc'); // EXPECT: ots.rawSql.orderByRaw
+        FixtureRecord::query()->groupBy('name')->havingRaw('count(*) > 1'); // EXPECT: ots.rawSql.havingRaw
     }
 
     /**
@@ -52,7 +52,7 @@ final class RawSql
      * why phpstan-disallowed.neon carries no separate Eloquent entries: they
      * would never fire.
      *
-     * @param  EloquentBuilder<User>  $builder
+     * @param  EloquentBuilder<FixtureRecord>  $builder
      */
     public function eloquentBuilder(EloquentBuilder $builder): void
     {

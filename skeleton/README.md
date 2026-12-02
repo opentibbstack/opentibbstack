@@ -32,11 +32,23 @@ powershell -ExecutionPolicy Bypass -File scripts\check-env.ps1
 It reports `[OK]`, `[WARN]` and `[FAIL]` per item and exits non-zero if anything failed.
 Fix every `[FAIL]` before you go on.
 
+As well as the tools above it checks the three things tenant work depends on: that
+`ots.test` and `demo.ots.test` resolve to `127.0.0.1`, that the web server serves
+`ots.test` from `skeleton/public` with a `*.ots.test` alias, and that `http://ots.test/`
+is answered by this Laravel app. For the web root it scans the Apache and nginx
+`sites-enabled` folders for whichever file defines `ots.test`, expanding Apache `Define`
+variables, so a site file written as `DocumentRoot "${ROOT}"` is read correctly. Set
+`LARAGON_ROOT` if Laragon is not where the script works it out to be.
+
 ## Databases
 
-Create three databases and one user before the first setup. The names below are the
+Create two databases and one user before the first setup. The names below are the
 defaults the app falls back to — `ots_landlord` and `ots` in `config/database.php`,
 `ots_testing` in `phpunit.xml` — so using them means less to configure.
+
+The central connection is called `landlord`, not `mysql`: it reaches the central database
+that holds tenants, identities and other shared data (decision 0003). `DB_CONNECTION` in
+`.env` is `landlord`.
 
 | Database | Purpose |
 | --- | --- |
@@ -70,8 +82,8 @@ composer setup
 ```
 
 `composer setup` installs dependencies, creates `.env` from `.env.example` if it is
-missing, generates the application key, runs the landlord migrations, and installs and
-builds the front-end assets.
+missing, generates the application key, runs the landlord migrations with
+`php artisan ots:migrate-landlord`, and installs and builds the front-end assets.
 
 Then set these keys in `skeleton/.env`:
 
@@ -92,6 +104,52 @@ Confirm the install:
 ```sh
 composer check
 ```
+
+## Migrations
+
+Migrations are split into two folders, one per side (`AGENTS.md` rule 23):
+
+| Folder | Runs | With |
+| --- | --- | --- |
+| `database/migrations/landlord/` | once, on the central database | `php artisan ots:migrate-landlord` |
+| `database/migrations/tenant/` | once per tenant database | `ots:migrate-tenants` (Phase 1 task T3a) |
+
+`database/migrations/` itself holds no migrations. A file left there would be run by
+neither command, so `tests/Architecture/MigrationFolderTest.php` fails CI if one appears.
+
+**Laravel's own migrate commands are disabled.** `migrate`, `migrate:install`,
+`migrate:status`, `migrate:rollback`, `migrate:reset`, `migrate:refresh` and
+`migrate:fresh` all default to the default connection and the whole migrations
+directory, which is the wrong thing to do in an app with one database per tenant. Each
+one now prints what to run instead and exits non-zero.
+
+| Command | What it does |
+| --- | --- |
+| `php artisan ots:migrate-landlord` | run the pending landlord migrations; `--pretend`, `--step`, `--force`, `--isolated` |
+| `php artisan ots:migrate-landlord-status` | show which landlord migrations have run |
+| `php artisan ots:migrate-landlord-rollback` | roll back, **local and testing only**; `--step=`, `--batch=`, `--pretend` |
+| `php artisan ots:make-migration <name> --landlord\|--tenant` | create a migration in the right folder |
+
+Rollback is refused outside `local` and `testing`, and the refusal has no override flag.
+In production a released migration is never edited or undone (rule 23); the way back is a
+new forward migration.
+
+`php artisan make:migration` writes to `database/migrations/`, which is the one folder a
+migration must not sit in. Use `ots:make-migration` and pass the side:
+
+```sh
+php artisan ots:make-migration create_tenants_table --landlord
+php artisan ots:make-migration create_patients_table --tenant
+```
+
+### Migrations in tests
+
+`Illuminate\Foundation\Testing\RefreshDatabase` runs `migrate:fresh`, which is one of the
+blocked commands, so tests that need the landlord schema use
+`Tests\Support\RefreshesLandlordDatabase` instead. It drops every table on the landlord
+connection and runs `ots:migrate-landlord`, and it refuses to do either unless the
+environment is `testing` and the database name ends in `_testing`. The full
+tenant-isolation harness, which also builds tenant databases, arrives in Phase 1 task T7.
 
 ## Wildcard subdomains
 
@@ -131,7 +189,9 @@ Acrylic keeps its entries in `AcrylicHosts.txt`; add the lines, restart the Acry
 service, then point the Windows network adapter's DNS server at `127.0.0.1`. Option B is
 worth the setup once you work with more than one or two tenants.
 
-Verify either option with `ping demo.ots.test` — it must answer from `127.0.0.1`.
+Verify either option with `scripts\check-env.ps1`, which resolves both `ots.test` and
+`demo.ots.test` by DNS rather than by `ping`, so a firewall that drops ICMP cannot make a
+working setup look broken.
 
 ### Windows: pointing Laragon at `skeleton/public`
 
@@ -232,6 +292,7 @@ Run all of these from `skeleton/`.
 | `composer dev` | the development runtime: server, queue worker, logs and Vite |
 | `composer check` | **the full check command** — style and strict types, PHPStan, Deptrac, Pest (which includes the MPL header check) |
 | `composer test` | the test suite only |
+| `php artisan ots:migrate-landlord` | run the landlord migrations (see Migrations above) |
 | `php artisan …` | any Artisan command |
 
 `composer check` is the gate. Run it before reporting any task as done, and paste its real
@@ -282,6 +343,13 @@ line; the hosts file has no wildcard. Option B handles every subdomain at once.
 
 **`http://ots.test` shows a directory listing or a 403/404.** The document root is still
 the repository root. Point it at `skeleton/public` and reload Laragon.
+
+**`php artisan migrate` says it is disabled in OTS.** It is, along with the other Laravel
+migrate commands. Run `php artisan ots:migrate-landlord`; the error message names the
+replacement for whichever command you typed. See Migrations above.
+
+**A new migration is not picked up.** It is probably in `database/migrations/` rather than
+in `landlord/` or `tenant/`. Move it, or create the next one with `ots:make-migration`.
 
 **Changed `.env` but nothing happened.** `php artisan config:clear`.
 

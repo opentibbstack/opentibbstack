@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\StaticAnalysis\Fixtures\Allowed\Core\Database;
 
-use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Tests\StaticAnalysis\Fixtures\Support\FixtureRecord;
 
 /**
  * Fixture: the raw-SQL calls banned in Fixtures/Banned/RawSql.php, in a path
@@ -31,9 +31,9 @@ final class DbHelperFixture
         DB::table('users')->selectRaw('count(*) as total');
         DB::table('users')->orderByRaw('name desc');
         DB::table('users')->groupBy('name')->havingRaw('count(*) > 1');
-        User::query()->whereRaw('1 = 1');
-        User::query()->selectRaw('count(*) as total');
-        User::query()->orderByRaw('name desc');
-        User::query()->groupBy('name')->havingRaw('count(*) > 1');
+        FixtureRecord::query()->whereRaw('1 = 1');
+        FixtureRecord::query()->selectRaw('count(*) as total');
+        FixtureRecord::query()->orderByRaw('name desc');
+        FixtureRecord::query()->groupBy('name')->havingRaw('count(*) > 1');
     }
 }

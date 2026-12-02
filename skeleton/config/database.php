@@ -19,7 +19,7 @@ return [
     |
     */
 
-    'default' => env('DB_CONNECTION', 'mysql'),
+    'default' => env('DB_CONNECTION', 'landlord'),
 
     /*
     |--------------------------------------------------------------------------
@@ -27,14 +27,20 @@ return [
     |--------------------------------------------------------------------------
     |
     | MySQL is the only engine OTS supports (decision 0001), so MySQL is the
-    | only connection defined here. Tenant connections are built at runtime by
-    | the core tenancy layer and are never listed by hand.
+    | only driver used here.
+    |
+    | The connection is named "landlord": it reaches the central database that
+    | holds tenants, identities and other shared data (decision 0003). The
+    | "tenant" connection template is added in Phase 1 task T2, and the
+    | per-tenant connections themselves are built at runtime by the core
+    | tenancy layer from the tenant's own row. A tenant database or connection
+    | is never named by hand in application code (AGENTS.md rule 5).
     |
     */
 
     'connections' => [
 
-        'mysql' => [
+        'landlord' => [
             'driver' => 'mysql',
             'url' => env('DB_URL'),
             'host' => env('DB_HOST', '127.0.0.1'),
