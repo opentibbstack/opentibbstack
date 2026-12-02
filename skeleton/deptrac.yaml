@@ -1,0 +1,40 @@
+deptrac:
+    paths:
+        - app
+        - ../packages/core/src
+        - ../packages/ui/src
+        - ../packages/modules
+
+    layers:
+        - name: Core
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Core\\.*
+        - name: Ui
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Ui\\.*
+        - name: Modules
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Modules\\.*
+        - name: App
+          collectors:
+              - type: classLike
+                value: ^App\\.*
+
+    # Phase 0 T3 baseline only: the layers exist and the allowed direction of
+    # dependency is recorded. Core depends on nothing. The real bans (modules
+    # never reach core internals, landlord and tenant models never mix, no
+    # cryptographic primitives outside the encryption service) land in T4.
+    ruleset:
+        Core: ~
+        Ui:
+            - Core
+        Modules:
+            - Core
+            - Ui
+        App:
+            - Core
+            - Ui
+            - Modules

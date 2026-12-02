@@ -26,7 +26,7 @@ final class CoreServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        $this->app->singleton(Core::class, static fn (): Core => new Core());
+        $this->app->singleton(Core::class, static fn (): Core => new Core);
     }
 
     public function boot(): void
