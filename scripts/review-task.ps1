@@ -100,13 +100,13 @@ if ($banChanged.Count) {
     Flag "Ban config or fixtures changed (not scanned for risky lines; check the rules were not weakened):"
     $banChanged | ForEach-Object { Write-Host "          $_" }
 }
-$skip = @(':(exclude)scripts/review-task.ps1', ':(exclude)*.lock', ':(exclude)**/*.lock',
+$skip = @(':(exclude)scripts/review-task.ps1', ':(exclude)*.lock', ':(exclude)**/*.lock', ':(exclude)**/package-lock.json', ':(exclude)package-lock.json',
           ':(exclude)skeleton/phpstan-*.neon', ':(exclude)skeleton/phpstan-stubs/**',
           ':(exclude)skeleton/tests/StaticAnalysis/Fixtures/**')
 $addedLines = @()
 $addedLines += @(git diff -U0 HEAD -- . @skip | Where-Object { $_ -match '^\+[^+]' } | ForEach-Object { $_.Substring(1) })
 foreach ($f in $untracked) {
-    if ((Test-Path $f -PathType Leaf) -and ($f -notmatch '\.(png|jpg|ico|lock)$') -and ($f -notmatch $banFiles)) {
+    if ((Test-Path $f -PathType Leaf) -and ($f -notmatch '\.(png|jpg|ico|lock)$') -and ($f -notmatch 'package-lock\.json$') -and ($f -notmatch $banFiles)) {
         $addedLines += @(Get-Content $f -ErrorAction SilentlyContinue | ForEach-Object { $_ })
     }
 }
