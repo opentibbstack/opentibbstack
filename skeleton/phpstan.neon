@@ -1,10 +1,20 @@
 includes:
     - vendor/larastan/larastan/extension.neon
+    - vendor/phpstan/phpstan-strict-rules/rules.neon
+    - vendor/phpstan/phpstan-deprecation-rules/rules.neon
+    - phpstan-disallowed.neon
 
 parameters:
-    level: 5
+    level: max
     paths:
         - app
         - ../packages/core/src
         - ../packages/ui/src
+    # The static-analysis fixtures contain banned calls on purpose. They are
+    # analysed only by phpstan-fixtures.neon, from the fixture test. They sit
+    # outside the paths above; this exclusion keeps them out even if a path is
+    # widened later.
+    excludePaths:
+        analyseAndScan:
+            - tests/StaticAnalysis/Fixtures
     tmpDir: storage/framework/cache/phpstan

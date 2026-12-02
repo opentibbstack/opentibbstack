@@ -1,0 +1,269 @@
+# Banned calls, shared by the real analysis (phpstan.neon) and the fixture
+# analysis (phpstan-fixtures.neon). Both include this file, so the fixtures in
+# tests/StaticAnalysis/Fixtures prove the same rules that guard the real code.
+#
+# Every entry carries an explicit errorIdentifier so the fixture test asserts on
+# identifiers, not on message text.
+#
+# Nothing here is ever relaxed with a baseline, ignoreErrors or a @phpstan-ignore
+# comment. A call that must be made lives behind the framework service that is
+# allowed to make it.
+
+includes:
+    - vendor/spaze/phpstan-disallowed-calls/extension.neon
+
+parameters:
+    # allowIn patterns resolve against this directory (the skeleton), not the
+    # current working directory, so they behave the same on Windows and Ubuntu.
+    filesRootDir: %rootDir%/../../..
+
+    # mcrypt was removed from PHP in 7.2. Without a declaration PHPStan reports
+    # a call to it only as an unknown function and the mcrypt_*() ban below
+    # never fires, so the ban would be unprovable and, worse, silent.
+    scanFiles:
+        - phpstan-stubs/legacy-mcrypt.php
+
+    disallowedFunctionCalls:
+        # --- Weak randomness ---------------------------------------------------
+        -
+            function: 'rand()'
+            message: 'rand() is not cryptographically secure; use random_int() through the framework random helper'
+            errorIdentifier: 'ots.weakRandom.rand'
+        -
+            function: 'mt_rand()'
+            message: 'mt_rand() is not cryptographically secure; use random_int() through the framework random helper'
+            errorIdentifier: 'ots.weakRandom.mtRand'
+        -
+            function: 'uniqid()'
+            message: 'uniqid() is time-based and guessable; use a framework identifier generator'
+            errorIdentifier: 'ots.weakRandom.uniqid'
+
+        # --- Weak hashing ------------------------------------------------------
+        -
+            function: 'md5()'
+            message: 'md5() is broken; use the framework hashing service'
+            errorIdentifier: 'ots.weakHash.md5'
+        -
+            function: 'sha1()'
+            message: 'sha1() is broken; use the framework hashing service'
+            errorIdentifier: 'ots.weakHash.sha1'
+        -
+            function: 'hash()'
+            message: 'hash() with md5 is broken; use the framework hashing service'
+            errorIdentifier: 'ots.weakHash.hashMd5'
+            allowExceptCaseInsensitiveParams:
+                -
+                    position: 1
+                    name: 'algo'
+                    value: 'md5'
+        -
+            function: 'hash()'
+            message: 'hash() with sha1 is broken; use the framework hashing service'
+            errorIdentifier: 'ots.weakHash.hashSha1'
+            allowExceptCaseInsensitiveParams:
+                -
+                    position: 1
+                    name: 'algo'
+                    value: 'sha1'
+
+        # --- Debug output ------------------------------------------------------
+        # Rule 11: decrypted personal or clinical data must never reach output,
+        # logs or exception messages. Debug helpers do exactly that.
+        -
+            function: 'dd()'
+            message: 'debug output can leak patient data; remove it'
+            errorIdentifier: 'ots.debug.dd'
+        -
+            function: 'dump()'
+            message: 'debug output can leak patient data; remove it'
+            errorIdentifier: 'ots.debug.dump'
+        -
+            function: 'var_dump()'
+            message: 'debug output can leak patient data; remove it'
+            errorIdentifier: 'ots.debug.varDump'
+        -
+            function: 'print_r()'
+            message: 'debug output can leak patient data; remove it'
+            errorIdentifier: 'ots.debug.printR'
+
+        # --- Code and shell execution -----------------------------------------
+        # The eval() entry also covers the eval language construct, and the
+        # shell_exec() entry also covers the backtick operator (`...`), because
+        # the backtick operator is identical to shell_exec().
+        -
+            function: 'eval()'
+            message: 'eval() executes arbitrary code; it is never needed here'
+            errorIdentifier: 'ots.exec.eval'
+        -
+            function: 'exec()'
+            message: 'shell execution is not allowed in application code'
+            errorIdentifier: 'ots.exec.exec'
+        -
+            function: 'shell_exec()'
+            message: 'shell execution is not allowed in application code (this also bans the backtick operator)'
+            errorIdentifier: 'ots.exec.shellExec'
+        -
+            function: 'system()'
+            message: 'shell execution is not allowed in application code'
+            errorIdentifier: 'ots.exec.system'
+        -
+            function: 'passthru()'
+            message: 'shell execution is not allowed in application code'
+            errorIdentifier: 'ots.exec.passthru'
+        -
+            function: 'proc_open()'
+            message: 'shell execution is not allowed in application code'
+            errorIdentifier: 'ots.exec.procOpen'
+        -
+            function: 'popen()'
+            message: 'shell execution is not allowed in application code'
+            errorIdentifier: 'ots.exec.popen'
+        -
+            function: 'pcntl_exec()'
+            message: 'shell execution is not allowed in application code'
+            errorIdentifier: 'ots.exec.pcntlExec'
+
+        # --- Deserialisation ---------------------------------------------------
+        -
+            function: 'unserialize()'
+            message: 'unserialize() on any input can be turned into object injection; use json_decode() or a framework serialiser'
+            errorIdentifier: 'ots.unserialize'
+
+        # --- Cryptographic primitives -----------------------------------------
+        # Rule 14: only the framework encryption service may call these. The
+        # first glob is the real location (Phase 3). The second is the fixture
+        # that proves the allowance works and exists for no other reason.
+        -
+            function: 'openssl_*()'
+            message: 'call cryptographic primitives only inside OpenTibbStack\Core\Encryption'
+            errorIdentifier: 'ots.crypto.openssl'
+            allowIn:
+                - ../packages/core/src/Encryption/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Encryption/*
+        -
+            function: 'sodium_*()'
+            message: 'call cryptographic primitives only inside OpenTibbStack\Core\Encryption'
+            errorIdentifier: 'ots.crypto.sodium'
+            allowIn:
+                - ../packages/core/src/Encryption/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Encryption/*
+        -
+            function: 'mcrypt_*()'
+            message: 'call cryptographic primitives only inside OpenTibbStack\Core\Encryption'
+            errorIdentifier: 'ots.crypto.mcrypt'
+            allowIn:
+                - ../packages/core/src/Encryption/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Encryption/*
+        -
+            function: 'hash_hmac()'
+            message: 'call cryptographic primitives only inside OpenTibbStack\Core\Encryption'
+            errorIdentifier: 'ots.crypto.hashHmac'
+            allowIn:
+                - ../packages/core/src/Encryption/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Encryption/*
+
+    disallowedStaticCalls:
+        # --- Raw SQL through the DB facade ------------------------------------
+        # Rule 21: no SQL built by string concatenation. Every one of these
+        # takes an SQL string, so they are banned outside the framework database
+        # helpers, which bind their parameters.
+        -
+            method: 'Illuminate\Support\Facades\DB::raw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.dbRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Support\Facades\DB::statement()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.dbStatement'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Support\Facades\DB::unprepared()'
+            message: 'unprepared SQL cannot bind parameters; use OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.dbUnprepared'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Support\Facades\DB::select()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.dbSelect'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Support\Facades\DB::insert()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.dbInsert'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Support\Facades\DB::update()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.dbUpdate'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Support\Facades\DB::delete()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.dbDelete'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+
+    disallowedMethodCalls:
+        # --- Raw SQL fragments on the query builders --------------------------
+        -
+            method: 'Illuminate\Database\Query\Builder::whereRaw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.whereRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Query\Builder::selectRaw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.selectRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Query\Builder::orderByRaw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.orderByRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Query\Builder::havingRaw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.havingRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        # The Eloquent builder and the model query forward whereRaw(),
+        # selectRaw(), orderByRaw() and havingRaw() to the query builder, so the
+        # four entries above cover those calls too. Separate
+        # Illuminate\Database\Eloquent\Builder entries would never fire, and
+        # tests/StaticAnalysis/Fixtures/Banned/RawSql.php proves the forwarding
+        # is caught.
+        -
+            method: 'Illuminate\Database\Connection::statement()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionStatement'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::unprepared()'
+            message: 'unprepared SQL cannot bind parameters; use OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionUnprepared'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*

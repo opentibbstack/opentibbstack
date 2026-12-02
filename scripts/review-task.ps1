@@ -92,11 +92,21 @@ $patterns = @(
 )
 
 # The review scripts contain these patterns themselves, so skip them.
-$skip = @(':(exclude)scripts/review-task.ps1', ':(exclude)*.lock', ':(exclude)**/*.lock')
+# Files that contain the banned patterns on purpose: the ban configs and the
+# fixtures that prove the bans. Listed here so you still see when they change.
+$banFiles = '^(scripts/review-task\.ps1|skeleton/phpstan-[a-z-]+\.neon|skeleton/phpstan-stubs/.*|skeleton/tests/StaticAnalysis/Fixtures/.*)$'
+$banChanged = @($all | Where-Object { $_ -match $banFiles -and $_ -ne 'scripts/review-task.ps1' })
+if ($banChanged.Count) {
+    Flag "Ban config or fixtures changed (not scanned for risky lines; check the rules were not weakened):"
+    $banChanged | ForEach-Object { Write-Host "          $_" }
+}
+$skip = @(':(exclude)scripts/review-task.ps1', ':(exclude)*.lock', ':(exclude)**/*.lock',
+          ':(exclude)skeleton/phpstan-*.neon', ':(exclude)skeleton/phpstan-stubs/**',
+          ':(exclude)skeleton/tests/StaticAnalysis/Fixtures/**')
 $addedLines = @()
 $addedLines += @(git diff -U0 HEAD -- . @skip | Where-Object { $_ -match '^\+[^+]' } | ForEach-Object { $_.Substring(1) })
 foreach ($f in $untracked) {
-    if ((Test-Path $f -PathType Leaf) -and ($f -notmatch '\.(png|jpg|ico|lock)$') -and ($f -ne 'scripts/review-task.ps1')) {
+    if ((Test-Path $f -PathType Leaf) -and ($f -notmatch '\.(png|jpg|ico|lock)$') -and ($f -notmatch $banFiles)) {
         $addedLines += @(Get-Content $f -ErrorAction SilentlyContinue | ForEach-Object { $_ })
     }
 }
