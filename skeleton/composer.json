@@ -60,7 +60,6 @@
         "check": [
             "@php vendor/laravel/pint/builds/pint --test",
             "@php vendor/laravel/pint/builds/pint --test ../packages",
-            "@php vendor/laravel/pint/builds/pint --test --config ../pint-header.json ../packages/core/src ../packages/core/tests ../packages/ui/src ../packages/ui/tests tools",
             "@php vendor/phpstan/phpstan/phpstan.phar analyse --configuration=phpstan.neon --no-progress",
             "@php vendor/deptrac/deptrac/deptrac analyse --config-file=deptrac.yaml --cache-file=storage/framework/cache/deptrac.cache --no-progress",
             "@php vendor/pestphp/pest/bin/pest"
@@ -100,7 +99,7 @@
         ]
     },
     "scripts-descriptions": {
-        "check": "The full check command: code style, the MPL 2.0 file header, static analysis, architecture layers and tests, in that order, stopping at the first failure."
+        "check": "The full check command: code style and strict types, static analysis, architecture layers and tests, in that order, stopping at the first failure. The MPL 2.0 file header is checked by tests/Architecture/MplHeaderTest.php, inside the test step."
     },
     "extra": {
         "laravel": {

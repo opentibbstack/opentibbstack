@@ -6,7 +6,9 @@
 
         <title>{{ config('app.name', 'Laravel') }}</title>
 
-        @fonts
+        {{-- No @fonts directive: it emitted a stylesheet pointing at
+             fonts.bunny.net, and AGENTS.md rule 31 forbids assets loaded from
+             third-party CDNs. --}}
 
         <!-- Styles / Scripts -->
         @if (file_exists(public_path('build/manifest.json')) || file_exists(public_path('hot')))

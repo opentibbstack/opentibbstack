@@ -230,7 +230,7 @@ Run all of these from `skeleton/`.
 | Command | What it does |
 | --- | --- |
 | `composer dev` | the development runtime: server, queue worker, logs and Vite |
-| `composer check` | **the full check command** — style, MPL headers, PHPStan, Deptrac, Pest |
+| `composer check` | **the full check command** — style and strict types, PHPStan, Deptrac, Pest (which includes the MPL header check) |
 | `composer test` | the test suite only |
 | `php artisan …` | any Artisan command |
 
@@ -250,11 +250,19 @@ Development runs on Windows, production on Ubuntu, from the same code:
 
 ## Troubleshooting
 
-**`composer check` fails on a missing MPL header.** Every framework PHP file needs the
-MPL 2.0 header. Let Pint add it:
+**`composer check` fails on a missing MPL header**, reported by
+`tests/Architecture/MplHeaderTest.php`, which names the files. Every PHP file under
+`packages/` and `tools/` needs the MPL 2.0 header. Let Pint add it, and run this *after*
+plain `pint`, never before (see `../CONTRIBUTING.md` for why):
 
 ```sh
-php vendor/laravel/pint/builds/pint --config ../pint-header.json ../packages/core/src ../packages/core/tests ../packages/ui/src ../packages/ui/tests tools
+php vendor/laravel/pint/builds/pint --config ../pint-header.json ../packages tools
+```
+
+**`composer check` fails on a missing `declare(strict_types=1);`.** Pint adds it:
+
+```sh
+php vendor/laravel/pint/builds/pint
 ```
 
 **Several `php.exe` on PATH.** `check-env.ps1` warns about this. The first one wins, and

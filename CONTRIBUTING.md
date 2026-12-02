@@ -37,12 +37,11 @@ composer check
 
 It runs, stopping at the first failure:
 
-1. Pint — code style, skeleton.
-2. Pint — code style, `packages/`.
-3. Pint — the MPL 2.0 file header (see below).
-4. PHPStan at level max, including the OTS banned-call and architecture rules.
-5. Deptrac — architecture layers and the public model API (decision 0014).
-6. Pest — the test suite.
+1. Pint — code style and `declare(strict_types=1);`, skeleton.
+2. Pint — code style and `declare(strict_types=1);`, `packages/`.
+3. PHPStan at level max, including the OTS banned-call and architecture rules.
+4. Deptrac — architecture layers and the public model API (decision 0014).
+5. Pest — the test suite, which includes the MPL 2.0 file header check (see below).
 
 Never delete, skip or weaken a test, a static-analysis rule or a CI check to make your change pass. If a check fails and you cannot fix it without breaking a rule in `AGENTS.md`, stop and ask.
 
@@ -66,14 +65,16 @@ Every PHP file in the framework carries the MPL 2.0 header, directly after `<?ph
 declare(strict_types=1);
 ```
 
-Step 3 of the full check command enforces this with Pint's `header_comment` rule, configured in [`pint-header.json`](pint-header.json). Pint fixes a missing header for you:
+`skeleton/tests/Architecture/MplHeaderTest.php` enforces this, inside the test step of the full check command. It walks `packages/` and `skeleton/tools/`, so **a new package or module is covered the moment its first file lands** — there is no path list to maintain. The test reads the expected header out of `pint-header.json`, so the check and the fixer cannot drift apart. A failure names the exact files.
+
+Pint fixes a missing header for you, by directory:
 
 ```sh
 cd skeleton
-php vendor/laravel/pint/builds/pint --config ../pint-header.json ../packages/core/src ../packages/core/tests ../packages/ui/src ../packages/ui/tests tools
+php vendor/laravel/pint/builds/pint --config ../pint-header.json ../packages tools
 ```
 
-**When you add a package**, add its `src` and `tests` directories to that path list in the `check` script in `skeleton/composer.json`. Pint has no "include this tree" setting, and a shell glob does not expand reliably in a Composer script on Windows, so the paths are listed one by one. A package whose paths are missing from the list is not checked, which is a silent hole — and Pint errors on a path that does not exist, so add the directories and the package in the same change.
+**Run that fixer after plain `pint`, not before.** Pint's `header_comment` and `declare_strict_types` fixers disagree about which of the two comes first: given a file with a header and no `declare`, the strict fixer puts `declare` *above* the header; given a file with `declare` and no header, the header fixer puts the header *above* `declare`, which is the canonical order shown above. So the header fixer must run last. The header test asserts only that the header is present, not where it sits, so neither order can deadlock the full check command.
 
 The skeleton started from `laravel/laravel`, which is MIT. That notice is kept in [`skeleton/NOTICE`](skeleton/NOTICE). Files under `skeleton/` that come from the Laravel skeleton do not carry the MPL header; `skeleton/tools/` is OTS code and does.
 
@@ -83,7 +84,7 @@ Do not add, upgrade or remove a Composer or npm dependency without human approva
 
 ## Code conventions
 
-- PHP 8.4, `declare(strict_types=1);` in every file.
+- PHP 8.4, `declare(strict_types=1);` in every file. Pint's `declare_strict_types` rule, set in [`skeleton/pint.json`](skeleton/pint.json), enforces it in steps 1 and 2 of the full check command and adds it for you when you run `pint` without `--test`. The one file no checker reaches is `skeleton/artisan`, because it has no `.php` extension — keep its `declare` line by hand.
 - Laravel conventions for naming and structure unless a decision file says otherwise.
 - English for code, comments and docs.
 - Public contracts (interfaces, helper functions, events, manifest format) are versioned. Changing one needs a proposal.
