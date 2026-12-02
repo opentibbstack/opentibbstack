@@ -10,7 +10,14 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core;
 
+use Illuminate\Console\Application as Artisan;
+use Illuminate\Console\Command;
 use Illuminate\Support\ServiceProvider;
+use OpenTibbStack\Core\Console\BlockedLaravelMigrateCommand;
+use OpenTibbStack\Core\Console\MakeMigrationCommand;
+use OpenTibbStack\Core\Console\MigrateLandlordCommand;
+use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
+use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
 
 /**
  * Service provider for the framework core package.
@@ -19,8 +26,7 @@ use Illuminate\Support\ServiceProvider;
  * bootstrap/providers.php, so an app that pulls in the package gets the core
  * wiring without editing its own bootstrap files.
  *
- * In Phase 0 it carries no feature wiring. Tenancy, encryption, audit and the
- * developer layer bind here in later phases.
+ * Tenancy, encryption, audit and the developer layer bind here in later phases.
  */
 final class CoreServiceProvider extends ServiceProvider
 {
@@ -31,6 +37,49 @@ final class CoreServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        if ($this->app->runningInConsole()) {
+            $this->registerCommands();
+        }
+    }
+
+    private function registerCommands(): void
+    {
+        $this->commands([
+            MigrateLandlordCommand::class,
+            MigrateLandlordStatusCommand::class,
+            MigrateLandlordRollbackCommand::class,
+            MakeMigrationCommand::class,
+        ]);
+
+        // Laravel's own migrate commands are replaced rather than hidden, so
+        // that running one explains what to run instead. The replacement wins
+        // because Artisan bootstrappers run in registration order and the last
+        // command registered under a name is the one Artisan keeps; this
+        // provider is registered through package discovery, after the
+        // framework's own console provider.
         //
+        // The replacement takes over the real command's own options, so that
+        // `php artisan migrate --force` reaches the explanation instead of
+        // failing on an unknown option: Symfony binds the input while it
+        // resolves the command, which is before the command itself can choose
+        // to ignore a validation error.
+        $container = $this->app;
+
+        Artisan::starting(static function (Artisan $artisan) use ($container): void {
+            foreach (BlockedLaravelMigrateCommand::blocked() as $name => $blocked) {
+                $command = new BlockedLaravelMigrateCommand($name, $blocked['replacement']);
+
+                $real = $container->make($blocked['command']);
+
+                // An app is free to rebind one of these to something of its
+                // own. If it has, the replacement keeps its own bare
+                // definition rather than guessing.
+                if ($real instanceof Command) {
+                    $command->setDefinition($real->getNativeDefinition());
+                }
+
+                $artisan->resolve($command);
+            }
+        });
     }
 }

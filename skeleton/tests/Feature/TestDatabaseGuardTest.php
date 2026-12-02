@@ -36,7 +36,7 @@ function guardFor(array $config): Closure
 }
 
 it('refuses a database name that does not end in _testing', function (): void {
-    guardFor(['database.connections.mysql.database' => 'ots_landlord'])();
+    guardFor(['database.connections.landlord.database' => 'ots_landlord'])();
 })->throws(RuntimeException::class, 'Refusing to run tests: database [ots_landlord] does not end in _testing.');
 
 it('refuses a default connection that is not mysql', function (): void {

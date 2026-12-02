@@ -20,8 +20,8 @@ it('boots the core service provider and resolves its bindings', function (): voi
         ->and(app(Core::class))->toBe(app(Core::class));
 });
 
-it('uses mysql as the default database connection', function (): void {
-    expect(config('database.default'))->toBe('mysql')
+it('uses the landlord connection, on mysql, as the default', function (): void {
+    expect(config('database.default'))->toBe('landlord')
         ->and(DB::connection()->getDriverName())->toBe('mysql');
 });
 

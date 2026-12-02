@@ -12,9 +12,31 @@ upgrade steps.
 
 ## [Unreleased]
 
-Phase 0 — Foundations. Nothing released yet.
+Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing released yet.
 
 ### Added
+
+- Landlord and tenant migration folders, `database/migrations/landlord/` and
+  `database/migrations/tenant/`, with `database/migrations/` itself holding none
+  (`AGENTS.md` rule 23). An architecture test fails CI if a migration lands there.
+- `ots:migrate-landlord`, `ots:migrate-landlord-status`, `ots:migrate-landlord-rollback`
+  and `ots:make-migration`. Rollback is refused outside the `local` and `testing`
+  environments, with no override flag.
+- Laravel's `migrate`, `migrate:install`, `migrate:status`, `migrate:rollback`,
+  `migrate:reset`, `migrate:refresh` and `migrate:fresh` are replaced by a command that
+  names the OTS replacement and exits non-zero. Each replacement carries the real
+  command's own options, so the habitual flags reach the explanation instead of a Symfony
+  "option does not exist" error.
+- `failed_jobs` as a landlord migration, with every column classified under rule 10.
+- `Tests\Support\RefreshesLandlordDatabase`, which builds the landlord schema for a test
+  through `ots:migrate-landlord`, since `RefreshDatabase` runs the blocked
+  `migrate:fresh`. It refuses to run outside the testing environment or against a
+  database whose name does not end in `_testing`.
+- `scripts/check-env.ps1` also checks that `ots.test` and `demo.ots.test` resolve to
+  `127.0.0.1`, that the Apache or nginx site serving `ots.test` has its web root at
+  `skeleton/public` with a `*.ots.test` alias, and that `http://ots.test/` is answered by
+  this app. The site file is found by scanning the `sites-enabled` folders, and Apache
+  `Define` variables are expanded, so `DocumentRoot "${ROOT}"` is read correctly.
 
 - Monorepo layout: `packages/core`, `packages/ui`, `packages/modules` and the thin
   `skeleton` Laravel 13 application, with the vendor and namespace names fixed by
@@ -54,6 +76,14 @@ Phase 0 — Foundations. Nothing released yet.
 
 ### Changed
 
+- The central database connection is named `landlord` instead of `mysql`, in
+  `config/database.php`, `phpunit.xml`, the CI workflow and `.env`. The `tenant`
+  connection template follows in Phase 1.
+- `composer setup` and `post-create-project-cmd` run `ots:migrate-landlord` instead of
+  `migrate`, which is now blocked.
+- The static-analysis fixtures query a fixture-local Eloquent model,
+  `Tests\StaticAnalysis\Fixtures\Support\FixtureRecord`, instead of the stock
+  `App\Models\User` that Phase 1 removed.
 - The full check command no longer has a Pint `header_comment` step with a hand-maintained
   path list. The header is checked by a test instead, so a new package or module is covered
   the moment its first file lands rather than when someone remembers to extend the list.
@@ -66,6 +96,13 @@ Phase 0 — Foundations. Nothing released yet.
 
 ### Removed
 
+- The stock Laravel `users`, `cache` and `jobs` migrations, `app/Models/User.php` and
+  `database/factories/UserFactory.php`. Cache, session and queue data live in Redis
+  (decision 0002), so those tables have no place; the central identity schema and its
+  model are written in Phase 2, and models belong in the core package under
+  `Models\Landlord` or `Models\Tenant` (decision 0014). Keeping a stock placeholder would
+  have frozen it: a released migration is never edited (rule 23). `config/auth.php` keeps
+  its provider block with no model set, for Phase 2 to fill in.
 - Bunny Fonts. The stock Laravel skeleton pulled Instrument Sans from `fonts.bunny.net`,
   which the browser fetched in development and the Vite build fetched at build time, and
   `AGENTS.md` rule 31 forbids assets loaded from third-party CDNs. The `bunny()` entry and

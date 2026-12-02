@@ -1,0 +1,5 @@
+# Tenant migrations live here (AGENTS.md rule 23).
+#
+# They run once per tenant database, through ots:migrate-tenants (Phase 1 task
+# T3a). The folder is tracked while empty so the split between landlord and
+# tenant migrations exists before the first tenant table lands.
