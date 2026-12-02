@@ -1,0 +1,30 @@
+# The two custom architecture rules from decision 0014, shared by the real
+# analysis (phpstan.neon) and the fixture analysis
+# (phpstan-architecture-fixtures.neon), so the fixtures prove the same rules that
+# guard the real code.
+#
+# They close the two gaps Deptrac cannot reach, because its layer names are
+# static and it allows dependencies inside one layer:
+#
+#  - ots.moduleBoundary: module A reaching into module B's internals.
+#  - ots.landlordTenantMix: one class holding a landlord model and a tenant
+#    model, which the layer map has to allow for core internals, module
+#    internals and app code.
+#
+# Neither is ever relaxed with a baseline, an ignoreErrors entry or an inline
+# ignore comment. The rule classes live in tools/phpstan and are autoloaded
+# through the skeleton's Composer development autoloader.
+
+parameters:
+    bootstrapFiles:
+        - vendor/autoload.php
+
+services:
+    -
+        class: OpenTibbStack\Analysis\Rules\ModuleBoundaryRule
+        tags:
+            - phpstan.rules.rule
+    -
+        class: OpenTibbStack\Analysis\Rules\LandlordTenantMixRule
+        tags:
+            - phpstan.rules.rule

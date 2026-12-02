@@ -1,0 +1,152 @@
+# Fixture analysis: runs the layer ruleset from deptrac.yaml over
+# tests/Architecture/Fixtures/Deptrac, so every layer rule is proved by code
+# that trips it. Driven by tests/Architecture/DeptracFixtureTest.php, never by
+# the full check command directly.
+#
+# The layers and the ruleset below are a copy of deptrac.yaml, because Deptrac
+# merges nothing across config files and the two analyses need different paths.
+# DeptracFixtureTest.php parses both files and fails if the layers or the ruleset
+# drift apart, so the copy cannot rot.
+deptrac:
+    paths:
+        - tests/Architecture/Fixtures/Deptrac
+
+    layers:
+        # --- Core -----------------------------------------------------------
+        - name: CorePublic
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Core\\(Contracts|Facades|Events|Enums|Exceptions|Casts|Models\\Concerns)\\
+        - name: CoreLandlordModels
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Core\\Models\\Landlord\\
+        - name: CoreTenantModels
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Core\\Models\\Tenant\\
+        - name: CoreInternal
+          collectors:
+              - type: bool
+                must:
+                    - type: classLike
+                      value: ^OpenTibbStack\\Core\\
+                must_not:
+                    - type: classLike
+                      value: ^OpenTibbStack\\Core\\(Contracts|Facades|Events|Enums|Exceptions|Casts|Models\\(Landlord|Tenant|Concerns))\\
+
+        # --- UI -------------------------------------------------------------
+        - name: Ui
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Ui\\
+
+        # --- Modules --------------------------------------------------------
+        - name: ModulePublic
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Modules\\[A-Za-z0-9]+\\(Contracts|Facades|Events|Enums|Exceptions|Casts|Models\\Concerns)\\
+        - name: ModuleLandlordModels
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Modules\\[A-Za-z0-9]+\\Models\\Landlord\\
+        - name: ModuleTenantModels
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Modules\\[A-Za-z0-9]+\\Models\\Tenant\\
+        - name: ModuleInternal
+          collectors:
+              - type: bool
+                must:
+                    - type: classLike
+                      value: ^OpenTibbStack\\Modules\\
+                must_not:
+                    - type: classLike
+                      value: ^OpenTibbStack\\Modules\\[A-Za-z0-9]+\\(Contracts|Facades|Events|Enums|Exceptions|Casts|Models\\(Landlord|Tenant|Concerns))\\
+
+        # --- App ------------------------------------------------------------
+        # App\Landlord and App\Tenant are an optional convention for app code
+        # that works on one side only. An app never has to create them.
+        - name: AppLandlord
+          collectors:
+              - type: classLike
+                value: ^App\\Landlord\\
+        - name: AppTenant
+          collectors:
+              - type: classLike
+                value: ^App\\Tenant\\
+        - name: App
+          collectors:
+              - type: bool
+                must:
+                    - type: classLike
+                      value: ^App\\
+                must_not:
+                    - type: classLike
+                      value: ^App\\(Landlord|Tenant)\\
+
+    ruleset:
+        # Published core surface may name its own models (an event carries a
+        # model), but never core internals. One class holding both model sides
+        # is caught by ots.landlordTenantMix.
+        CorePublic:
+            - CoreLandlordModels
+            - CoreTenantModels
+        CoreLandlordModels:
+            - CorePublic
+            - CoreInternal
+        CoreTenantModels:
+            - CorePublic
+            - CoreInternal
+        CoreInternal:
+            - CorePublic
+            - CoreLandlordModels
+            - CoreTenantModels
+
+        # Components take contracts, enums, casts and view data, never models.
+        Ui:
+            - CorePublic
+
+        ModulePublic:
+            - CorePublic
+            - ModuleLandlordModels
+            - ModuleTenantModels
+        ModuleLandlordModels:
+            - CorePublic
+            - CoreLandlordModels
+            - ModulePublic
+        ModuleTenantModels:
+            - CorePublic
+            - CoreTenantModels
+            - ModulePublic
+        ModuleInternal:
+            - CorePublic
+            - CoreLandlordModels
+            - CoreTenantModels
+            - Ui
+            - ModulePublic
+            - ModuleLandlordModels
+            - ModuleTenantModels
+
+        AppLandlord:
+            - CorePublic
+            - CoreLandlordModels
+            - ModulePublic
+            - ModuleLandlordModels
+            - Ui
+        AppTenant:
+            - CorePublic
+            - CoreTenantModels
+            - ModulePublic
+            - ModuleTenantModels
+            - Ui
+        App:
+            - CorePublic
+            - CoreLandlordModels
+            - CoreTenantModels
+            - ModulePublic
+            - ModuleLandlordModels
+            - ModuleTenantModels
+            - Ui
+            - AppLandlord
+            - AppTenant

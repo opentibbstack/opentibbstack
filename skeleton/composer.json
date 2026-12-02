@@ -46,10 +46,15 @@
     },
     "autoload-dev": {
         "psr-4": {
+            "OpenTibbStack\\Analysis\\": "tools/phpstan/",
             "OpenTibbStack\\Core\\Tests\\": "../packages/core/tests/",
             "OpenTibbStack\\Ui\\Tests\\": "../packages/ui/tests/",
             "Tests\\": "tests/"
-        }
+        },
+        "exclude-from-classmap": [
+            "/tests/Architecture/Fixtures/",
+            "/tests/StaticAnalysis/Fixtures/"
+        ]
     },
     "scripts": {
         "check": [

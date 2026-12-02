@@ -1,0 +1,18 @@
+# Fixture analysis: runs only the custom architecture rules from
+# phpstan-architecture.neon over tests/Architecture/Fixtures/Phpstan, so every
+# rule and the one exemption are proved by code. Driven by
+# tests/Architecture/ArchitectureRulesFixtureTest.php, never by the full check
+# command directly.
+#
+# Level 0, and without the strict and deprecation rules, so the fixtures report
+# the architecture rules and little else. The test matches on the ots.*
+# identifiers only.
+
+includes:
+    - phpstan-architecture.neon
+
+parameters:
+    level: 0
+    paths:
+        - tests/Architecture/Fixtures/Phpstan
+    tmpDir: storage/framework/cache/phpstan-architecture-fixtures

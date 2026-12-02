@@ -3,18 +3,22 @@ includes:
     - vendor/phpstan/phpstan-strict-rules/rules.neon
     - vendor/phpstan/phpstan-deprecation-rules/rules.neon
     - phpstan-disallowed.neon
+    - phpstan-architecture.neon
 
 parameters:
     level: max
     paths:
         - app
+        - tools
         - ../packages/core/src
         - ../packages/ui/src
-    # The static-analysis fixtures contain banned calls on purpose. They are
-    # analysed only by phpstan-fixtures.neon, from the fixture test. They sit
+    # The fixtures break the banned-call rules and the architecture rules on
+    # purpose. They are analysed only by phpstan-fixtures.neon and
+    # phpstan-architecture-fixtures.neon, from the fixture tests. They sit
     # outside the paths above; this exclusion keeps them out even if a path is
     # widened later.
     excludePaths:
         analyseAndScan:
             - tests/StaticAnalysis/Fixtures
+            - tests/Architecture/Fixtures
     tmpDir: storage/framework/cache/phpstan

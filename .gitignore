@@ -17,3 +17,6 @@ Desktop.ini
 .env.production
 *.key
 *.pem
+
+# Tool caches
+.deptrac.cache

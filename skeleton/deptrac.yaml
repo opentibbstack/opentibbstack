@@ -1,3 +1,22 @@
+# Architecture layers for OTS. Set by decision 0014.
+#
+# Twelve layers, each matched on the class namespace, and every class belongs to
+# exactly one of them: the "internal" layers are bool collectors that take
+# everything in a package except its published namespaces.
+#
+# Deptrac cannot do two things, and both are covered by custom PHPStan rules in
+# tools/phpstan instead (see phpstan-architecture.neon):
+#
+#  - It cannot tell module A from module B, because layer names are static and
+#    dependencies inside one layer are allowed. Cross-module reaching into
+#    internals is caught by ots.moduleBoundary.
+#  - It cannot see that one class holds a landlord model and a tenant model at
+#    the same time, which the layer map has to allow for core internals, module
+#    internals and app code. That is caught by ots.landlordTenantMix.
+#
+# Every rule here is proved by a fixture that trips it, under
+# tests/Architecture/Fixtures/Deptrac with its own config in
+# deptrac-fixtures.yaml, driven by tests/Architecture/DeptracFixtureTest.php.
 deptrac:
     paths:
         - app
@@ -6,35 +25,141 @@ deptrac:
         - ../packages/modules
 
     layers:
-        - name: Core
+        # --- Core -----------------------------------------------------------
+        - name: CorePublic
           collectors:
               - type: classLike
-                value: ^OpenTibbStack\\Core\\.*
+                value: ^OpenTibbStack\\Core\\(Contracts|Facades|Events|Enums|Exceptions|Casts|Models\\Concerns)\\
+        - name: CoreLandlordModels
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Core\\Models\\Landlord\\
+        - name: CoreTenantModels
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Core\\Models\\Tenant\\
+        - name: CoreInternal
+          collectors:
+              - type: bool
+                must:
+                    - type: classLike
+                      value: ^OpenTibbStack\\Core\\
+                must_not:
+                    - type: classLike
+                      value: ^OpenTibbStack\\Core\\(Contracts|Facades|Events|Enums|Exceptions|Casts|Models\\(Landlord|Tenant|Concerns))\\
+
+        # --- UI -------------------------------------------------------------
         - name: Ui
           collectors:
               - type: classLike
-                value: ^OpenTibbStack\\Ui\\.*
-        - name: Modules
+                value: ^OpenTibbStack\\Ui\\
+
+        # --- Modules --------------------------------------------------------
+        - name: ModulePublic
           collectors:
               - type: classLike
-                value: ^OpenTibbStack\\Modules\\.*
+                value: ^OpenTibbStack\\Modules\\[A-Za-z0-9]+\\(Contracts|Facades|Events|Enums|Exceptions|Casts|Models\\Concerns)\\
+        - name: ModuleLandlordModels
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Modules\\[A-Za-z0-9]+\\Models\\Landlord\\
+        - name: ModuleTenantModels
+          collectors:
+              - type: classLike
+                value: ^OpenTibbStack\\Modules\\[A-Za-z0-9]+\\Models\\Tenant\\
+        - name: ModuleInternal
+          collectors:
+              - type: bool
+                must:
+                    - type: classLike
+                      value: ^OpenTibbStack\\Modules\\
+                must_not:
+                    - type: classLike
+                      value: ^OpenTibbStack\\Modules\\[A-Za-z0-9]+\\(Contracts|Facades|Events|Enums|Exceptions|Casts|Models\\(Landlord|Tenant|Concerns))\\
+
+        # --- App ------------------------------------------------------------
+        # App\Landlord and App\Tenant are an optional convention for app code
+        # that works on one side only. An app never has to create them.
+        - name: AppLandlord
+          collectors:
+              - type: classLike
+                value: ^App\\Landlord\\
+        - name: AppTenant
+          collectors:
+              - type: classLike
+                value: ^App\\Tenant\\
         - name: App
           collectors:
-              - type: classLike
-                value: ^App\\.*
+              - type: bool
+                must:
+                    - type: classLike
+                      value: ^App\\
+                must_not:
+                    - type: classLike
+                      value: ^App\\(Landlord|Tenant)\\
 
-    # Phase 0 T3 baseline only: the layers exist and the allowed direction of
-    # dependency is recorded. Core depends on nothing. The real bans (modules
-    # never reach core internals, landlord and tenant models never mix, no
-    # cryptographic primitives outside the encryption service) land in T4.
     ruleset:
-        Core: ~
+        # Published core surface may name its own models (an event carries a
+        # model), but never core internals. One class holding both model sides
+        # is caught by ots.landlordTenantMix.
+        CorePublic:
+            - CoreLandlordModels
+            - CoreTenantModels
+        CoreLandlordModels:
+            - CorePublic
+            - CoreInternal
+        CoreTenantModels:
+            - CorePublic
+            - CoreInternal
+        CoreInternal:
+            - CorePublic
+            - CoreLandlordModels
+            - CoreTenantModels
+
+        # Components take contracts, enums, casts and view data, never models.
         Ui:
-            - Core
-        Modules:
-            - Core
+            - CorePublic
+
+        ModulePublic:
+            - CorePublic
+            - ModuleLandlordModels
+            - ModuleTenantModels
+        ModuleLandlordModels:
+            - CorePublic
+            - CoreLandlordModels
+            - ModulePublic
+        ModuleTenantModels:
+            - CorePublic
+            - CoreTenantModels
+            - ModulePublic
+        ModuleInternal:
+            - CorePublic
+            - CoreLandlordModels
+            - CoreTenantModels
+            - Ui
+            - ModulePublic
+            - ModuleLandlordModels
+            - ModuleTenantModels
+
+        AppLandlord:
+            - CorePublic
+            - CoreLandlordModels
+            - ModulePublic
+            - ModuleLandlordModels
+            - Ui
+        AppTenant:
+            - CorePublic
+            - CoreTenantModels
+            - ModulePublic
+            - ModuleTenantModels
             - Ui
         App:
-            - Core
+            - CorePublic
+            - CoreLandlordModels
+            - CoreTenantModels
+            - ModulePublic
+            - ModuleLandlordModels
+            - ModuleTenantModels
             - Ui
-            - Modules
+            - AppLandlord
+            - AppTenant

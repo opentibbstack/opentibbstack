@@ -240,6 +240,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 5. API tokens with scopes, expiry and revocation, managed by tenant admins.
 6. API documentation generated from code.
 7. A small example module used in tests and docs.
+8. Add packages/modules to the PHPStan paths when the first module lands, and ship the ots.moduleBoundary and ots.landlordTenantMix rules from core as a PHPStan extension so apps inherit them (decision 0014).
 
 **Acceptance checks**
 - A module disabled for a tenant exposes no routes, pages, permissions or API endpoints there.
