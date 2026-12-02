@@ -46,7 +46,7 @@ It runs, stopping at the first failure:
 
 Never delete, skip or weaken a test, a static-analysis rule or a CI check to make your change pass. If a check fails and you cannot fix it without breaking a rule in `AGENTS.md`, stop and ask.
 
-First-time setup is `cd skeleton && composer setup`. The local development guide, including the wildcard subdomains used for tenants, is Phase 0 deliverable 8 and is not written yet; ask if you are blocked on it.
+First-time setup, the database and user names, and the wildcard subdomains used for tenants are in the local development guide, [`skeleton/README.md`](skeleton/README.md).
 
 ## Licence and file headers
 

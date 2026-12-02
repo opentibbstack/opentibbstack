@@ -34,5 +34,8 @@ Phase 0 — Foundations. Nothing released yet.
   skeleton is derived from.
 - `SECURITY.md` (GitHub private vulnerability reporting, response times, supported
   versions), `CONTRIBUTING.md` and this changelog.
+- Local development guide in `skeleton/README.md`: requirements, database and user names,
+  wildcard subdomains on `ots.test` for Windows and Ubuntu, the daily commands and
+  troubleshooting. Replaces the stock Laravel skeleton README.
 
 [Unreleased]: https://github.com/opentibbstack/opentibbstack/commits/main
