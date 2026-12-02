@@ -81,7 +81,7 @@ if ($deleted.Count) { $deleted | ForEach-Object { Flag "Test file deleted: $_" }
 Head "Risky lines added"
 $patterns = @(
     @{ re = '->skip\(|markTestSkipped|->todo\(';                         why = 'Skipped test (rule 27)' },
-    @{ re = '@phpstan-ignore|ignoreErrors|baseline';                     why = 'Static analysis suppressed (rule 27)' },
+    @{ re = '@phpstan-ignore|ignoreErrors|phpstan-baseline|baseline\.neon|skip_violations';                     why = 'Static analysis suppressed (rule 27)' },
     @{ re = 'DB::raw|whereRaw|selectRaw|orderByRaw|havingRaw|DB::statement|unprepared'; why = 'Raw SQL (rule 21)' },
     @{ re = '\{!!';                                                      why = 'Unescaped Blade output (rule 22)' },
     @{ re = '\b(dd|dump|var_dump|print_r|eval|exec|shell_exec|system|passthru)\s*\('; why = 'Debug or shell call (rule 11)' },
@@ -92,9 +92,9 @@ $patterns = @(
 )
 
 # The review scripts contain these patterns themselves, so skip them.
-$skip = ':(exclude)scripts/review-task.ps1'
+$skip = @(':(exclude)scripts/review-task.ps1', ':(exclude)*.lock', ':(exclude)**/*.lock')
 $addedLines = @()
-$addedLines += @(git diff -U0 HEAD -- . $skip | Where-Object { $_ -match '^\+[^+]' } | ForEach-Object { $_.Substring(1) })
+$addedLines += @(git diff -U0 HEAD -- . @skip | Where-Object { $_ -match '^\+[^+]' } | ForEach-Object { $_.Substring(1) })
 foreach ($f in $untracked) {
     if ((Test-Path $f -PathType Leaf) -and ($f -notmatch '\.(png|jpg|ico|lock)$') -and ($f -ne 'scripts/review-task.ps1')) {
         $addedLines += @(Get-Content $f -ErrorAction SilentlyContinue | ForEach-Object { $_ })
