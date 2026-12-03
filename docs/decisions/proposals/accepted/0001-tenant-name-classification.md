@@ -1,6 +1,6 @@
 # 0001 — Classification of the tenant name column
 
-Status: Proposed
+Status: Accepted — Option B, 2026-12-03. Recorded as decision 0015.
 Date: 2026-12-02
 Affects: 0005
 Raised by: Phase 1 task T3 (landlord `tenants` table)
@@ -55,4 +55,4 @@ Nothing in Option B needs to happen now. The work is one Phase 3 data migration 
 
 ## Decision
 
-Pending. Max decides before T3 is merged.
+Accepted 2026-12-03, Option B: `tenants.name` stays plain through Phase 1 and is encrypted under the platform key in Phase 3 by a new migration. Recorded as decision [0015](../0015-tenant-name-classification.md), which is the file coders read. This proposal is kept for the options and the reasoning behind the choice.
