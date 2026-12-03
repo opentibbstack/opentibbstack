@@ -48,7 +48,7 @@ it('has no migration in the root migrations folder', function () use ($migration
 });
 
 // Both checks below assert on the list of offenders rather than inside a loop,
-// so a folder with no migrations yet — tenant/, until Phase 1 task T3 — still
+// so a folder with no migrations yet — tenant/, until Phase 1 task T3a — still
 // makes an assertion instead of passing without one.
 it('names every migration in Laravel timestamp format', function (string $folder) use ($migrationsRoot, $filesDirectlyIn): void {
     // The migrator sorts by filename, so an off-format name runs in the wrong

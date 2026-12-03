@@ -3,11 +3,12 @@
 declare(strict_types=1);
 
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
-use Spatie\Multitenancy\Models\Tenant;
+use Spatie\Multitenancy\Contracts\IsTenant;
 
 /*
- * The tenancy configuration set in Phase 1 task T2.
+ * The tenancy configuration set in Phase 1 tasks T2 and T3.
  *
  * Two kinds of assertion live here. The first kind pins the values that keep
  * the two sides apart: both connections named, never the default, and the
@@ -56,7 +57,17 @@ it('makes queued jobs tenant aware by default', function (): void {
         ->and(config('multitenancy.not_tenant_aware_jobs'))->toBe([]);
 });
 
-it('still points at the package tenant model until the tenants table exists', function (): void {
-    // Phase 1 deliverable 1 replaces this with the OTS landlord model.
-    expect(config('multitenancy.tenant_model'))->toBe(Tenant::class);
+it('points at the OTS landlord tenant model', function (): void {
+    // Spatie's own model carries no casts, so it would hand the switch-tenant
+    // task the encrypted password as the password. TenancyServiceProvider
+    // refuses to boot on anything but this model or a subclass of it; that
+    // assertion is proved in TenancyServiceProviderTest.
+    expect(config('multitenancy.tenant_model'))->toBe(Tenant::class)
+        ->and(app(IsTenant::class))->toBeInstanceOf(Tenant::class);
+});
+
+it('matches a tenant on the command line by id and subdomain only', function (): void {
+    // Everything else is a credential, infrastructure, or a status word that
+    // would select many tenants at once.
+    expect(config('multitenancy.tenant_artisan_search_fields'))->toBe(['id', 'subdomain']);
 });

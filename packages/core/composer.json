@@ -7,6 +7,10 @@
     "keywords": ["opentibbstack", "laravel", "multi-tenant", "medical"],
     "require": {
         "php": "^8.4",
+        "illuminate/console": "^13",
+        "illuminate/contracts": "^13",
+        "illuminate/database": "^13",
+        "illuminate/encryption": "^13",
         "illuminate/support": "^13",
         "spatie/laravel-multitenancy": "^4"
     },

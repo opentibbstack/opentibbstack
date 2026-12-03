@@ -13,6 +13,7 @@ namespace OpenTibbStack\Core\Tenancy;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Models\Landlord\Tenant;
 use RuntimeException;
 
 /**
@@ -61,6 +62,7 @@ final class TenancyServiceProvider extends ServiceProvider
     {
         $this->assertConnectionsAreNamed($config);
         $this->assertTenantConnectionIsATemplate($config);
+        $this->assertTenantModelIsTheOtsModel($config);
     }
 
     /**
@@ -125,6 +127,35 @@ final class TenancyServiceProvider extends ServiceProvider
                     $key,
                 ));
             }
+        }
+    }
+
+    /**
+     * The configured tenant model is the OTS landlord model, or a subclass of
+     * it.
+     *
+     * Everything that makes a tenant usable sits on that model: the landlord
+     * connection, the `state` cast and the `db_password` cast. Pointed at
+     * spatie's own model instead, the package would still resolve a tenant row
+     * and still report a database name, while handing the switch-tenant task
+     * the encrypted password as if it were the password and a plain string
+     * where a TenantState is expected. Nothing would fail at the point the
+     * configuration was wrong.
+     *
+     * A subclass is accepted because published models are extendable public API
+     * (decision 0014 section 1).
+     */
+    private function assertTenantModelIsTheOtsModel(Repository $config): void
+    {
+        $model = $config->get('multitenancy.tenant_model');
+
+        if (! is_string($model) || ! is_a($model, Tenant::class, allow_string: true)) {
+            throw new RuntimeException(sprintf(
+                'multitenancy.tenant_model must be [%s] or a subclass of it. The casts and the landlord '
+                .'connection live on that model, so any other model reads the encrypted database password as '
+                .'the password itself (decision 0003).',
+                Tenant::class,
+            ));
         }
     }
 }
