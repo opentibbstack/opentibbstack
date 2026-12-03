@@ -16,6 +16,34 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- The landlord `tenants` table: `name`, `subdomain`, `database`, `db_username`,
+  `db_password`, `state` and timestamps, with every column classified under rule 10.
+  `subdomain`, `database` and `db_username` are each unique, because two tenants
+  sharing any of them is an isolation break. `state` has no default, so a half-built
+  tenant cannot land as `active`. There is no key-reference column yet: the key
+  hierarchy is Phase 3, which adds the column in its own migration.
+- `OpenTibbStack\Core\Models\Landlord\Tenant`, the model `multitenancy.tenant_model`
+  now points at, replacing `Spatie\Multitenancy\Models\Tenant`. Pinned to the landlord
+  connection. Only `name` and `subdomain` are mass assignable; the database name, the
+  MySQL user, its password and the state are assigned explicitly by the creation
+  command (task T6) and the state commands (task T11). `db_password` is hidden from
+  every array and JSON form of the model.
+- `OpenTibbStack\Core\Enums\TenantState`: `active`, `read-only`, `suspended`,
+  `exited` (decision 0008). Cases only — what a state permits is enforced on the
+  server by tasks T10 and T11.
+- `OpenTibbStack\Core\Casts\TenantDatabasePassword`, which encrypts the tenant's
+  MySQL password so a landlord dump yields no tenant database logins. **Interim key:**
+  it uses the application encrypter, so the key is `APP_KEY`. Decision 0005 requires a
+  master key with one wrapped data key per tenant and a platform key for central data;
+  that hierarchy is Phase 3, which re-wraps this column by data migration. Until then,
+  rotating `APP_KEY` makes stored tenant passwords unreadable and every tenant
+  connection fails closed.
+- `TenancyServiceProvider` refuses to boot unless `multitenancy.tenant_model` is the
+  OTS model or a subclass of it. Spatie's own model carries no casts, so it would hand
+  the switch-tenant task the encrypted password as the password.
+- `tenants:artisan` matches a `--tenant` value on `id` and `subdomain`. Every other
+  column is a credential, infrastructure, or a status word that would select many
+  tenants at once.
 - Landlord and tenant migration folders, `database/migrations/landlord/` and
   `database/migrations/tenant/`, with `database/migrations/` itself holding none
   (`AGENTS.md` rule 23). An architecture test fails CI if a migration lands there.

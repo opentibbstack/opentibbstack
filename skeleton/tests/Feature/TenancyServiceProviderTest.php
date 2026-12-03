@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 use Illuminate\Config\Repository;
 use OpenTibbStack\Core\CoreServiceProvider;
+use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
+use Spatie\Multitenancy\Models\Tenant as SpatieTenant;
 use Spatie\Multitenancy\MultitenancyServiceProvider;
 
 /*
@@ -28,6 +30,7 @@ function tenancyConfig(array $overrides = []): Repository
         'multitenancy' => [
             'landlord_database_connection_name' => 'landlord',
             'tenant_database_connection_name' => 'tenant',
+            'tenant_model' => Tenant::class,
         ],
         'database' => [
             'connections' => [
@@ -79,3 +82,27 @@ it('refuses to boot when the tenant connection carries a per-tenant value', func
 
     $provider->boot(tenancyConfig(['database' => ['connections' => ['tenant' => [$key => 'shared']]]]));
 })->with(['database', 'username', 'password'])->throws(RuntimeException::class);
+
+it('refuses to boot on a tenant model that is not the OTS one', function (mixed $model): void {
+    // Everything that makes a tenant usable is on the OTS model: the landlord
+    // connection, the state cast and the db_password cast. Spatie's own model
+    // would resolve a row and report a database name while handing the
+    // switch-tenant task the encrypted password as the password.
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig(['multitenancy' => ['tenant_model' => $model]]));
+})->with([
+    'spatie model' => [SpatieTenant::class],
+    'unrelated class' => [stdClass::class],
+    'not a class' => ['tenants'],
+    'null' => [null],
+])->throws(RuntimeException::class, 'multitenancy.tenant_model must be');
+
+it('boots on a subclass of the OTS tenant model', function (): void {
+    // Published models are extendable public API (decision 0014 section 1).
+    $subclass = new class extends Tenant {};
+
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig(['multitenancy' => ['tenant_model' => $subclass::class]]));
+})->throwsNoExceptions();

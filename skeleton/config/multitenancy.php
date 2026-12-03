@@ -7,13 +7,13 @@ use Illuminate\Events\CallQueuedListener;
 use Illuminate\Mail\SendQueuedMailable;
 use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Queue\CallQueuedClosure;
+use OpenTibbStack\Core\Models\Landlord\Tenant;
 use Spatie\Multitenancy\Actions\ForgetCurrentTenantAction;
 use Spatie\Multitenancy\Actions\MakeQueueTenantAwareAction;
 use Spatie\Multitenancy\Actions\MakeTenantCurrentAction;
 use Spatie\Multitenancy\Actions\MigrateTenantAction;
 use Spatie\Multitenancy\Jobs\NotTenantAware;
 use Spatie\Multitenancy\Jobs\TenantAware;
-use Spatie\Multitenancy\Models\Tenant;
 
 /*
 |--------------------------------------------------------------------------
@@ -24,9 +24,10 @@ use Spatie\Multitenancy\Models\Tenant;
 | per tenant, reached through a unique subdomain, with a landlord database for
 | tenants, identities and other shared data.
 |
-| After Phase 1 task T2 the package is installed and both connections are
-| named, but nothing makes a tenant current yet: there is no tenant finder and
-| no switch-tenant task. That is deliberate. A half-wired finder, or a borrowed
+| After Phase 1 task T3 the package is installed, both connections are named
+| and the landlord `tenants` table and its model exist, but nothing makes a
+| tenant current yet: there is no tenant finder and no switch-tenant task. That
+| is deliberate. A half-wired finder, or a borrowed
 | vendor switching task that covers the database but not the cache, would look
 | like tenancy while leaking across tenants. Each piece lands with the task
 | that can also prove isolation for it (AGENTS.md rules 7 to 9).
@@ -54,13 +55,20 @@ return [
     'tenant_finder' => null,
 
     /*
-     * Fields the tenant:artisan command matches a tenant on.
+     * Fields the tenants:artisan command matches a --tenant value on.
      *
-     * `id` only for now. `subdomain` is added when the tenants table exists
-     * (Phase 1 deliverable 1).
+     * The command ORs these fields, so `--tenant=demo` and `--tenant=7` both
+     * select one tenant. `subdomain` is here because it is how a human names a
+     * practice and because it is plain, unique and indexed.
+     *
+     * Nothing else is listed and nothing else should be. Every remaining column
+     * is either a credential or infrastructure (`database`, `db_username`,
+     * `db_password`), or a status word that would select many tenants at once
+     * (`state`), which is not what naming a tenant on the command line means.
      */
     'tenant_artisan_search_fields' => [
         'id',
+        'subdomain',
     ],
 
     /*
@@ -88,11 +96,15 @@ return [
     /*
      * The model that holds a tenant's configuration.
      *
-     * Spatie's own model for now. The OTS model and the landlord `tenants`
-     * table arrive in Phase 1 deliverable 1 (task T3), which points this key
-     * at OpenTibbStack\Core\Models\Landlord\Tenant. That model holds the
-     * tenant's database name and its MySQL credentials, with the password
-     * cast through TenantDatabasePassword.
+     * The OTS landlord model, on the landlord `tenants` table (Phase 1
+     * deliverable 1, task T3). It holds the tenant's database name and its
+     * MySQL credentials, with the password encrypted through the
+     * TenantDatabasePassword cast, and its state as a TenantState enum.
+     *
+     * Spatie's own Tenant model is not used: it carries no casts, so it would
+     * report the encrypted password as the password. TenancyServiceProvider
+     * refuses to boot if this key points anywhere but this model or a subclass
+     * of it.
      */
     'tenant_model' => Tenant::class,
 
