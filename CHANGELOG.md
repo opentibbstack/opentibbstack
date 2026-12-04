@@ -44,6 +44,36 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 - `tenants:artisan` matches a `--tenant` value on `id` and `subdomain`. Every other
   column is a credential, infrastructure, or a status word that would select many
   tenants at once.
+- `OpenTibbStack\Core\Contracts\ChecksSubdomain`, the one gate a tenant subdomain
+  passes through, bound as a singleton by `TenancyServiceProvider`. The subdomain
+  finder (task T5) and the tenant creation command (task T6) both resolve it, so
+  resolution and creation cannot disagree about what a legal subdomain is.
+  `refusalFor()` reports why a candidate is unusable; `assert()` throws
+  `OpenTibbStack\Core\Exceptions\SubdomainRefused` carrying the same reason.
+- Subdomain format rules: one DNS label, 1 to 63 characters, lowercase `a-z`,
+  `0-9` and the hyphen, no hyphen at either end, no two hyphens in a row, and no
+  `xn--` prefix. Refusing the hyphen pair removes the whole reserved-LDH class
+  (RFC 5890), and refusing `xn--` stops a tenant registering a punycode
+  look-alike of another practice under the shared wildcard certificate. The
+  checker never alters its input: uppercase and whitespace are refusals with
+  their own reason, not silent fixes, because the stored subdomain is what
+  appears in every URL and in the unique index.
+- `OpenTibbStack\Core\Enums\SubdomainRefusal`, the nine refusal reasons, each
+  with one fixed sentence that never interpolates the candidate. `SubdomainRefused`
+  carries that sentence as its message and nothing else; the candidate is
+  available only from `sanitizedCandidate()`, with every byte outside `[a-z0-9-]`
+  replaced by a question mark and the whole value cut to 67 characters, so no
+  markup, control character, forged log line or unbounded host header can travel
+  on an exception (`AGENTS.md` rule 11).
+- The reserved subdomain list (Phase 1 deliverable 3), approved by Max: platform
+  and product hosts, the central sign-in host and the patient-portal host, mail,
+  DNS, certificate and RFC 2142 role names, static and asset hosts,
+  infrastructure and operations hosts, and the words credential-phishing
+  hostnames are built from. It lives in code, in
+  `OpenTibbStack\Core\Tenancy\ReservedSubdomains`, so a later phase extends it
+  without touching a released migration (`AGENTS.md` rule 23) and no two
+  deployments can hold different lists. `demo` and `clinic-two` stay usable: the
+  development guide creates them as real tenants.
 - Landlord and tenant migration folders, `database/migrations/landlord/` and
   `database/migrations/tenant/`, with `database/migrations/` itself holding none
   (`AGENTS.md` rule 23). An architecture test fails CI if a migration lands there.
