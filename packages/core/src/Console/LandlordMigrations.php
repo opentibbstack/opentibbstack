@@ -63,23 +63,31 @@ final class LandlordMigrations
      * bypass() restores the previous purpose the same way, including when the
      * migration throws.
      *
-     * @param  callable(): void  $operation
+     * Whatever the operation returns is handed back, so a caller can act on the
+     * result of its own run — ots:migrate-landlord audits how many migrations
+     * ran — without reading the migration repository a second time and getting
+     * a different answer.
+     *
+     * @template TReturn
+     *
+     * @param  callable(): TReturn  $operation
+     * @return TReturn
      */
     public static function using(
         Migrator $migrator,
         OutputStyle $output,
         StatementPolicy $policy,
         callable $operation,
-    ): void {
+    ): mixed {
         $migrator->setOutput($output);
 
-        $policy->bypass(BypassKey::forLandlordMigrations(), static function () use ($migrator, $operation): void {
-            $migrator->usingConnection(self::CONNECTION, static function () use ($migrator, $operation): void {
+        return $policy->bypass(BypassKey::forLandlordMigrations(), static function () use ($migrator, $operation): mixed {
+            return $migrator->usingConnection(self::CONNECTION, static function () use ($migrator, $operation): mixed {
                 if (! $migrator->repositoryExists()) {
                     $migrator->getRepository()->createRepository();
                 }
 
-                $operation();
+                return $operation();
             });
         });
     }

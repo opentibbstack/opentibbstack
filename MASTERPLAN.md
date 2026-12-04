@@ -153,10 +153,10 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 8. Key rotation command (new key version, re-encrypt in the background, resumable).
 9. Key backup and restore procedure, kept separate from data backups, with a tested restore drill.
 10. Server hardening guide: DB server reachable only from the app server, disk encryption, encrypted backups, per-tenant DB users.
-11. Data migration on the landlord `tenants` table: add the key-reference columns (key reference and key version, backfilled for existing tenants), and re-wrap `tenants.db_password` and `tenants.name` onto the platform key (decision 0015). `name` gains its cast in the same migration, with no hashed index. A new migration, never an edit to a released one (`AGENTS.md` rule 23).
+11. Data migration on the landlord `tenants` table: add the key-reference columns (key reference and key version, backfilled for existing tenants), and re-wrap `tenants.db_password` and `tenants.name` onto the platform key (decision 0015). `name` gains its cast in the same migration, with no hashed index. A new migration, never an edit to a released one (`AGENTS.md` rule 23). The audit tables are excluded from the re-wrap: audit rows are append-only and never rewritten. New audit rows are written under the platform key and record its key reference, and `APP_KEY` stays configured as a read key (decision 0016).
 
 **Acceptance checks**
-- A raw dump of a tenant database contains no readable value from any field classified as encrypted, and a raw dump of the landlord database contains no readable tenant name and no readable tenant database password. An automated test scans both dumps for seeded plaintext.
+- A raw dump of a tenant database contains no readable value from any field classified as encrypted, and a raw dump of the landlord database contains no readable tenant name, no readable tenant database password, and no readable audit actor label, reason, context or IP address. An automated test scans both dumps for seeded plaintext.
 - Tenant A's key cannot decrypt tenant B's data.
 - Exact-match search finds a record by ID number, email and phone without decrypting other rows.
 - Partial name search returns correct results, and the benchmark result at 100,000 records is recorded. If it misses the agreed response time, stop and raise a proposal for the search-service fallback.
@@ -178,7 +178,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 
 **Deliverables**
 1. Append-only audit log in each tenant database, and a central log for sign-in events and platform-admin actions.
-2. Hash chain: each entry includes a hash of the previous entry, so removal or change is detectable.
+2. Hash chain: each entry includes a hash of the previous entry, so removal or change is detectable. The central log (`landlord_audit`) exists from Phase 1 without chain columns: add nullable `previous_hash` and `hash` to it, and to the tenant audit table, by migration. Write a genesis row. The verifier covers rows from the genesis row forward. Entries written before the genesis row stay unchained (decision 0016).
 3. Entry fields: user, role, tenant, impersonator if any, IP address, device and browser, session, time, action, record affected, old and new values (encrypted), reason where required.
 4. Automatic audit for model changes, and an explicit audit helper for reads and custom actions.
 5. Read auditing for patient data.
@@ -195,6 +195,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 - An impersonated action records both identities.
 - A role denied a field cannot read it through the UI, a procedural page or a model call.
 - Break-glass without a reason is refused, expires on time, and alerts the tenant admin.
+- Entries written before the genesis row are reported as unchained, not as a break.
 
 **Out of scope:** patient-visible access log (Phase 9).
 
@@ -381,6 +382,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 | Benchmark in-memory search at 100,000 patients per tenant | Build | Phase 3 sign-off |
 | Grace period before tenant deletion | Max | Phase 8 |
 | Orphan cleanup tooling | Build proposes, Max approves | Phase 8 |
+| Phase 1 and Phase 2 audit entries are permanently unchained (no hash-chain columns until Phase 4; decision 0016) | Build | Phase 4 sign-off |
 | Legal check: sharing demographics between practices (POPIA) | Max | Phase 9 |
 | Legal check: patient data to outside AI providers | Max | Phase 10 |
 | Outside-AI toggle default for a new tenant | Max | Phase 10 |

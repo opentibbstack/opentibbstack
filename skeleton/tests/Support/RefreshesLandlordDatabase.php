@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Database\BypassKey;
 use OpenTibbStack\Core\Database\StatementPolicy;
+use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use RuntimeException;
 
 /**
@@ -38,6 +39,17 @@ use RuntimeException;
  */
 trait RefreshesLandlordDatabase
 {
+    /**
+     * The highest audit entry id that existed before the test began.
+     *
+     * The rebuild runs ots:migrate-landlord, and a run that changes the schema
+     * audits itself (task T-A2), so every test that uses this trait starts with
+     * one audit entry already written. It cannot be deleted afterwards — the
+     * audit log is append-only — so a test that counts or reads entries counts
+     * the ones after this id.
+     */
+    protected int $landlordAuditBaseline = 0;
+
     protected function setUpRefreshesLandlordDatabase(): void
     {
         $this->guardLandlordTestDatabase();
@@ -56,6 +68,10 @@ trait RefreshesLandlordDatabase
                 "Refusing to continue: ots:migrate-landlord exited with [{$exitCode}].",
             );
         }
+
+        $this->landlordAuditBaseline = (int) DB::connection(LandlordMigrations::CONNECTION)
+            ->table(AuditEntry::TABLE)
+            ->max('id');
     }
 
     /**

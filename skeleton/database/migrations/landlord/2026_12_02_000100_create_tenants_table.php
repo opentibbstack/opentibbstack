@@ -34,12 +34,17 @@ use Illuminate\Support\Facades\Schema;
  * Column classification (AGENTS.md rule 10):
  *
  *  - id: plain. A surrogate record ID, tier C in decision 0005.
- *  - name: plain. The practice's name as an organisation, not a person's name.
- *    The platform admin screens and `tenants:artisan` read it before any tenant
- *    key exists, so it cannot be encrypted under a tenant key. A solo practice
- *    can be named after its practitioner, which is why this classification is
- *    written up in docs/decisions/proposals/0001-tenant-name-classification.md
- *    for Max to decide before merge.
+ *  - name: encrypted, not searchable — but shipped plain, and plain is what
+ *    this column holds. A solo practice is often named after its practitioner
+ *    and the schema cannot tell an organisation's name from a person's, so
+ *    decision 0015 classifies it as encrypted and keeps it plain until Phase 3,
+ *    because the platform key it will be encrypted under is Phase 3
+ *    deliverable 1 and writing a local encrypter early would break AGENTS.md
+ *    rule 14. Phase 3 encrypts it in a new migration, alongside the re-wrap of
+ *    `db_password`; this migration is not edited (rule 23). Treat the value as
+ *    encrypted data from now on: never log it, never put it in an exception
+ *    message, a URL, a cache key or a queue payload, and identify a tenant by
+ *    `id` or `subdomain` instead. No index on it, now or later.
  *  - subdomain: plain. The public hostname. It is in every URL already, and the
  *    tenant finder resolves it from the Host header with an exact-match lookup
  *    before any tenant, and therefore any tenant key, exists. It holds no
