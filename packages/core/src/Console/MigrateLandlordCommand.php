@@ -15,10 +15,14 @@ use Illuminate\Console\ConfirmableTrait;
 use Illuminate\Contracts\Console\Isolatable;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Migrations\Migrator;
+<<<<<<< HEAD
 use Illuminate\Database\QueryException;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
+=======
+use OpenTibbStack\Core\Database\StatementPolicy;
+>>>>>>> origin/main
 
 /**
  * Runs the landlord migrations, and only those, on the landlord connection.
@@ -59,7 +63,11 @@ final class MigrateLandlordCommand extends Command implements Isolatable
 
     protected $description = 'Run the landlord migrations on the landlord connection';
 
+<<<<<<< HEAD
     public function handle(Migrator $migrator, Application $app, StatementPolicy $policy, AuditLog $audit): int
+=======
+    public function handle(Migrator $migrator, Application $app, StatementPolicy $policy): int
+>>>>>>> origin/main
     {
         if (! $this->confirmToProceed()) {
             return self::FAILURE;
@@ -67,6 +75,7 @@ final class MigrateLandlordCommand extends Command implements Isolatable
 
         $path = LandlordMigrations::path($app);
 
+<<<<<<< HEAD
         $ran = LandlordMigrations::using($migrator, $this->output, $policy, fn (): array => $migrator->run([$path], [
             'pretend' => $this->option('pretend'),
             'step' => $this->option('step'),
@@ -129,6 +138,14 @@ final class MigrateLandlordCommand extends Command implements Isolatable
                 AuditEntry::TABLE,
             ));
         }
+=======
+        LandlordMigrations::using($migrator, $this->output, $policy, function () use ($migrator, $path): void {
+            $migrator->run([$path], [
+                'pretend' => $this->option('pretend'),
+                'step' => $this->option('step'),
+            ]);
+        });
+>>>>>>> origin/main
 
         return self::SUCCESS;
     }

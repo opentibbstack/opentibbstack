@@ -78,16 +78,28 @@ final class LandlordMigrations
         OutputStyle $output,
         StatementPolicy $policy,
         callable $operation,
+<<<<<<< HEAD
     ): mixed {
         $migrator->setOutput($output);
 
         return $policy->bypass(BypassKey::forLandlordMigrations(), static function () use ($migrator, $operation): mixed {
             return $migrator->usingConnection(self::CONNECTION, static function () use ($migrator, $operation): mixed {
+=======
+    ): void {
+        $migrator->setOutput($output);
+
+        $policy->bypass(BypassKey::forLandlordMigrations(), static function () use ($migrator, $operation): void {
+            $migrator->usingConnection(self::CONNECTION, static function () use ($migrator, $operation): void {
+>>>>>>> origin/main
                 if (! $migrator->repositoryExists()) {
                     $migrator->getRepository()->createRepository();
                 }
 
+<<<<<<< HEAD
                 return $operation();
+=======
+                $operation();
+>>>>>>> origin/main
             });
         });
     }
