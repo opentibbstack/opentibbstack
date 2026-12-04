@@ -14,6 +14,9 @@
         "illuminate/support": "^13",
         "spatie/laravel-multitenancy": "^4"
     },
+    "suggest": {
+        "ext-posix": "Names the real operating-system account in cli audit entries on Linux. Without it the account is read from LOGNAME or USER instead."
+    },
     "autoload": {
         "psr-4": {
             "OpenTibbStack\\Core\\": "src/"

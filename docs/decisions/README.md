@@ -19,6 +19,7 @@ These files record what Max agreed on 15 November 2026. They are read-only for A
 | [0013](0013-package-naming-and-ci.md) | Package naming, CI host, security contact |
 | [0014](0014-architecture-layers-and-model-api.md) | Architecture layers, public model API, boundary rules |
 | [0015](0015-tenant-name-classification.md) | Classification of the tenant name column |
+| [0016](0016-audit-actor-label-and-key-ref.md) | Audit actor labels, and which key wrote an audit row |
 
 ## Template for a new decision or proposal
 

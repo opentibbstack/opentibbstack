@@ -16,14 +16,21 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\ConnectionEstablished;
+use Illuminate\Http\Request;
 use Illuminate\Support\ServiceProvider;
+use OpenTibbStack\Core\Audit\ActorResolver;
+use OpenTibbStack\Core\Audit\AuditLog;
+use OpenTibbStack\Core\Audit\OsUser;
 use OpenTibbStack\Core\Console\BlockedLaravelDatabaseCommand;
 use OpenTibbStack\Core\Console\MakeMigrationCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
+use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
+use OpenTibbStack\Core\Database\StatementRule;
+use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 
 /**
@@ -33,7 +40,7 @@ use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
  * bootstrap/providers.php, so an app that pulls in the package gets the core
  * wiring without editing its own bootstrap files.
  *
- * Encryption, audit and the developer layer bind here in later phases. Tenancy
+ * Encryption and the developer layer bind here in later phases. Tenancy
  * has its own provider, registered below, because the tenancy namespace carries
  * its own architecture exemption (decision 0014 section 5) and keeping its
  * wiring in one file keeps that boundary visible.
@@ -50,6 +57,8 @@ final class CoreServiceProvider extends ServiceProvider
 
         $this->app->singleton(StatementGuard::class);
 
+        $this->registerAuditLog();
+
         $this->app->register(TenancyServiceProvider::class);
     }
 
@@ -63,13 +72,50 @@ final class CoreServiceProvider extends ServiceProvider
     }
 
     /**
+     * Bind the central audit log (AGENTS.md rules 18 to 20, task T-A2).
+     *
+     * One singleton, reached through the WritesAudit contract so that an
+     * application can replace it, and bound by its own class name as well
+     * because the tolerant write that ots:migrate-landlord needs is not on the
+     * contract (see AuditLog).
+     *
+     * Three things are resolved here rather than by a caller, because a caller
+     * that could choose them could get them wrong (AGENTS.md rule 17): the
+     * operating-system account behind a console command, whether this process
+     * is a console one at all, and the address a request came from. The IP is
+     * read inside the closure, per entry, so one singleton serves every request
+     * in a long-running worker.
+     */
+    private function registerAuditLog(): void
+    {
+        $this->app->singleton(AuditLog::class, static fn (Application $app): AuditLog => new AuditLog(
+            new ActorResolver(
+                OsUser::forThisMachine(),
+                static fn (): bool => $app->runningInConsole(),
+            ),
+            static function () use ($app): ?string {
+                // A console command comes from no address. Resolving the
+                // request here would hand back a synthetic one and store a
+                // placeholder that looks like an address.
+                if ($app->runningInConsole()) {
+                    return null;
+                }
+
+                return $app->make(Request::class)->ip();
+            },
+            static fn (): AuditEntry => new AuditEntry,
+        ));
+
+        $this->app->singleton(WritesAudit::class, static fn (Application $app): WritesAudit => $app->make(AuditLog::class));
+    }
+
+    /**
      * Put the statement policy in front of every database connection.
      *
-     * No protected table is registered yet: the audit tables arrive with the
-     * audit log in task T-A2 and Phase 4. The guard is attached from here all
-     * the same, so that a table becomes protected by one call to
-     * StatementPolicy::protect() rather than by also remembering to wire the
-     * connections up.
+     * The protected tables are registered first, so that no connection is ever
+     * guarded by a policy that does not yet know what it is guarding. The
+     * landlord audit table is the only one in Phase 1; the per-tenant audit
+     * table joins it in Phase 4.
      *
      * Both directions are needed. The event covers every connection resolved
      * from now on, including one re-established after a purge. The sweep covers
@@ -80,6 +126,10 @@ final class CoreServiceProvider extends ServiceProvider
      */
     private function guardStatements(): void
     {
+        $this->app->make(StatementPolicy::class)->protect(
+            StatementRule::appendOnly(AuditEntry::TABLE),
+        );
+
         $guard = $this->app->make(StatementGuard::class);
 
         $this->app->make(Dispatcher::class)->listen(
