@@ -5,17 +5,29 @@ declare(strict_types=1);
 namespace Tests\StaticAnalysis\Fixtures\Allowed\Core\Database;
 
 use Illuminate\Support\Facades\DB;
+use PDO;
 use Tests\StaticAnalysis\Fixtures\Support\FixtureRecord;
 
 /**
- * Fixture: the raw-SQL calls banned in Fixtures/Banned/RawSql.php, in a path
- * that phpstan-disallowed.neon allows. It proves the allowance for
- * OpenTibbStack\Core\Database works, and exists for no other reason: the real
- * database helpers arrive in Phase 5 at packages/core/src/Database, which is
- * the first glob on every one of those bans. Never executed.
+ * Fixture: the raw-SQL calls banned in Fixtures/Banned/RawSql.php and the raw
+ * PDO access banned in Fixtures/Banned/RawPdoAccess.php, in a path that
+ * phpstan-disallowed.neon allows. It proves the allowance for
+ * OpenTibbStack\Core\Database works, and exists for no other reason: the
+ * statement policy lives there now and the developer layer's database helpers
+ * join it in Phase 5, and that namespace is the first glob on every one of
+ * those bans. Never executed.
  */
 final class DbHelperFixture
 {
+    public function rawPdoIsAllowedHere(PDO $pdo, string $sql): void
+    {
+        $pdo->exec($sql);
+        $pdo->query($sql);
+        $pdo->prepare($sql);
+        DB::connection()->getPdo();
+        DB::connection()->getReadPdo();
+    }
+
     public function rawSqlIsAllowedHere(string $sql): void
     {
         DB::raw('count(*)');

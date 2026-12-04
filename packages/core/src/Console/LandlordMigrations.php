@@ -13,6 +13,8 @@ namespace OpenTibbStack\Core\Console;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Migrations\Migrator;
+use OpenTibbStack\Core\Database\BypassKey;
+use OpenTibbStack\Core\Database\StatementPolicy;
 
 /**
  * Shared plumbing for the landlord migration commands.
@@ -24,6 +26,14 @@ use Illuminate\Database\Migrations\Migrator;
  *
  * The connection name is a constant rather than an argument: no caller gets to
  * choose it, which is the connection half of AGENTS.md rule 5.
+ *
+ * It is also one of the two places in the repository allowed to hold a
+ * StatementPolicy bypass key. A migration that creates, alters or drops a
+ * protected table names that table, and the statement policy refuses anything
+ * but a plain SELECT or INSERT on one. The landlord-migrations purpose widens
+ * that to the schema verbs for the duration of the migration run and no
+ * further: under it, UPDATE, DELETE, REPLACE and TRUNCATE on a protected table
+ * are still refused.
  */
 final class LandlordMigrations
 {
@@ -45,23 +55,32 @@ final class LandlordMigrations
 
     /**
      * Run a migrator operation pinned to the landlord connection, with the
-     * migration repository in place.
+     * migration repository in place, under the landlord-migrations statement
+     * policy purpose.
      *
      * usingConnection() restores whatever connection was in use afterwards, so
      * a command cannot leave the default connection pointing somewhere else.
+     * bypass() restores the previous purpose the same way, including when the
+     * migration throws.
      *
      * @param  callable(): void  $operation
      */
-    public static function using(Migrator $migrator, OutputStyle $output, callable $operation): void
-    {
+    public static function using(
+        Migrator $migrator,
+        OutputStyle $output,
+        StatementPolicy $policy,
+        callable $operation,
+    ): void {
         $migrator->setOutput($output);
 
-        $migrator->usingConnection(self::CONNECTION, static function () use ($migrator, $operation): void {
-            if (! $migrator->repositoryExists()) {
-                $migrator->getRepository()->createRepository();
-            }
+        $policy->bypass(BypassKey::forLandlordMigrations(), static function () use ($migrator, $operation): void {
+            $migrator->usingConnection(self::CONNECTION, static function () use ($migrator, $operation): void {
+                if (! $migrator->repositoryExists()) {
+                    $migrator->getRepository()->createRepository();
+                }
 
-            $operation();
+                $operation();
+            });
         });
     }
 }

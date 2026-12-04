@@ -267,3 +267,46 @@ parameters:
             allowIn:
                 - ../packages/core/src/Database/*
                 - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+
+        # --- Raw PDO access ----------------------------------------------------
+        # The statement policy (rule 20) hooks Connection::beforeExecuting,
+        # which every statement run through the connection passes. A statement
+        # run on the PDO handle directly passes nothing: it is the one way to
+        # reach the database with no policy, no query log and no bound
+        # parameters. Reaching the handle at all is therefore banned outside
+        # OpenTibbStack\Core\Database, which is the code that owns the guard.
+        -
+            method: 'Illuminate\Database\Connection::getPdo()'
+            message: 'the raw PDO handle skips the OTS statement policy; stay on the connection'
+            errorIdentifier: 'ots.rawPdo.getPdo'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::getReadPdo()'
+            message: 'the raw PDO handle skips the OTS statement policy; stay on the connection'
+            errorIdentifier: 'ots.rawPdo.getReadPdo'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'PDO::exec()'
+            message: 'PDO::exec() runs unguarded, unbound SQL; use the connection'
+            errorIdentifier: 'ots.rawPdo.exec'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'PDO::query()'
+            message: 'PDO::query() runs unguarded, unbound SQL; use the connection'
+            errorIdentifier: 'ots.rawPdo.query'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'PDO::prepare()'
+            message: 'preparing on the PDO handle skips the OTS statement policy; use the connection'
+            errorIdentifier: 'ots.rawPdo.prepare'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*

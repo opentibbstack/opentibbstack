@@ -55,9 +55,23 @@ return [
             'prefix_indexes' => true,
             'strict' => true,
             'engine' => null,
+            /*
+             * Multi-statement execution is off.
+             *
+             * The statement policy already refuses a string holding more than
+             * one statement when it names an append-only table (AGENTS.md rule
+             * 20). Switching the driver feature off as well means a second
+             * statement cannot travel in one string at all, on any table,
+             * whatever reads it first. Nothing in OTS sends two statements in
+             * one string, so there is nothing to give up.
+             *
+             * This is a connect-time flag, so it belongs in the options and
+             * cannot be set on an open connection. It is added after
+             * array_filter() because the filter would drop a false value.
+             */
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
-            ]) : [],
+            ]) + [Mysql::ATTR_MULTI_STATEMENTS => false] : [],
         ],
 
         /*
@@ -98,9 +112,23 @@ return [
             'prefix_indexes' => true,
             'strict' => true,
             'engine' => null,
+            /*
+             * Multi-statement execution is off.
+             *
+             * The statement policy already refuses a string holding more than
+             * one statement when it names an append-only table (AGENTS.md rule
+             * 20). Switching the driver feature off as well means a second
+             * statement cannot travel in one string at all, on any table,
+             * whatever reads it first. Nothing in OTS sends two statements in
+             * one string, so there is nothing to give up.
+             *
+             * This is a connect-time flag, so it belongs in the options and
+             * cannot be set on an open connection. It is added after
+             * array_filter() because the filter would drop a false value.
+             */
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
-            ]) : [],
+            ]) + [Mysql::ATTR_MULTI_STATEMENTS => false] : [],
         ],
 
     ],

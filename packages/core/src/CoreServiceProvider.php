@@ -12,12 +12,18 @@ namespace OpenTibbStack\Core;
 
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Database\DatabaseManager;
+use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Support\ServiceProvider;
-use OpenTibbStack\Core\Console\BlockedLaravelMigrateCommand;
+use OpenTibbStack\Core\Console\BlockedLaravelDatabaseCommand;
 use OpenTibbStack\Core\Console\MakeMigrationCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
+use OpenTibbStack\Core\Database\StatementGuard;
+use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 
 /**
@@ -38,14 +44,52 @@ final class CoreServiceProvider extends ServiceProvider
     {
         $this->app->singleton(Core::class, static fn (): Core => new Core);
 
+        $this->app->singleton(StatementPolicy::class, static fn (Application $app): StatementPolicy => new StatementPolicy(
+            static fn (): string => $app->environment(),
+        ));
+
+        $this->app->singleton(StatementGuard::class);
+
         $this->app->register(TenancyServiceProvider::class);
     }
 
     public function boot(): void
     {
+        $this->guardStatements();
+
         if ($this->app->runningInConsole()) {
             $this->registerCommands();
         }
+    }
+
+    /**
+     * Put the statement policy in front of every database connection.
+     *
+     * No protected table is registered yet: the audit tables arrive with the
+     * audit log in task T-A2 and Phase 4. The guard is attached from here all
+     * the same, so that a table becomes protected by one call to
+     * StatementPolicy::protect() rather than by also remembering to wire the
+     * connections up.
+     *
+     * Both directions are needed. The event covers every connection resolved
+     * from now on, including one re-established after a purge. The sweep covers
+     * a connection another service provider resolved while the application was
+     * still booting, whose event has already been dispatched. StatementGuard
+     * ignores a connection it has already attached to, so the two cannot double
+     * up.
+     */
+    private function guardStatements(): void
+    {
+        $guard = $this->app->make(StatementGuard::class);
+
+        $this->app->make(Dispatcher::class)->listen(
+            ConnectionEstablished::class,
+            static function (ConnectionEstablished $event) use ($guard): void {
+                $guard->attach($event->connection);
+            },
+        );
+
+        $guard->attachToResolved($this->app->make(DatabaseManager::class));
     }
 
     private function registerCommands(): void
@@ -57,7 +101,7 @@ final class CoreServiceProvider extends ServiceProvider
             MakeMigrationCommand::class,
         ]);
 
-        // Laravel's own migrate commands are replaced rather than hidden, so
+        // Laravel's own database commands are replaced rather than hidden, so
         // that running one explains what to run instead. The replacement wins
         // because Artisan bootstrappers run in registration order and the last
         // command registered under a name is the one Artisan keeps; this
@@ -72,8 +116,8 @@ final class CoreServiceProvider extends ServiceProvider
         $container = $this->app;
 
         Artisan::starting(static function (Artisan $artisan) use ($container): void {
-            foreach (BlockedLaravelMigrateCommand::blocked() as $name => $blocked) {
-                $command = new BlockedLaravelMigrateCommand($name, $blocked['replacement']);
+            foreach (BlockedLaravelDatabaseCommand::blocked() as $name => $blocked) {
+                $command = new BlockedLaravelDatabaseCommand($name, $blocked['reason'], $blocked['replacement']);
 
                 $real = $container->make($blocked['command']);
 
