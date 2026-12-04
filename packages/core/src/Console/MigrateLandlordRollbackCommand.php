@@ -13,6 +13,7 @@ namespace OpenTibbStack\Core\Console;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Migrations\Migrator;
+use OpenTibbStack\Core\Database\StatementPolicy;
 
 /**
  * Rolls the landlord migrations back, in development only.
@@ -33,7 +34,7 @@ final class MigrateLandlordRollbackCommand extends Command
 
     protected $description = 'Roll back landlord migrations (local and testing environments only)';
 
-    public function handle(Migrator $migrator, Application $app): int
+    public function handle(Migrator $migrator, Application $app, StatementPolicy $policy): int
     {
         if (! $app->environment(['local', 'testing'])) {
             $this->components->error(sprintf(
@@ -47,7 +48,7 @@ final class MigrateLandlordRollbackCommand extends Command
 
         $path = LandlordMigrations::path($app);
 
-        LandlordMigrations::using($migrator, $this->output, function () use ($migrator, $path): void {
+        LandlordMigrations::using($migrator, $this->output, $policy, function () use ($migrator, $path): void {
             $migrator->rollback([$path], [
                 'pretend' => $this->option('pretend'),
                 'step' => (int) $this->option('step'),

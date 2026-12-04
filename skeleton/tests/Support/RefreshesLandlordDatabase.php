@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Database\BypassKey;
+use OpenTibbStack\Core\Database\StatementPolicy;
 use RuntimeException;
 
 /**
@@ -23,6 +25,13 @@ use RuntimeException;
  * Laravel calls setUpRefreshesLandlordDatabase() automatically for any test
  * case that uses this trait.
  *
+ * Dropping every table reaches the protected tables too, and the statement
+ * policy refuses anything but a plain SELECT or INSERT on one (AGENTS.md rule
+ * 20). This trait is one of the two places in the repository allowed to hold a
+ * bypass key for that, under the test-database-refresh purpose, which permits
+ * DROP and nothing else: an UPDATE or a DELETE on a protected table is refused
+ * here exactly as it is anywhere else.
+ *
  * Phase 1 task T7 replaces this with the full tenant-isolation harness, which
  * also builds tenant databases. Until then this covers the landlord side only,
  * and it is deliberately blunt: drop every table, migrate from scratch.
@@ -33,8 +42,13 @@ trait RefreshesLandlordDatabase
     {
         $this->guardLandlordTestDatabase();
 
-        Schema::connection(LandlordMigrations::CONNECTION)->dropAllTables();
+        app(StatementPolicy::class)->bypass(BypassKey::forTestDatabaseRefresh(), static function (): void {
+            Schema::connection(LandlordMigrations::CONNECTION)->dropAllTables();
+        });
 
+        // The migrate command runs under its own purpose, inside
+        // LandlordMigrations::using(), so it is deliberately not inside the
+        // bypass above.
         $exitCode = Artisan::call('ots:migrate-landlord', ['--force' => true]);
 
         if ($exitCode !== 0) {

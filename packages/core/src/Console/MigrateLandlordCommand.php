@@ -15,12 +15,13 @@ use Illuminate\Console\ConfirmableTrait;
 use Illuminate\Contracts\Console\Isolatable;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Migrations\Migrator;
+use OpenTibbStack\Core\Database\StatementPolicy;
 
 /**
  * Runs the landlord migrations, and only those, on the landlord connection.
  *
  * Laravel's own migrate commands are disabled in OTS (see
- * BlockedLaravelMigrateCommand) because they take the default connection and
+ * BlockedLaravelDatabaseCommand) because they take the default connection and
  * the whole migrations directory, which in a one-database-per-tenant app is
  * the wrong thing by default.
  */
@@ -35,7 +36,7 @@ final class MigrateLandlordCommand extends Command implements Isolatable
 
     protected $description = 'Run the landlord migrations on the landlord connection';
 
-    public function handle(Migrator $migrator, Application $app): int
+    public function handle(Migrator $migrator, Application $app, StatementPolicy $policy): int
     {
         if (! $this->confirmToProceed()) {
             return self::FAILURE;
@@ -43,7 +44,7 @@ final class MigrateLandlordCommand extends Command implements Isolatable
 
         $path = LandlordMigrations::path($app);
 
-        LandlordMigrations::using($migrator, $this->output, function () use ($migrator, $path): void {
+        LandlordMigrations::using($migrator, $this->output, $policy, function () use ($migrator, $path): void {
             $migrator->run([$path], [
                 'pretend' => $this->option('pretend'),
                 'step' => $this->option('step'),

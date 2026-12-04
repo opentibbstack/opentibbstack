@@ -5,6 +5,7 @@ declare(strict_types=1);
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
+use Pdo\Mysql;
 use Spatie\Multitenancy\Contracts\IsTenant;
 
 /*
@@ -31,6 +32,19 @@ it('configures the tenant connection as a mysql template', function (): void {
         ->and($connection['driver'])->toBe('mysql')
         ->and($connection['strict'])->toBeTrue();
 });
+
+it('turns multi-statement execution off on both connections', function (string $connection): void {
+    // A connect-time flag, so it has to be in the options rather than set
+    // later. With it off, a second statement cannot travel in one string at
+    // all: the statement policy's own separator rule (AGENTS.md rule 20) is
+    // then the second of two walls rather than the only one. Proved end to end
+    // in tests/Feature/StatementPolicyConnectionTest.php.
+    $options = config('database.connections.'.$connection.'.options');
+
+    expect($options)->toBeArray()
+        ->and($options)->toHaveKey(Mysql::ATTR_MULTI_STATEMENTS)
+        ->and($options[Mysql::ATTR_MULTI_STATEMENTS])->toBeFalse();
+})->with([LandlordMigrations::CONNECTION, TenancyServiceProvider::CONNECTION]);
 
 it('holds no tenant database name and no tenant credentials in configuration', function (string $key): void {
     // Each tenant has its own database and its own MySQL user, which come from

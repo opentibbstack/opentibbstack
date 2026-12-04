@@ -13,6 +13,7 @@ namespace OpenTibbStack\Core\Console;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Migrations\Migrator;
+use OpenTibbStack\Core\Database\StatementPolicy;
 
 /**
  * Shows which landlord migrations have run and which are pending.
@@ -27,14 +28,14 @@ final class MigrateLandlordStatusCommand extends Command
 
     protected $description = 'Show the status of the landlord migrations';
 
-    public function handle(Migrator $migrator, Application $app): int
+    public function handle(Migrator $migrator, Application $app, StatementPolicy $policy): int
     {
         $path = LandlordMigrations::path($app);
 
         /** @var list<array{string, string, string}> $rows */
         $rows = [];
 
-        LandlordMigrations::using($migrator, $this->output, function () use ($migrator, $path, &$rows): void {
+        LandlordMigrations::using($migrator, $this->output, $policy, function () use ($migrator, $path, &$rows): void {
             $batches = $migrator->getRepository()->getMigrationBatches();
 
             foreach (array_keys($migrator->getMigrationFiles([$path])) as $name) {

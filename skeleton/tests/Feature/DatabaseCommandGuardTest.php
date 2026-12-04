@@ -3,35 +3,56 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Artisan;
-use OpenTibbStack\Core\Console\BlockedLaravelMigrateCommand;
+use OpenTibbStack\Core\Console\BlockedLaravelDatabaseCommand;
 
 /**
- * Proves Laravel's migrate commands cannot be run in OTS, and that the OTS
- * replacements target the landlord side only.
+ * Proves the Laravel database commands OTS disables cannot be run, and that the
+ * OTS replacements target the landlord side only.
  *
  * `php artisan migrate` on a one-database-per-tenant app takes the default
  * connection and the whole migrations directory. Today it would run nothing;
  * once tenant migrations exist it would try to create tenant tables in the
  * landlord database. Blocking it is cheaper than remembering not to type it.
+ *
+ * db:wipe and schema:dump are blocked for a different reason: db:wipe drops
+ * every table on a connection, which includes the append-only audit log
+ * (AGENTS.md rule 20), and schema:dump squashes the schema into a file that
+ * then runs in place of the migrations, losing the landlord and tenant split.
  */
-it('refuses every Laravel migrate command', function (string $command, string $replacement): void {
+it('refuses every blocked Laravel database command', function (string $command): void {
     $exitCode = Artisan::call($command);
 
     // Artisan::output() drains the buffer, so it is read once per call.
     $output = Artisan::output();
 
     expect($exitCode)->toBe(1)
-        ->and($output)->toContain('is disabled in OTS')
-        ->and($output)->toContain($replacement);
+        ->and($output)->toContain('is disabled in OTS');
+})->with(array_keys(BlockedLaravelDatabaseCommand::blocked()));
+
+it('says what to run instead where there is something to run', function (string $command, string $replacement): void {
+    Artisan::call($command);
+
+    // The replacement text is matched on its first clause, so a reflowed
+    // message in the command does not break the test.
+    expect(Artisan::output())->toContain(explode(',', $replacement)[0]);
 })->with(function () {
-    foreach (BlockedLaravelMigrateCommand::blocked() as $command => $blocked) {
-        // The replacement text is matched on its first clause, so a reflowed
-        // message in the command does not break the test.
-        yield $command => [$command, explode(',', $blocked['replacement'])[0]];
+    foreach (BlockedLaravelDatabaseCommand::blocked() as $command => $blocked) {
+        if ($blocked['replacement'] === null) {
+            continue;
+        }
+
+        yield $command => [$command, $blocked['replacement']];
     }
 });
 
-it('refuses a Laravel migrate command typed with the real options', function (string $command): void {
+it('explains why a command with no replacement is gone', function (): void {
+    Artisan::call('schema:dump');
+
+    expect(Artisan::output())->toContain('squashed schema')
+        ->and(Artisan::output())->not->toContain('Run ');
+});
+
+it('refuses a blocked command typed with the real options', function (string $command): void {
     // Symfony binds the input while it resolves the command, before the command
     // can ignore a validation error, so the replacement has to carry the real
     // command's options. Without that, these fail with "option does not exist"
@@ -48,6 +69,8 @@ it('refuses a Laravel migrate command typed with the real options', function (st
     'migrate:refresh --force',
     'migrate:reset --force',
     'migrate:install --database=landlord',
+    'db:wipe --force --drop-views',
+    'schema:dump --prune',
 ]);
 
 it('carries the real command options on every replacement', function (string $name, string $real): void {
@@ -61,7 +84,7 @@ it('carries the real command options on every replacement', function (string $na
 
     expect($actual)->toBe($expected);
 })->with(function () {
-    foreach (BlockedLaravelMigrateCommand::blocked() as $name => $blocked) {
+    foreach (BlockedLaravelDatabaseCommand::blocked() as $name => $blocked) {
         yield $name => [$name, $blocked['command']];
     }
 });
