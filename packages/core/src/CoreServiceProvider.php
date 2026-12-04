@@ -16,30 +16,21 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\ConnectionEstablished;
-<<<<<<< HEAD
 use Illuminate\Http\Request;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Audit\ActorResolver;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\OsUser;
-=======
-use Illuminate\Support\ServiceProvider;
->>>>>>> origin/main
 use OpenTibbStack\Core\Console\BlockedLaravelDatabaseCommand;
 use OpenTibbStack\Core\Console\MakeMigrationCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
-<<<<<<< HEAD
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Database\StatementRule;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
-=======
-use OpenTibbStack\Core\Database\StatementGuard;
-use OpenTibbStack\Core\Database\StatementPolicy;
->>>>>>> origin/main
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 
 /**
@@ -66,11 +57,8 @@ final class CoreServiceProvider extends ServiceProvider
 
         $this->app->singleton(StatementGuard::class);
 
-<<<<<<< HEAD
         $this->registerAuditLog();
 
-=======
->>>>>>> origin/main
         $this->app->register(TenancyServiceProvider::class);
     }
 
@@ -84,7 +72,6 @@ final class CoreServiceProvider extends ServiceProvider
     }
 
     /**
-<<<<<<< HEAD
      * Bind the central audit log (AGENTS.md rules 18 to 20, task T-A2).
      *
      * One singleton, reached through the WritesAudit contract so that an
@@ -129,15 +116,6 @@ final class CoreServiceProvider extends ServiceProvider
      * guarded by a policy that does not yet know what it is guarding. The
      * landlord audit table is the only one in Phase 1; the per-tenant audit
      * table joins it in Phase 4.
-=======
-     * Put the statement policy in front of every database connection.
-     *
-     * No protected table is registered yet: the audit tables arrive with the
-     * audit log in task T-A2 and Phase 4. The guard is attached from here all
-     * the same, so that a table becomes protected by one call to
-     * StatementPolicy::protect() rather than by also remembering to wire the
-     * connections up.
->>>>>>> origin/main
      *
      * Both directions are needed. The event covers every connection resolved
      * from now on, including one re-established after a purge. The sweep covers
@@ -148,13 +126,10 @@ final class CoreServiceProvider extends ServiceProvider
      */
     private function guardStatements(): void
     {
-<<<<<<< HEAD
         $this->app->make(StatementPolicy::class)->protect(
             StatementRule::appendOnly(AuditEntry::TABLE),
         );
 
-=======
->>>>>>> origin/main
         $guard = $this->app->make(StatementGuard::class);
 
         $this->app->make(Dispatcher::class)->listen(

@@ -10,10 +10,7 @@ use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Database\BypassKey;
 use OpenTibbStack\Core\Database\StatementPolicy;
-<<<<<<< HEAD
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
-=======
->>>>>>> origin/main
 use RuntimeException;
 
 /**
