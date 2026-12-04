@@ -13,6 +13,7 @@ namespace OpenTibbStack\Core\Tenancy;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Contracts\ChecksSubdomain;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use RuntimeException;
 
@@ -25,9 +26,14 @@ use RuntimeException;
  * cache, the session, the queue and the file storage path, and the per-tenant
  * MySQL credentials — lives in this namespace and registers here.
  *
- * After Phase 1 task T2 this provider registers no finder and no switch-tenant
- * task, so no request and no job makes a tenant current. What it does do is
- * fail at boot when the two sides are not wired as decision 0003 requires:
+ * After Phase 1 task T4 this provider registers no finder and no switch-tenant
+ * task, so no request and no job makes a tenant current. It binds one service:
+ * the subdomain checker (deliverable 3), which the finder (task T5) and the
+ * creation command (task T6) both resolve, so that the rule about what a legal
+ * subdomain is exists once before either caller is written.
+ *
+ * What it does on boot is fail when the two sides are not wired as decision
+ * 0003 requires:
  * the landlord and tenant connections have to be named explicitly and be
  * different, and the tenant connection has to be a template with no database
  * and no credentials of its own. Those three values belong to the tenant row,
@@ -57,6 +63,20 @@ final class TenancyServiceProvider extends ServiceProvider
      * @var list<string>
      */
     private const PER_TENANT_KEYS = ['database', 'username', 'password'];
+
+    /**
+     * Bind the subdomain checker (Phase 1 deliverable 3, task T4).
+     *
+     * A singleton, because the reserved lookup is built in its constructor and
+     * the finder resolves it on every request. Bound by the contract only: the
+     * rules class is internal, so nothing outside core may name it (decision
+     * 0014 section 3), and an application that has to extend the rules does so
+     * by rebinding the contract.
+     */
+    public function register(): void
+    {
+        $this->app->singleton(ChecksSubdomain::class, static fn (): ChecksSubdomain => new SubdomainRules);
+    }
 
     public function boot(Repository $config): void
     {
