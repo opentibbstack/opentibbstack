@@ -16,6 +16,68 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- **`php artisan ots:tenant-orphans`** (`OpenTibbStack\Core\Console\TenantOrphansCommand`,
+  task T6a): reports what a failed or interrupted tenant creation left behind, and
+  **repairs nothing**. `CreateTenant` leaves a documented state when it fails — the tenant
+  row stays `suspended` and is never deleted, the rollback removes the MySQL account and any
+  half-migrated tables if it can, and the database is left in place and empty, because
+  `DROP DATABASE` is refused on every guarded connection under every bypass purpose (task
+  T-A1) and no code path deletes a tenant database (decision 0008). Until now nothing inside
+  the application could show an operator that state.
+
+  **Ten findings**, each told from a healthy tenant by what is actually on the server rather
+  than by guessing: `placeholder_names` and `name_mismatch` (both unreachable by design, and
+  reported precisely because seeing one means an invariant is broken), `suspended_incomplete`
+  and `suspended_complete`, `row_without_database`, `row_without_account`, `partial_schema`,
+  `empty_database`, `database_without_row` and `account_without_row`. `skeleton/README.md`
+  carries the table that maps each one to the creation step that leaves it.
+
+  **`suspended` is ambiguous and the audit log is what resolves it.** A tenant is held
+  suspended for the whole of its creation and is also moved there for non-payment (decision
+  0008), so a suspended row with nothing missing is either a failure at the `activation` step
+  or a correct business decision. The command reads the central log for a
+  `tenant.creation_failed` entry at that step and prints `audit: activation`, `audit: none`
+  or `audit: unreadable` — evidence, never a claim, because that audit write is itself
+  tolerant of failure. `unreadable` covers a missing audit table and a key reference this
+  installation cannot resolve, which fails closed (decision 0016). Nothing else from the
+  entry is printed; the context column is encrypted data.
+
+  **Report-only, with no audit entry of its own.** No `CREATE`, `DROP`, `GRANT` or `ALTER`;
+  no write to `tenants`, no state change, no tenant made current, no tenant account
+  authenticated as. `AGENTS.md` rule 18 lists the audited actions and rule 19 adds reads of
+  patient data, and this command does none of them, so it writes no entry — the same choice
+  `ots:migrate-landlord-status` made, and for the same reason decision 0007 gives about
+  audit tables growing quickly. Cleanup is explicitly not part of it: removing a leftover
+  means dropping a database, which stays a human job with a proposal behind it.
+
+  **It runs on the `provisioning` connection** (`TenantObjectInventory`, three read-only
+  `SELECT`s, every pattern bound and nothing concatenated into any statement). It cannot run
+  on the landlord one: `information_schema.schemata` lists only schemas the connected
+  account has a privilege on, and in production the landlord credential reaches the landlord
+  database alone (decision 0002), so every tenant would be reported as missing.
+
+  **The provisioning credential gains one grant:**
+  `GRANT SELECT (User, Host) ON mysql.user`. Two columns, neither of them a secret — not
+  `SELECT` on the table, so no password hash is readable through it (`AGENTS.md` rule 12).
+  Without it the command **exits 2** and names `--skip-accounts`, which checks the databases
+  only and reports the account axis as `not checked`; an unchecked axis is never reported as
+  clean. Exit codes are `0` nothing found, `1` something found, `2` could not complete.
+
+  **Only this environment's objects are reported.** A database or account is OTS's only if
+  it matches the tenant naming convention for the running environment — `ots_t_<id>`, plus
+  the `_testing` suffix in the `testing` environment only — so unrelated databases,
+  `mysql`, `sys`, `ots_landlord` and another environment's leftovers are never reported,
+  counted or printed. Accounts are matched on the account name and not on the host, because
+  a tenant row records no host; a name at several hosts counts as existing, and the host
+  count is shown only for `account_without_row`.
+
+  The output names a tenant by `id` and `subdomain`, and a leftover by its database or
+  account name — the only identity a leftover with no row has, and both plain by decision
+  0015. Every such name is pattern checked on the way out and printed as `(invalid name)`
+  otherwise. `name` and `db_password` are not selected at all, and no driver message is ever
+  rendered. Nothing new is published: the command, `TenantObjectInventory`, `OrphanReport`
+  and `OrphanFinding` are all internal (decision 0014 section 3), there is no new enum or
+  exception, and no statement-policy bypass is taken or needed.
 - **`php artisan ots:migrate-tenants`** (`OpenTibbStack\Core\Console\MigrateTenantsCommand`,
   task T3a): runs the pending migrations in `database/migrations/tenant/` inside each
   tenant's own database, as that tenant's own MySQL user, through the `TenantMigrations`

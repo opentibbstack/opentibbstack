@@ -35,7 +35,8 @@ use RuntimeException;
  * What it does clean up is everything it can: the tables inside each database
  * and every MySQL account. What it leaves behind is empty databases named
  * `ots_t_<id>_testing`. `skeleton/README.md` carries the SQL to list and drop
- * them, and the orphan detector (task T6a) will report them.
+ * them, and `ots:tenant-orphans` (task T6a) reports them as
+ * `database_without_row`.
  *
  * ## What it needs
  *
