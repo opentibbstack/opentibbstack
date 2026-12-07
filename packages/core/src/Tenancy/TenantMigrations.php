@@ -13,6 +13,8 @@ namespace OpenTibbStack\Core\Tenancy;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Migrations\Migrator;
+use Illuminate\Database\QueryException;
+use OpenTibbStack\Core\Exceptions\TenantDatabaseUnusable;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\NullOutput;
@@ -28,9 +30,10 @@ use Symfony\Component\Console\Output\NullOutput;
  * the switch-tenant task pointed at when the tenant was made current — which is
  * the connection half of AGENTS.md rule 5.
  *
- * This class runs the migrations **for one tenant**. Task T3a adds the command
- * that iterates every tenant and calls this; T6 needs it for exactly one, as
- * the step between creating a tenant's database and letting anybody in.
+ * This class runs the migrations **for one tenant**. `MigrateTenantsCommand`
+ * (task T3a) is the command that iterates every tenant and calls this; T6 needs
+ * it for exactly one, as the step between creating a tenant's database and
+ * letting anybody in.
  *
  * ## Three things worth knowing
  *
@@ -43,10 +46,11 @@ use Symfony\Component\Console\Output\NullOutput;
  *    connection authenticates as. So a tenant whose grants are wrong fails here
  *    rather than on a practice's first request.
  *  - **An empty folder is a success, not a no-op.** Phase 1 ships no tenant
- *    migrations: the folder exists and holds nothing until task T3a. The
- *    migration repository is still created, so the new database comes out of
- *    creation holding its `migrations` table — which is also the cheapest
- *    possible proof that the account can write to its own database.
+ *    migrations: the folder exists and holds nothing, and task T3a did not add
+ *    one — it added the command that runs whatever is there. The migration
+ *    repository is still created, so the new database comes out of creation
+ *    holding its `migrations` table — which is also the cheapest possible proof
+ *    that the account can write to its own database.
  *
  * No statement policy bypass is taken and none is needed. A bypass widens what a
  * *protected* table accepts, and the only protected table in Phase 1 is the
@@ -78,12 +82,67 @@ class TenantMigrations
     ) {}
 
     /**
+     * Prove this tenant's own MySQL account can reach this tenant's own
+     * database, before anything is migrated into it.
+     *
+     * This exists so that `MigrateTenantsCommand` can tell a tenant it cannot
+     * reach from a migration that failed, and say which it was. Both arrive as
+     * a throw from `runFor()` and a caller cannot tell them apart from the
+     * exception type: a `QueryException` is what an account that does not exist
+     * produces *and* what a migration with broken SQL produces. Guessing from
+     * the driver's SQLSTATE would be guessing. Asking first is not.
+     *
+     * The probe is one metadata read: `repositoryExists()`, which is
+     * `hasTable()` on the schema builder of the tenant connection. It runs
+     * through the connection, so the statement policy sees it (task T-A1); it
+     * builds no SQL, touches no PDO handle and reads no row, so it needs none
+     * of the calls `phpstan-disallowed.neon` keeps inside
+     * `OpenTibbStack\Core\Database`. It writes nothing, and it **repairs
+     * nothing**: a tenant with no account, no database or no grants fails here
+     * and is reported, never fixed (the orphan detector, task T6a, is what
+     * reports leftovers; no code path creates or drops a tenant database).
+     *
+     * The cost is one extra connection resolve and one `hasTable()` per tenant,
+     * because `runFor()` makes the tenant current again afterwards. That is the
+     * price of an exact answer rather than an inferred one.
+     *
+     * @throws TenantDatabaseUnusable When the tenant *row* cannot produce a
+     *                                connection at all, which
+     *                                `SwitchTenantDatabase` refuses up front.
+     * @throws QueryException When the driver cannot reach the database with
+     *                        that tenant's own credentials.
+     */
+    public function assertReachable(Tenant $tenant): void
+    {
+        $migrator = $this->migrator;
+
+        $tenant->makeCurrent();
+
+        try {
+            $migrator->usingConnection(
+                TenantConnection::NAME,
+                static function () use ($migrator): void {
+                    $migrator->repositoryExists();
+                },
+            );
+        } finally {
+            $tenant->forget();
+        }
+    }
+
+    /**
      * Run every pending tenant migration inside this tenant's database.
      *
+     * @param  array<string, mixed>  $options  Migrator options, as the console
+     *                                         commands pass them: `pretend` to
+     *                                         print the SQL instead of running
+     *                                         it, `step` to put each migration
+     *                                         in its own batch. Empty is the
+     *                                         plain run that task T6 needs.
      * @return list<string> The migrations that ran, as the migrator reported
      *                      them. Empty when there was nothing pending.
      */
-    public function runFor(Tenant $tenant, ?OutputStyle $output = null): array
+    public function runFor(Tenant $tenant, ?OutputStyle $output = null, array $options = []): array
     {
         $this->migrator->setOutput($output ?? new OutputStyle(new ArrayInput([]), new NullOutput));
 
@@ -96,12 +155,12 @@ class TenantMigrations
             /** @var list<string> $ran */
             $ran = $migrator->usingConnection(
                 TenantConnection::NAME,
-                static function () use ($migrator, $path): array {
+                static function () use ($migrator, $path, $options): array {
                     if (! $migrator->repositoryExists()) {
                         $migrator->getRepository()->createRepository();
                     }
 
-                    return $migrator->run([$path]);
+                    return $migrator->run([$path], $options);
                 },
             );
 

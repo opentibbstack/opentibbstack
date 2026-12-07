@@ -66,7 +66,7 @@ final class T6FailingTenantMigrations extends TenantMigrations
 {
     public const string MESSAGE = 'a tenant migration failed';
 
-    public function runFor(Tenant $tenant, ?OutputStyle $output = null): array
+    public function runFor(Tenant $tenant, ?OutputStyle $output = null, array $options = []): array
     {
         throw new RuntimeException(self::MESSAGE);
     }
