@@ -16,6 +16,30 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- **The tenant database connection follows the current tenant**
+  (`OpenTibbStack\Core\Tenancy\SwitchTenantDatabase`, now the one entry in
+  `multitenancy.switch_tenant_tasks`, with the behaviour in
+  `OpenTibbStack\Core\Tenancy\TenantConnection`). Making a tenant current points the
+  `tenant` connection at that tenant's own database as that tenant's own MySQL user,
+  reading the password through the `TenantDatabasePassword` cast; forgetting it restores
+  the fail-closed template verbatim. Spatie's `SwitchTenantDatabaseTask` is not used: it
+  sets only the database name, and in OTS each tenant also has its own MySQL user
+  (decision 0003), so a shared login would survive the switch.
+
+  All three values are validated before any of them is written, so a refused tenant row
+  leaves the configuration untouched rather than half filled with one tenant's database
+  and another's credentials. The database name and username must be word characters only,
+  within MySQL's 64- and 32-character limits — DSN and SQL safety, because neither is a
+  bound parameter; task T6 owns the naming convention and may tighten this, never loosen
+  it. The connection is purged rather than reconnected, so the next use re-resolves it and
+  the statement policy (task T-A1) is re-attached to it; an unreachable tenant database
+  therefore surfaces as a `QueryException` at first use.
+- `OpenTibbStack\Core\Exceptions\TenantDatabaseUnusable` (published): the fail-closed
+  refusal when a tenant row cannot produce a connection, or when the tenant connection is
+  reached while it is still the template. Never a fallback to the landlord connection and
+  never to another tenant. Its messages carry the column name and the tenant's `id` only —
+  no tenant name (decision 0015), no refused value, no credential (`AGENTS.md` rules 11
+  and 12).
 - Tenant resolution by subdomain (`OpenTibbStack\Core\Tenancy\SubdomainTenantFinder`,
   now `multitenancy.tenant_finder`). It reads the `Host` header and never
   `X-Forwarded-Host`, so no trusted-proxy setting can change which tenant a request
@@ -164,6 +188,16 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Changed
 
+- The check that the `tenant` connection is a template with no database and no credentials
+  moved from `TenancyServiceProvider::boot()` to `register()`, where it now captures the
+  pristine template as well as validating it. Spatie makes the tenant current while the
+  service providers boot, so by boot time the live configuration may already hold a
+  tenant's own values, and a check against live configuration would report a correctly
+  switched connection as a misconfigured one — depending on the order two unrelated
+  packages happen to boot in. Every provider registers before any provider boots, so
+  registration is the last moment the template is guaranteed to be pristine. The boot-time
+  check reads the snapshot, and `forgetCurrent` restores the snapshot verbatim rather than
+  blanking three keys.
 - The central database connection is named `landlord` instead of `mysql`, in
   `config/database.php`, `phpunit.xml`, the CI workflow and `.env`. The `tenant`
   connection template follows in Phase 1.

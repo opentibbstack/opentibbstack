@@ -12,6 +12,8 @@ namespace OpenTibbStack\Core\Tenancy;
 
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Database\Connectors\ConnectionFactory;
+use Illuminate\Database\DatabaseManager;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\ChecksSubdomain;
@@ -28,22 +30,29 @@ use Spatie\Multitenancy\Contracts\IsTenant;
  * cache, the session, the queue and the file storage path, and the per-tenant
  * MySQL credentials — lives in this namespace and registers here.
  *
- * After Phase 1 task T5 this provider registers the subdomain resolution side
- * of tenancy and nothing else: the subdomain checker (deliverable 3), the
- * central domain the subdomains sit under, the finder that reads a tenant from
- * the Host header, the two middlewares that gate a request on it, and the
- * neutral not-found response they return. There is still no switch-tenant task
- * (task T5b), so a tenant is made current without the database connection, the
- * cache, the session, the queue or the file storage path following it. Each of
- * those lands with the task that can also prove isolation for it (AGENTS.md
- * rules 7 to 9).
+ * After Phase 1 task T5b this provider registers the subdomain resolution side
+ * of tenancy — the subdomain checker (deliverable 3), the central domain the
+ * subdomains sit under, the finder that reads a tenant from the Host header,
+ * the two middlewares that gate a request on it, and the neutral not-found
+ * response they return — and the first of the switch-tenant tasks: the one that
+ * points the tenant database connection at the current tenant's own database
+ * and MySQL user. The cache, the session, the queue and the file storage path
+ * still do not follow a tenant. Each lands with the task that can also prove
+ * isolation for it (AGENTS.md rules 7 to 9).
  *
- * What it does on boot is fail when the wiring is not what decision 0003
- * requires: the landlord and tenant connections have to be named explicitly and
- * be different, the tenant connection has to be a template with no database and
- * no credentials of its own, and the central domain has to be configured and
- * usable. Those three per-tenant values belong to the tenant row, and the
- * switch-tenant task is the only code that sets them.
+ * What it does on registration is capture the pristine tenant connection
+ * template, and fail when that template is not one: a configured database name,
+ * username or password would be a shared fallback. This happens in register()
+ * rather than in boot() because spatie makes the tenant current while the
+ * service providers boot, so by boot time the live configuration may already
+ * hold a tenant's own values. See TenantConnection.
+ *
+ * What it does on boot is fail when the rest of the wiring is not what decision
+ * 0003 requires: the landlord and tenant connections have to be named
+ * explicitly and be different, the captured template has to carry none of the
+ * three per-tenant values, and the central domain has to be configured and
+ * usable. Those three values belong to the tenant row, and the switch-tenant
+ * task is the only code that sets them.
  *
  * This namespace is the one exemption from the ots.landlordTenantMix rule
  * (decision 0014 section 5): resolving and switching tenants means holding a
@@ -56,19 +65,11 @@ final class TenancyServiceProvider extends ServiceProvider
     /**
      * The tenant connection name, as configured in config/database.php.
      *
-     * A constant for the same reason as LandlordMigrations::CONNECTION: no
-     * caller gets to choose a connection name, which is the connection half of
-     * AGENTS.md rule 5.
+     * One definition, on TenantConnection, which is the class that owns that
+     * connection. No caller gets to choose a connection name, which is the
+     * connection half of AGENTS.md rule 5.
      */
-    public const string CONNECTION = 'tenant';
-
-    /**
-     * Values on the tenant connection that must be empty in configuration,
-     * because they are per-tenant and come from the tenant row.
-     *
-     * @var list<string>
-     */
-    private const PER_TENANT_KEYS = ['database', 'username', 'password'];
+    public const string CONNECTION = TenantConnection::NAME;
 
     /**
      * Bind the subdomain checker (task T4) and the resolution services (task
@@ -85,9 +86,33 @@ final class TenancyServiceProvider extends ServiceProvider
      * `multitenancy.tenant_model` while the application boots, which is after
      * this method runs, so resolving it here would be an ordering bet; a
      * closure makes it a request-time lookup instead.
+     *
+     * TenantConnection is the one thing here that is built now rather than
+     * bound lazily (task T5b). It snapshots the pristine tenant connection
+     * template, and the snapshot is only pristine if it is taken before
+     * anything can switch a tenant in. Registration is the last moment that is
+     * guaranteed: every provider registers before any provider boots, and
+     * spatie determines the current tenant while providers boot. The database
+     * manager and the connection factory are still reached through closures, so
+     * capturing the snapshot this early does not force either to be built.
      */
     public function register(): void
     {
+        $app = $this->app;
+
+        $this->app->instance(TenantConnection::class, TenantConnection::snapshotFrom(
+            $this->app->make(Repository::class),
+            static fn (): DatabaseManager => $app->make(DatabaseManager::class),
+            static fn (): ConnectionFactory => $app->make(ConnectionFactory::class),
+        ));
+
+        $this->app->singleton(
+            SwitchTenantDatabase::class,
+            static fn (Application $app): SwitchTenantDatabase => new SwitchTenantDatabase(
+                $app->make(TenantConnection::class),
+            ),
+        );
+
         $this->app->singleton(ChecksSubdomain::class, static fn (): ChecksSubdomain => new SubdomainRules);
 
         $this->app->singleton(
@@ -120,9 +145,18 @@ final class TenancyServiceProvider extends ServiceProvider
     public function boot(Repository $config): void
     {
         $this->assertConnectionsAreNamed($config);
-        $this->assertTenantConnectionIsATemplate($config);
+        $this->assertTenantConnectionIsATemplate();
         $this->assertTenantModelIsTheOtsModel($config);
         $this->assertCentralDomainIsConfigured($config);
+
+        // Registered here rather than in register() because it needs the
+        // database manager, and nothing should force that to be built while
+        // providers are still registering. Registering it at boot is not an
+        // ordering bet: the resolver reads the configuration it is handed when a
+        // connection is resolved, so it refuses the next blank resolution
+        // whether or not a tenant is already current by now. See
+        // TenantConnection::refuseWhileBlank().
+        $this->app->make(TenantConnection::class)->refuseWhileBlank();
     }
 
     /**
@@ -187,12 +221,23 @@ final class TenancyServiceProvider extends ServiceProvider
      * only that database (decision 0003). A configured value here would be a
      * shared fallback: a tenant query made with no current tenant would then
      * connect to something instead of failing, which is the one failure mode
-     * that must never be quiet. Fail closed at boot instead.
+     * that must never be quiet.
+     *
+     * Read from the snapshot TenantConnection captured in register(), never
+     * from live configuration. By the time this provider boots, spatie may
+     * already have made a tenant current, which fills exactly these three keys
+     * with that tenant's own values — so a check against live configuration
+     * would report a correctly switched connection as a misconfigured one, and
+     * whether it did would depend on the order two unrelated packages happen to
+     * boot in. The refusal itself has already happened, inside snapshotFrom();
+     * this is what makes it visible at boot as well.
      */
-    private function assertTenantConnectionIsATemplate(Repository $config): void
+    private function assertTenantConnectionIsATemplate(): void
     {
-        foreach (self::PER_TENANT_KEYS as $key) {
-            $value = $config->get('database.connections.'.self::CONNECTION.'.'.$key);
+        $template = $this->app->make(TenantConnection::class)->template();
+
+        foreach (TenantConnection::PER_TENANT_KEYS as $key) {
+            $value = $template[$key] ?? null;
 
             if ($value !== '' && $value !== null) {
                 throw new RuntimeException(sprintf(
