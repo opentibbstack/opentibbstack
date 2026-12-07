@@ -228,7 +228,8 @@ if ($answer -ne 'YES') {
     exit 0
 }
 
-$dropped = 0
+$statements = @()
+$confirmed = @()
 
 foreach ($candidate in $candidates) {
     # Third and last check, immediately before the statement is built.
@@ -237,11 +238,68 @@ foreach ($candidate in $candidates) {
         continue
     }
 
-    Invoke-MySql -Sql ("DROP DATABASE ``{0}``" -f $candidate.Name) | Out-Null
-
-    Write-Host ("  dropped {0}" -f $candidate.Name)
-    $dropped++
+    $confirmed += $candidate.Name
+    $statements += ("DROP DATABASE ``{0}``;" -f $candidate.Name)
 }
 
+if ($confirmed.Count -eq 0) {
+    Write-Section 'Nothing to drop'
+    Write-Host 'Every matched name failed the final check.'
+    exit 0
+}
+
+# One mysql invocation for the whole batch, so the client prompts for the password
+# once instead of once per database. The statements go into a temp file that the
+# client reads with `source`, not into a single -e string: with over a thousand
+# names the -e argument would pass the Windows command-line length limit. A temp
+# file is used rather than stdin because the mysql client's password prompt and a
+# redirected stdin do not mix reliably (and PowerShell re-encodes what it pipes to
+# a native program). The file holds nothing but the DROP statements, never a
+# password, and is deleted in the finally block below.
+#
+# No --force: the client stops at the first statement the server refuses.
+$scriptPath = [System.IO.Path]::Combine(
+    [System.IO.Path]::GetTempPath(),
+    ('ots-drop-' + [guid]::NewGuid().ToString('N') + '.sql')
+)
+
+$batchExitCode = 0
+$batchOutput = @()
+
+try {
+    [System.IO.File]::WriteAllLines($scriptPath, [string[]] $statements, [System.Text.UTF8Encoding]::new($false))
+
+    Write-Host ''
+    Write-Host ("Dropping {0} database(s) in one batch. The password is asked once." -f $confirmed.Count)
+
+    # `source` takes the rest of the line as the file name. Forward slashes so the
+    # client does not read a backslash as an escape.
+    $sourceCommand = 'source ' + ($scriptPath -replace '\\', '/')
+
+    $batchOutput = @(& mysql @connection '-N' '-B' '-e' $sourceCommand 2>&1)
+    $batchExitCode = $LASTEXITCODE
+}
+finally {
+    if (Test-Path -LiteralPath $scriptPath) {
+        Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($batchExitCode -ne 0) {
+    Write-Host ("[FAIL] MySQL refused a statement and the batch stopped (exit {0}):" -f $batchExitCode) -ForegroundColor Red
+    $batchOutput | Where-Object { $_ -ne '' } | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+}
+
+# Measure the result rather than trusting the count we tried to drop.
+$after = Invoke-MySql -Sql ("SELECT schema_name FROM information_schema.schemata WHERE $conditions ORDER BY schema_name")
+
+$remaining = @($after.Lines | Where-Object { $confirmed -contains ($_ -split "`t")[0] })
+$dropped = $confirmed.Count - $remaining.Count
+
 Write-Host ''
-Write-Host ("Dropped {0} database(s). No MySQL account was touched." -f $dropped) -ForegroundColor Green
+Write-Host ("Dropped {0}, {1} remaining. No MySQL account was touched." -f $dropped, $remaining.Count) `
+    -ForegroundColor $(if ($batchExitCode -eq 0) { 'Green' } else { 'Red' })
+
+if ($batchExitCode -ne 0) {
+    exit 1
+}
