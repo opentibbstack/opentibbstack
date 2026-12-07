@@ -67,9 +67,10 @@ use Spatie\Multitenancy\TenantFinder\TenantFinder;
  * does not exist" instead of the notice page decision 0008 requires.
  *
  * **It does not cache.** One indexed lookup per request, against a unique
- * index. Redis arrives in task T8, and a resolution cache is landlord-side
- * state that has to be invalidated by tenant creation (T6) and by every state
- * change (T11), so it is that task's decision to make, not this one's.
+ * index. Redis arrived in task T8, so a cache is now possible, but a resolution
+ * cache is landlord-side state that has to be invalidated by tenant creation
+ * (T6) and by every state change (T11), so it is that task's decision to make,
+ * not this one's and not T8's.
  *
  * **It does not log a failure.** `www.`, `autodiscover.` and a steady stream of
  * scanner hosts arrive on any public wildcard domain, so a line per miss is a

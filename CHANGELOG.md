@@ -16,6 +16,81 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- **Redis, and the mandatory tenant-migration lock** (task T8). Cache, sessions and queues
+  move onto Redis on the app server (decision 0002), and the platform-wide migration lock
+  becomes mandatory.
+
+  **The cache follows the tenant.** `OpenTibbStack\Core\Tenancy\SwitchTenantCache` is the
+  second switch-tenant task, after the database connection, and it sets the default cache
+  store's key prefix from `OpenTibbStack\Core\Tenancy\TenantCachePrefix`: `ots:t:<id>:` while
+  a tenant is current, `ots:central:` when none is, never the empty string. The trailing
+  colon is load bearing — without it tenant 1's prefix would be a prefix of tenant 12's, and
+  anything working on key prefixes would read across. Every `Cache::` call in a tenant
+  request is therefore scoped without the caller doing anything, and a default store that
+  cannot be prefixed (array, file) throws rather than becoming a silent no-op.
+  `Tests\Isolation\Cases\CacheIsolationCase` joins the isolation matrix, so **`cache` moves
+  from pending to proved** in `Tests\Isolation\IsolationRegistry`.
+
+  **The lock is mandatory, platform-wide and fail-closed**
+  (`OpenTibbStack\Core\Console\MigrationLock`, `HoldsMigrationLock`). Both
+  `ots:migrate-tenants` and `ots:migrate-landlord` hold it for their whole run, on two
+  separate keys — `<REDIS_PREFIX>ots:lock:migrate-tenants` and `…migrate-landlord` — on a
+  cache store of their own (`ots_locks`, Redis, empty prefix), so the key is the same string
+  on every app server and does not move when a tenant becomes current. The value is an owner
+  token of host, pid and eight random bytes; release and refresh are owner-checked.
+  `ots:migrate-tenants` re-checks and refreshes ownership before every tenant and stops
+  non-zero if it has lost the lock. **Redis unreachable refuses the run and exits 1**: there
+  is no fallback store and no override, because a migration run with no lock is the defect
+  this closed. A crashed run unblocks itself when the TTL expires
+  (`OTS_MIGRATION_LOCK_TTL`, default 900s, clamped 60–3600s), so there is no force-unlock
+  flag; the README carries the literal key and the one-key `DEL` for an operator who cannot
+  wait.
+
+  **The session follows the tenant too, through a task of its own.**
+  `OpenTibbStack\Core\Tenancy\SwitchTenantSession` sets the same
+  `TenantCachePrefix` on the store the session handler holds. It is a second task rather
+  than a side effect of the cache one because the handler does **not** share the cache
+  store: `SessionManager::createCacheHandler()` clones the cache repository and
+  `Illuminate\Cache\Repository::__clone()` clones the store, so the handler keeps its own
+  copy. With only the cache task in place that was measured as a leak in both build orders —
+  a handler built before any tenant was current kept the prefix it was constructed with, and
+  one built while a tenant was current was pinned to that first tenant's prefix; either way
+  every later tenant read and wrote the first one's session under the same session id. The
+  task therefore sets the prefix on every switch *and* is the thing that builds the handler
+  when nothing has yet, so neither order is a bet;
+  `skeleton/tests/Feature/TenantCachePrefixTest.php` proves both.
+  `Tests\Isolation\Cases\SessionIsolationCase` joins the matrix — writing one fixed session
+  id for every tenant, so a shared key space would overwrite rather than isolate — so
+  **`session` also moves from pending to proved**, and the Phase 1 acceptance check "A
+  request on tenant A's subdomain can never read tenant B's … session" is covered.
+
+  **New in the test suite:** `Tests\Support\RequiresRedis` (a missing Redis fails with one
+  sentence naming what to start, and is never skipped — `AGENTS.md` rule 27),
+  `Tests\Support\TestRedisKeyspace` (the one guard on deleting a key: environment `testing`
+  and a prefix ending in `-testing:`), `Tests\Support\ClearsMigrationLocks` (removes the two
+  lock keys by name, so a killed test cannot fail the next fifteen minutes of runs),
+  `Tests\Support\ForgetsTestRedisKeys` (called from `Tests\TestCase::tearDown()`, removes
+  what a test left under the testing prefix — including the session key Laravel writes on
+  every HTTP test), `Tests\Isolation\Cases\CacheIsolationCase`, `SessionIsolationCase`,
+  `tests/Feature/MigrationLockTest.php`, `MigrationLockRedisDownTest.php`,
+  `RedisRequirementsTest.php`, `tests/Feature/TenantCachePrefixTest.php` and
+  `tests/Unit/TenantCachePrefixTest.php`. No test flushes a Redis database or deletes a key
+  it did not write, and the new files provision no tenant, so they add no database to the
+  test server.
+
+  With the cache and the session proved, three of the five surfaces in MASTERPLAN Phase 1
+  deliverable 5 now follow a tenant. The queue stays witnessed as unwired (task T9) and file
+  storage with it (Phase 7).
+
+- **A Redis boot guard** (`OpenTibbStack\Core\Tenancy\RedisRequirements`). Outside `local`
+  and `testing` the application refuses to boot unless the cache store, the session driver
+  and the queue connection all resolve to the Redis driver and `REDIS_HOST` and
+  `REDIS_PREFIX` are set; in every environment it refuses unless the lock store is a Redis
+  store with an empty prefix. Same shape and same exemptions as the `OTS_CENTRAL_DOMAIN`
+  guard: a `RuntimeException` from `TenancyServiceProvider::boot()`, naming the key and the
+  environment variable, with **no exemption for console commands or `package:discover`** — a
+  production host needs these values in its real environment before `composer install` runs.
+
 - **`php artisan ots:tenant-orphans`** (`OpenTibbStack\Core\Console\TenantOrphansCommand`,
   task T6a): reports what a failed or interrupted tenant creation left behind, and
   **repairs nothing**. `CreateTenant` leaves a documented state when it fails — the tenant
@@ -279,8 +354,9 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
   reaches; checks the label through the same `ChecksSubdomain` rules the creation
   command will use, so a reserved or malformed label never reaches a query; and looks
   it up once per request on the unique `subdomain` column. A tenant of **any** state
-  resolves: what a state permits is enforced by tasks T10 and T11. No caching until
-  Redis lands in task T8.
+  resolves: what a state permits is enforced by tasks T10 and T11. No caching: Redis
+  landed in task T8, which makes a resolution cache possible but does not build one —
+  that is a feature with its own invalidation and belongs to whichever task takes it.
 - **One host rule for the whole application** (`OpenTibbStack\Core\Tenancy\ResolveTenant`,
   prepended to the global middleware stack): a request is served only on the exact
   central host, or on a host that resolves to a tenant. Everything else — unknown,
@@ -421,6 +497,23 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Changed
 
+- **The default cache store, session driver and queue connection are `redis`** (task T8), in
+  `config/cache.php`, `config/session.php`, `config/queue.php`, `.env.example` and
+  `phpunit.xml`. The suite now needs a running Redis; the tests that depend on it fail
+  rather than skip when it is absent. `phpunit.xml` writes everything under the
+  `ots-testing:` Redis prefix, distinct from any prefix a developer's own platform uses, and
+  keeps the queue on `sync` because job tenancy is task T9's.
+- **`REDIS_CLIENT` defaults to `predis`** instead of `phpredis`. predis is the approved
+  dependency and is pure PHP, so no host needs an extension installed to reach Redis. The
+  phpredis default would have failed on any host without it, CI included.
+- **`REDIS_PREFIX` has no default and is no longer derived from `APP_NAME`.** It is part of
+  the platform-wide migration lock key, so deriving it from a value two app servers can set
+  differently would have let both of them migrate at once. It is now required outside
+  `local` and `testing` by `RedisRequirements`. `config/database.php` no longer imports
+  `Illuminate\Support\Str`.
+- **`session.connection` defaults to the cache store's Redis connection** (`cache`) instead
+  of null, so sessions and cache entries sit in one Redis database rather than sessions
+  silently landing in database 0.
 - The check that the `tenant` connection is a template with no database and no credentials
   moved from `TenancyServiceProvider::boot()` to `register()`, where it now captures the
   pristine template as well as validating it. Spatie makes the tenant current while the
@@ -451,6 +544,20 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Removed
 
+- **`--isolated`, and `Illuminate\Contracts\Console\Isolatable`, from `ots:migrate-tenants`
+  and `ots:migrate-landlord`** (task T8). The lock is mandatory now, so a flag asking for it
+  means nothing; and Laravel's own mutex took whatever `CACHE_STORE` happened to be and
+  falls back to a non-locking path on a store that is not a lock provider, which is a lock
+  that fails open. Passing the flag now exits non-zero with "The '--isolated' option does
+  not exist." **Upgrade step:** remove `--isolated` from any deployment script; the lock is
+  taken either way.
+- **The `failover` cache store and the `failover` queue connection**, which fell back to
+  `database` and then to `array` / `deferred` — in OTS, to the landlord database and then to
+  a per-process cache or a job running inside the dispatching request (`AGENTS.md` rules 7
+  and 8). Both are set to `null` rather than deleted, because `cache.stores` and
+  `queue.connections` are keys Laravel merges its own default configuration into, so a block
+  simply deleted from the skeleton's config file comes straight back from the framework's.
+  An explicit null wins the merge and the managers then refuse the name.
 - `skeleton/tests/Support/CreatesTenantDatabases.php` and
   `skeleton/tests/Support/TenantProbe.php`, replaced by the isolation harness above. See
   the harness entry under **Added** for what moved where, and `skeleton/README.md` for the

@@ -38,7 +38,24 @@
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
-        <env name="CACHE_STORE" value="array"/>
+        <!-- The suite runs against a real Redis, because the cache, the session
+             and the mandatory migration lock are Redis in OTS (Phase 1 task
+             T8). The array store is not used: it cannot be prefixed, so
+             SwitchTenantCache would have nothing to switch and the cache
+             isolation case would prove nothing. A test that needs Redis fails
+             with a clear sentence when it is missing and is never skipped
+             (AGENTS.md rule 27, Tests\Support\RequiresRedis). -->
+        <env name="CACHE_STORE" value="redis"/>
+        <env name="REDIS_CLIENT" value="predis"/>
+        <env name="REDIS_HOST" value="127.0.0.1"/>
+        <env name="REDIS_PORT" value="6379"/>
+        <!-- The test keyspace, and the one thing the suite is allowed to delete.
+             Distinct from any value a developer has in .env, so a test run
+             cannot touch a key the local application wrote, and ending in
+             "-testing:" so every guard in the suite recognises it (the same
+             discipline as OTS_TENANT_DATABASE_SUFFIX below). No test ever runs
+             FLUSHDB or FLUSHALL. -->
+        <env name="REDIS_PREFIX" value="ots-testing:"/>
         <env name="DB_CONNECTION" value="landlord"/>
         <env name="DB_DATABASE" value="ots_testing"/>
         <env name="DB_URL" value=""/>
@@ -50,8 +67,14 @@
              skeleton/README.md). Honoured in the testing environment only. -->
         <env name="OTS_TENANT_DATABASE_SUFFIX" value="_testing"/>
         <env name="MAIL_MAILER" value="array"/>
+        <!-- The queue stays inline: a job's tenancy and its queue name are task
+             T9's, with the isolation case that proves them, and a worker is not
+             something this suite starts. -->
         <env name="QUEUE_CONNECTION" value="sync"/>
-        <env name="SESSION_DRIVER" value="array"/>
+        <!-- Redis, and on the same connection the cache store uses, because
+             Laravel sets the session's connection on the store they share. -->
+        <env name="SESSION_DRIVER" value="redis"/>
+        <env name="SESSION_CONNECTION" value="cache"/>
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>

@@ -79,4 +79,22 @@ return [
      */
     'tenant_database_suffix' => env('OTS_TENANT_DATABASE_SUFFIX'),
 
+    /*
+     * How long the platform-wide migration lock lives, in seconds (Phase 1 task
+     * T8, OpenTibbStack\Core\Console\MigrationLock).
+     *
+     * The lock is mandatory and there is no flag to run without it. This value
+     * is only about what happens after a crash: the key expires, and the next
+     * run takes it, so no operator has to delete anything by hand. Clamped to
+     * 60..3600 seconds, defaulting to 900.
+     *
+     * It must exceed the longest single tenant migration. `ots:migrate-tenants`
+     * re-checks and refreshes its ownership before each tenant, never during
+     * one, so one migration that runs for longer than the whole TTL loses the
+     * lock while it is still working; the run then stops at the next tenant and
+     * exits non-zero. `ots:migrate-landlord` has no refresh at all, because it
+     * is one unit of work rather than a loop.
+     */
+    'migration_lock_ttl' => env('OTS_MIGRATION_LOCK_TTL'),
+
 ];

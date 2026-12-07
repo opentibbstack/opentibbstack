@@ -12,7 +12,6 @@ namespace OpenTibbStack\Core\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
-use Illuminate\Contracts\Console\Isolatable;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Database\QueryException;
@@ -42,10 +41,28 @@ use OpenTibbStack\Core\Models\Landlord\AuditEntry;
  *    which is exactly the run that creates it. Any other database failure makes
  *    this command exit non-zero, because then a schema change has happened with
  *    nothing recording it.
+ *
+ * ## The lock
+ *
+ * It holds the platform-wide lock `MigrationLock::KEY_LANDLORD` for the whole
+ * run, mandatorily and with no flag (task T8). Laravel's `Isolatable` and its
+ * `--isolated` option are gone: that lock was opt-in and sat on whatever the
+ * cache store happened to be, which on one app server is a file. Two
+ * deployments running at once would otherwise both see the same landlord
+ * migration pending and both run it, and MySQL does not roll back DDL.
+ *
+ * There is no refresh here, unlike `ots:migrate-tenants`: this run is one unit
+ * of work, not a loop, so there is no point in it at which to check ownership.
+ * A landlord migration that outlives the TTL therefore finishes without holding
+ * the lock any more. The lock still has to carry a TTL — otherwise a crashed run
+ * blocks every later deployment forever — so the trade is deliberate, and
+ * `OTS_MIGRATION_LOCK_TTL` is what a platform with a very slow landlord
+ * migration raises.
  */
-final class MigrateLandlordCommand extends Command implements Isolatable
+final class MigrateLandlordCommand extends Command
 {
     use ConfirmableTrait;
+    use HoldsMigrationLock;
 
     /**
      * The action name recorded for a run that changed the landlord schema.
@@ -59,20 +76,36 @@ final class MigrateLandlordCommand extends Command implements Isolatable
 
     protected $description = 'Run the landlord migrations on the landlord connection';
 
-    public function handle(Migrator $migrator, Application $app, StatementPolicy $policy, AuditLog $audit): int
-    {
+    public function handle(
+        Migrator $migrator,
+        Application $app,
+        StatementPolicy $policy,
+        AuditLog $audit,
+        MigrationLock $locks,
+    ): int {
         if (! $this->confirmToProceed()) {
             return self::FAILURE;
         }
 
-        $path = LandlordMigrations::path($app);
+        $lock = $this->takeMigrationLock($locks, MigrationLock::KEY_LANDLORD);
 
-        $ran = LandlordMigrations::using($migrator, $this->output, $policy, fn (): array => $migrator->run([$path], [
-            'pretend' => $this->option('pretend'),
-            'step' => $this->option('step'),
-        ]));
+        if ($lock === null) {
+            // The refusal has been printed. Nothing ran.
+            return self::FAILURE;
+        }
 
-        return $this->audit($audit, $ran);
+        try {
+            $path = LandlordMigrations::path($app);
+
+            $ran = LandlordMigrations::using($migrator, $this->output, $policy, fn (): array => $migrator->run([$path], [
+                'pretend' => $this->option('pretend'),
+                'step' => $this->option('step'),
+            ]));
+
+            return $this->audit($audit, $ran);
+        } finally {
+            $this->releaseMigrationLock($lock, $locks, MigrationLock::KEY_LANDLORD);
+        }
     }
 
     /**

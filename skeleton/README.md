@@ -216,11 +216,65 @@ all the environment gets to say about a tenant. There is no `DB_TENANT_DATABASE`
 `DB_TENANT_USERNAME` or `DB_TENANT_PASSWORD`: those three are per-tenant and come from
 the tenant's own row. See Tenancy below.
 
-`.env.example` also sets `SESSION_DRIVER=file`, `CACHE_STORE=file` and
-`QUEUE_CONNECTION=sync`. The `database` drivers Laravel ships with would put sessions,
-cache entries and job payloads in the landlord database, where one tenant's data would be
-reachable from another tenant's request. Task T8 moves all three onto Redis with
-per-tenant scoping (`AGENTS.md` rule 8).
+### Redis
+
+**A running Redis is required, in every environment and for the full check command.** The
+cache, sessions, the queue and the mandatory migration lock all live there (decision 0002,
+task T8), and the tests that cover them fail rather than skip when it is missing.
+
+| Variable | Local value |
+| --- | --- |
+| `REDIS_CLIENT` | `predis` |
+| `REDIS_HOST` | `127.0.0.1` |
+| `REDIS_PORT` | `6379` |
+| `REDIS_PASSWORD` | `null` |
+| `REDIS_PREFIX` | `ots-local:` |
+| `CACHE_STORE` | `redis` |
+| `SESSION_DRIVER` | `redis` |
+| `QUEUE_CONNECTION` | `redis` |
+
+`predis` is the client, not the `phpredis` extension: it is pure PHP, so any host that can
+run OTS can reach Redis.
+
+`REDIS_PREFIX` has no default and **must be the same on every app server of one platform**.
+It is part of the migration lock key, so two app servers that disagree about it do not share
+a lock. It used to be derived from `APP_NAME`; that derivation is gone for exactly this
+reason.
+
+Laravel's stock `database` drivers are never used for any of the three: their tables would
+sit in the landlord database, where one tenant's sessions, cache entries and job payloads
+are reachable from another tenant's request (`AGENTS.md` rule 8). The `file` drivers are not
+used either, because they are per app server. The stock `failover` cache store and
+`failover` queue connection are switched off, because both fell back to the landlord
+database.
+
+**Outside `local` and `testing` the application refuses to boot** unless the cache, session
+and queue all resolve to Redis and `REDIS_HOST` and `REDIS_PREFIX` are set
+(`OpenTibbStack\Core\Tenancy\RedisRequirements`). Like the `OTS_CENTRAL_DOMAIN` guard above,
+it is not relaxed for console commands, so a production host needs these values in its real
+environment **before** `composer install` runs `package:discover`.
+
+**What follows a tenant, and what does not.** The cache and the session do: a switch-tenant
+task each moves the key prefix to `ots:t:<id>:` while a tenant is current and to
+`ots:central:` when none is, so every `Cache::` call and every session read in a tenant
+request is scoped without the caller doing anything. The trailing colon is deliberate —
+without it tenant 1's prefix would be a prefix of tenant 12's. **The queue does not follow a
+tenant yet**; that is task T9's.
+
+**Why the session has a task of its own.** It looks like it should ride the cache, since
+Laravel builds the Redis session handler out of the cache store. It cannot:
+`SessionManager::createCacheHandler()` clones the cache *repository* and
+`Illuminate\Cache\Repository::__clone()` clones the store, so the handler holds its own copy
+and the cache task's prefix never reaches a session key. Measured both ways — with the
+handler built before a tenant was current, and with it built after — in
+`tests/Feature/TenantCachePrefixTest.php`, which is also where both build orders are proved
+correct now.
+
+**When Redis is down, every one of them fails closed.** No fallback store, no fallback
+queue, no file sessions: a cache that silently empties is a rate limit and a permission
+cache that stopped working, and a `sync` fallback would run a tenant's job inside someone
+else's request. Redis down is the platform being down, like the landlord database being
+down.
 
 Never commit `.env`, and never paste its contents into an issue, a pull request or a chat
 with an AI coder. `.gitignore` already excludes it.
@@ -251,7 +305,7 @@ one now prints what to run instead and exits non-zero.
 
 | Command | What it does |
 | --- | --- |
-| `php artisan ots:migrate-landlord` | run the pending landlord migrations; `--pretend`, `--step`, `--force`, `--isolated` |
+| `php artisan ots:migrate-landlord` | run the pending landlord migrations; `--pretend`, `--step`, `--force` |
 | `php artisan ots:migrate-landlord-status` | show which landlord migrations have run |
 | `php artisan ots:migrate-landlord-rollback` | roll back, **local and testing only**; `--step=`, `--batch=`, `--pretend` |
 | `php artisan ots:migrate-tenants` | run the pending tenant migrations in every tenant's own database (see **Tenant migrations** below) |
@@ -284,7 +338,6 @@ the first tenant migration lands with the tenant models in Phase 2.
 | `--pretend` | print the SQL instead of running it. Changes nothing and is not audited |
 | `--step` | record each migration in its own batch |
 | `--stop-on-failure` | stop at the first tenant that fails instead of continuing |
-| `--isolated` | refuse to start while another run holds the lock (see the limits below) |
 
 **By default it migrates tenants in `active` and `read-only` only.** `suspended` and
 `exited` are opt-in with `--state`, and neither is refused. Decision 0008 names the four
@@ -336,6 +389,11 @@ behaviour.
 | --- | --- |
 | `0` | every selected tenant came out `migrated`, `up to date` or `pretended` |
 | `1` | any tenant was `unreachable` or `failed`, any audit entry could not be written, or the selection itself was refused (an unknown state, or a `--tenant` value matching nothing) |
+| `1` | another run holds the migration lock, Redis could not be reached, or the lock was lost mid-run |
+
+A run refused by the lock exits `1`, not `0`. That is a deliberate difference from Laravel's
+`--isolated`, which exits `0` so a cron job looks healthy: an operator's migration run that
+migrated nothing must not report success.
 
 **A re-run is the recovery.** The migrator skips what each tenant's own `migrations` table
 records, so a re-run picks up only that tenant's pending migrations. The one case a re-run
@@ -349,12 +407,57 @@ application log.
 `QueryException` carries the statement and its bindings. Failures go to the application
 log.
 
-**`--isolated` is a lock on the cache store, which is the `file` driver until task T8 moves
-it to Redis. In plain words: today it stops a second run on the same app server, and it
-does not stop a run on another app server.** It is also opt-in — a run without the flag
-takes no lock at all — and Laravel's migrator has no lock of its own, so two runs on one
-tenant database can both see the same migration pending and both run it. Until T8, only
-one person runs this command at a time.
+### The migration lock
+
+**Both migration commands hold a platform-wide lock in Redis for the whole of their run, and
+there is no flag to run without it.** `--isolated` and Laravel's `Isolatable` are gone from
+both: that lock was opt-in, and it sat on whatever the cache store happened to be, which on
+one app server is a file on that server's disk. Two app servers, or one operator who forgot
+the flag, could therefore both migrate the same database — and neither run could tell, since
+both see the same migration pending and MySQL does not roll back DDL. Passing `--isolated`
+now exits non-zero with "The '--isolated' option does not exist."
+
+| | |
+| --- | --- |
+| Keys | `<REDIS_PREFIX>ots:lock:migrate-tenants` and `<REDIS_PREFIX>ots:lock:migrate-landlord` |
+| Store | the `ots_locks` cache store, Redis connection `default`, prefix empty |
+| Owner | `<host>:<pid>:<8 random bytes>`, written as the key's value |
+| TTL | `OTS_MIGRATION_LOCK_TTL`, default 900s, clamped to 60–3600s |
+
+Two keys, not one: the two commands write to different databases, so a long tenant run has
+no reason to block a landlord deployment. The keys hold no hostname, no pid and no
+environment, and they sit on a store whose prefix nothing moves, so every app server
+computes the same string. `REDIS_PREFIX` is the one part that an operator controls, which is
+why it must match across app servers.
+
+**`ots:migrate-tenants` re-checks and refreshes its ownership before each tenant**, never
+during one. So the TTL has to exceed your longest single tenant migration: a migration that
+runs for longer loses the lock while it is still working, and the run then stops at the next
+tenant and exits 1. `ots:migrate-landlord` has no refresh at all — it is one unit of work,
+not a loop — so a landlord migration longer than the TTL finishes with the lock already
+expired.
+
+When another run holds it:
+
+```
+Another run holds the migration lock, so nothing was migrated. Held by [web-02:41821],
+expiring in 812 second(s). This lock is platform-wide: it is the Redis key
+[ots-production:ots:lock:migrate-tenants], not a file on this host, so the other run may
+be on another app server.
+```
+
+**When Redis cannot be reached, the command refuses and exits 1. It never runs unlocked**, in
+any environment, and there is no fallback store and no override flag. A migration run with no
+lock is the thing the lock exists to prevent.
+
+**A crashed run unblocks itself.** The key carries a TTL, so the next run takes it once that
+expires; nothing has to be deleted by hand, and there is deliberately no `--force-unlock`
+flag. If you cannot wait out the TTL, delete the one key — and only when you are certain no
+run is alive, because deleting it while one is running re-opens the defect:
+
+```sh
+redis-cli DEL "${REDIS_PREFIX}ots:lock:migrate-tenants"
+```
 
 ### Migrations in tests
 
@@ -407,9 +510,9 @@ either refused or sees nothing. A tenant model also goes in
 `IsolationRegistry::coveredTenantModels()`, and a model found under
 `…\Models\Tenant\` that is not listed there fails the suite.
 
-**Surfaces that are not wired yet are listed, never skipped.** The cache, the session, the
-queue and file storage do not follow a tenant today, and decisions 0005 and 0006 name a
-per-tenant encryption key and a per-tenant search index that arrive in Phase 3. Each is a
+**Surfaces that are not wired yet are listed, never skipped.** The queue and file storage do
+not follow a tenant today, and decisions 0005 and 0006 name a per-tenant encryption key and
+a per-tenant search index that arrive in Phase 3. Each is a
 `Tests\Isolation\PendingSurface` carrying a **witness**: an expression that must hold while
 the surface is unwired — no switch-tenant task for it, and the configured store still the
 shared one. The coverage test asserts the witness, so the entry is a measured statement
@@ -420,6 +523,17 @@ and the message names the surface and says to register an isolation case.
 accounts dropped, empty databases left, because `DROP DATABASE` is refused everywhere (task
 T-A1). See **Tenants created by the test suite** below for the SQL that lists and removes
 them.
+
+**What the suite does to Redis.** Everything the tests write is under the `ots-testing:`
+prefix that `phpunit.xml` sets, which is distinct from any prefix a developer's own platform
+uses. No test runs `FLUSHDB` or `FLUSHALL`, and no test deletes a key it did not write: the
+isolation harness forgets its probe cache entry and its probe session per tenant by name,
+both carry a TTL, `Tests\Support\ForgetsTestRedisKeys` removes what is left under that one
+prefix after every test, and
+`Tests\Support\ClearsMigrationLocks` removes the two migration lock keys by name — refusing
+unless the environment is `testing` and the prefix ends in `-testing:`. That last one is
+there so a test killed mid-run cannot fail the next fifteen minutes of runs with a lock
+nobody holds.
 
 #### Leftovers from the old task T5b harness
 

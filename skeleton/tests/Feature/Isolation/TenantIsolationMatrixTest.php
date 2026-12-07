@@ -9,6 +9,7 @@ use Tests\Isolation\CreatesIsolatedTenants;
 use Tests\Isolation\IsolationMatrix;
 use Tests\Isolation\IsolationRegistry;
 use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RequiresRedis;
 
 /*
  * The tenant-isolation matrix (Phase 1 deliverable 9, task T7).
@@ -21,9 +22,10 @@ use Tests\Support\RefreshesLandlordDatabase;
  *  - "Creating two tenants gives two databases, two MySQL users, and each user
  *    is refused on the other's database."
  *  - "A request on tenant A's subdomain can never read tenant B's rows, cache
- *    entries, session, queued job data or files. Each has a test." The rows half
- *    is proved here and over HTTP in TenantIsolationHttpTest.php; the other four
- *    surfaces are declared unwired, with a witness, in
+ *    entries, session, queued job data or files. Each has a test." Three of the
+ *    five are proved here after task T8 — rows, cache entries and the session,
+ *    the rows half also over HTTP in TenantIsolationHttpTest.php. The queued job
+ *    data and the files are still declared unwired, with a witness, in
  *    TenantIsolationCoverageTest.php.
  *
  * One set of tenants per run, not per case: the cost of this file is in
@@ -31,9 +33,14 @@ use Tests\Support\RefreshesLandlordDatabase;
  * aggregated so one run names every broken surface.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesIsolatedTenants::class);
+uses(RefreshesLandlordDatabase::class, CreatesIsolatedTenants::class, RequiresRedis::class);
 
 beforeEach(function (): void {
+    // Two of the three registered cases are the cache and the session, which are
+    // Redis (task T8). A missing Redis fails here, with the sentence
+    // Tests\Support\RequiresRedis prints, and is never skipped.
+    $this->requireRedis();
+
     $this->createIsolatedTenants();
 });
 

@@ -10,9 +10,9 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Console;
 
+use Illuminate\Cache\Lock;
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
-use Illuminate\Contracts\Console\Isolatable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use OpenTibbStack\Core\Contracts\WritesAudit;
@@ -112,6 +112,25 @@ use Throwable;
  * forgets again around the whole run. A tenant must never survive into the next
  * iteration.
  *
+ * ## The lock is mandatory and platform-wide
+ *
+ * The run holds `MigrationLock::KEY_TENANTS` from before the selection query
+ * until after the last tenant, and there is no flag to run without it (task
+ * T8). Laravel's `Isolatable` and its `--isolated` option are gone: that lock
+ * was opt-in, and it sat on whatever the cache store happened to be, which on
+ * one app server is a file on that server's disk. Two app servers, or one
+ * operator who forgot the flag, could therefore both migrate the same tenant
+ * database — and the migrator cannot tell: both runs see the same migration
+ * pending, and MySQL does not roll back DDL.
+ *
+ * Ownership is re-checked before every tenant, which also refreshes the key for
+ * another full TTL. A check that fails means the lock expired and another run
+ * holds it now, so this run stops where it is, prints what it got through and
+ * exits non-zero. It never carries on unlocked, and it repairs nothing.
+ *
+ * Redis unreachable is a refusal, not a fallback: nothing is migrated and the
+ * exit code is 1. A migration run with no lock is the defect this closed.
+ *
  * ## Iteration is deliberately the simplest thing that works
  *
  * Ids are selected once, then each tenant is loaded on its own, so no landlord
@@ -121,9 +140,10 @@ use Throwable;
  * (decision 0014). When T9 lands it replaces `selectedTenantIds()` and the loop
  * body stays as it is.
  */
-final class MigrateTenantsCommand extends Command implements Isolatable
+final class MigrateTenantsCommand extends Command
 {
     use ConfirmableTrait;
+    use HoldsMigrationLock;
 
     /**
      * The audit actions this writes. Public because the tests, the audit viewer
@@ -184,8 +204,12 @@ final class MigrateTenantsCommand extends Command implements Isolatable
         return [TenantState::Active, TenantState::ReadOnly];
     }
 
-    public function handle(TenantMigrations $migrations, WritesAudit $audit, IsTenant $prototype): int
-    {
+    public function handle(
+        TenantMigrations $migrations,
+        WritesAudit $audit,
+        IsTenant $prototype,
+        MigrationLock $locks,
+    ): int {
         if (! $prototype instanceof Tenant) {
             // TenancyServiceProvider::boot() already refuses a configured model
             // that is not this one or a subclass of it, so reaching this means
@@ -203,26 +227,40 @@ final class MigrateTenantsCommand extends Command implements Isolatable
             return self::FAILURE;
         }
 
-        $ids = $this->selectedTenantIds($prototype);
+        // The lock before the selection, not after it: the selection is a
+        // landlord query whose answer this run then acts on, and two runs that
+        // both read the list before either locked would each think they were
+        // alone.
+        $lock = $this->takeMigrationLock($locks, MigrationLock::KEY_TENANTS);
 
-        if ($ids === null) {
-            // The refusal has already been printed by whichever step refused.
+        if ($lock === null) {
+            // The refusal has been printed. No tenant was touched.
             return self::FAILURE;
         }
 
-        if ($ids === []) {
-            $this->components->info('No tenant matched, so nothing was migrated.');
-
-            return self::SUCCESS;
-        }
-
         try {
-            return $this->migrateEach($ids, $prototype, $migrations, $audit);
+            $ids = $this->selectedTenantIds($prototype);
+
+            if ($ids === null) {
+                // The refusal has already been printed by whichever step
+                // refused.
+                return self::FAILURE;
+            }
+
+            if ($ids === []) {
+                $this->components->info('No tenant matched, so nothing was migrated.');
+
+                return self::SUCCESS;
+            }
+
+            return $this->migrateEach($ids, $prototype, $migrations, $audit, $lock, $locks);
         } finally {
             // The outer guarantee, on top of the per-iteration forget below and
             // the one inside TenantMigrations. A process that ran this command
             // does not carry on with a tenant attached to it.
             Tenant::forgetCurrent();
+
+            $this->releaseMigrationLock($lock, $locks, MigrationLock::KEY_TENANTS);
         }
     }
 
@@ -231,8 +269,14 @@ final class MigrateTenantsCommand extends Command implements Isolatable
      *
      * @param  list<int>  $ids
      */
-    private function migrateEach(array $ids, Tenant $prototype, TenantMigrations $migrations, WritesAudit $audit): int
-    {
+    private function migrateEach(
+        array $ids,
+        Tenant $prototype,
+        TenantMigrations $migrations,
+        WritesAudit $audit,
+        Lock $lock,
+        MigrationLock $locks,
+    ): int {
         /** @var list<array{0: string, 1: string, 2: string, 3: string}> $rows */
         $rows = [];
 
@@ -243,8 +287,22 @@ final class MigrateTenantsCommand extends Command implements Isolatable
 
         $failed = false;
         $stopped = false;
+        $lockLost = false;
+        $done = 0;
 
         foreach ($ids as $id) {
+            // Before each tenant, including the first: the lock was taken before
+            // the selection query, and on a platform with many tenants that
+            // query and the confirmation prompt are themselves time. A refusal
+            // here means the lock expired and another run has it, so this run
+            // stops rather than migrate a database that run is also migrating.
+            if (! $this->migrationLockIsStillOurs($lock)) {
+                $lockLost = true;
+                $failed = true;
+
+                break;
+            }
+
             $tenant = $prototype->newQuery()->find($id);
 
             if (! $tenant instanceof Tenant) {
@@ -272,6 +330,8 @@ final class MigrateTenantsCommand extends Command implements Isolatable
                 (string) $result['migrations'],
             ];
 
+            $done++;
+
             if (! $this->auditOne($audit, $tenant, $result)) {
                 $failed = true;
             }
@@ -294,6 +354,10 @@ final class MigrateTenantsCommand extends Command implements Isolatable
                 'Stopped at the first tenant that failed, because --stop-on-failure was passed. The tenants '
                 .'after it were not migrated.',
             );
+        }
+
+        if ($lockLost) {
+            $this->components->error($this->lockLostMessage($locks, MigrationLock::KEY_TENANTS, $done));
         }
 
         return $failed ? self::FAILURE : self::SUCCESS;

@@ -20,7 +20,21 @@ return [
     |
     */
 
-    'driver' => env('SESSION_DRIVER', 'database'),
+    /*
+     * Redis, on the app server (decision 0002), from Phase 1 task T8. Not
+     * `database`, whose table would sit in the landlord database where another
+     * practice's request reaches it, and not `file` or `cookie`, which are per
+     * app server.
+     *
+     * Sessions follow the current tenant through
+     * OpenTibbStack\Core\Tenancy\SwitchTenantSession, which sets the tenant's
+     * key prefix on the store the session handler holds. That is a task of its
+     * own rather than a side effect of the cache task: the handler holds its own
+     * copy of the cache store — SessionManager clones the repository and
+     * Illuminate\Cache\Repository::__clone() clones the store — so the cache
+     * task's prefix never reaches a session key (AGENTS.md rule 8).
+     */
+    'driver' => env('SESSION_DRIVER', 'redis'),
 
     /*
     |--------------------------------------------------------------------------
@@ -75,7 +89,15 @@ return [
     |
     */
 
-    'connection' => env('SESSION_CONNECTION'),
+    /*
+     * The same Redis connection the cache store uses, so sessions and cache
+     * entries sit in one Redis database rather than two. Named rather than left
+     * null: null means the default connection, and
+     * SessionManager::createRedisDriver() sets this value on the session's own
+     * copy of the store, so leaving it unset would silently put sessions in
+     * database 0 while the cache is in database 1.
+     */
+    'connection' => env('SESSION_CONNECTION', 'cache'),
 
     /*
     |--------------------------------------------------------------------------

@@ -17,7 +17,22 @@ return [
     |
     */
 
-    'default' => env('CACHE_STORE', 'database'),
+    /*
+     * Redis, on the app server (decision 0002). Not the `database` store: its
+     * table would sit in the landlord database, where one practice's cache
+     * entries are reachable from another practice's request; and not `file`,
+     * which is one directory per app server, so two app servers would hold two
+     * different caches and the platform-wide migration lock would not be
+     * platform-wide (AGENTS.md rule 8, Phase 1 task T8).
+     *
+     * OpenTibbStack\Core\Tenancy\SwitchTenantCache moves this store's key
+     * prefix to the current tenant, so every Cache:: call in a tenant request
+     * is tenant-scoped without the caller doing anything. A store that cannot
+     * be prefixed makes that task a silent no-op, so it throws instead, and
+     * RedisRequirements refuses to boot on anything but Redis outside the local
+     * and testing environments.
+     */
+    'default' => env('CACHE_STORE', 'redis'),
 
     /*
     |--------------------------------------------------------------------------
@@ -30,7 +45,7 @@ return [
     |
     | Supported drivers: "array", "database", "file", "memcached",
     |                    "redis", "dynamodb", "storage", "octane",
-    |                    "session", "failover", "null"
+    |                    "session", "null"
     |
     */
 
@@ -86,6 +101,34 @@ return [
             'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', 'default'),
         ],
 
+        /*
+         * The store the mandatory migration lock lives on, and nothing else
+         * (Phase 1 task T8, OpenTibbStack\Core\Console\MigrationLock).
+         *
+         * Two things here are the whole point of a separate store, and both are
+         * about the lock resolving to the same Redis key on every app server:
+         *
+         *  - the prefix is empty, and declared rather than left out. Laravel
+         *    builds a lock key as the store's prefix plus the lock name, and
+         *    `cache.prefix` below is derived from APP_NAME, which two app
+         *    servers can disagree about.
+         *  - nothing switches this prefix. SwitchTenantCache moves the default
+         *    store's prefix with the current tenant, so a lock taken there
+         *    would have a different key depending on whether a tenant happened
+         *    to be current.
+         *
+         * It is not configurable by environment variable: there is no
+         * deployment in which a different answer is right, and
+         * RedisRequirements refuses to boot if this store is missing, is not
+         * Redis, or carries a prefix.
+         */
+        'ots_locks' => [
+            'driver' => 'redis',
+            'connection' => 'default',
+            'lock_connection' => 'default',
+            'prefix' => '',
+        ],
+
         'dynamodb' => [
             'driver' => 'dynamodb',
             'key' => env('AWS_ACCESS_KEY_ID'),
@@ -99,13 +142,24 @@ return [
             'driver' => 'octane',
         ],
 
-        'failover' => [
-            'driver' => 'failover',
-            'stores' => [
-                'database',
-                'array',
-            ],
-        ],
+        /*
+         * Laravel's stock `failover` store, removed (Phase 1 task T8). It fell
+         * back from `database` to `array`, which in OTS means falling back to
+         * the landlord database and then to a per-process cache: the first puts
+         * one practice's entries where another practice's request reaches them,
+         * and the second silently empties whatever the cache was holding. A
+         * cache that cannot be reached is a platform that is down, the same as a
+         * landlord database that cannot be reached, and it fails closed
+         * (AGENTS.md rule 8).
+         *
+         * Set to null rather than deleted, and that is not a style choice:
+         * `cache.stores` is one of the keys Laravel merges its own default
+         * configuration into (`LoadConfiguration::mergeableOptions()`), so a
+         * store simply deleted from this file comes straight back from the
+         * framework's config. An explicit null wins the merge, and the cache
+         * manager then refuses the store by name.
+         */
+        'failover' => null,
 
     ],
 

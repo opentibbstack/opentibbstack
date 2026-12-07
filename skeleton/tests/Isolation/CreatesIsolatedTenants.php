@@ -11,8 +11,11 @@ use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantNames;
 use RuntimeException;
+use Tests\Isolation\Cases\CacheIsolationCase;
+use Tests\Isolation\Cases\SessionIsolationCase;
 use Tests\Isolation\Cases\TenantRowsIsolationCase;
 use Tests\Support\CreatesTenantsForReal;
+use Throwable;
 
 /**
  * Builds N real tenants for an isolation test (Phase 1 deliverable 9, task T7).
@@ -136,11 +139,45 @@ trait CreatesIsolatedTenants
      */
     protected function cleanUpIsolatedTenants(): void
     {
+        $this->forgetIsolationRedisKeys();
+
         Tenant::forgetCurrent();
 
         $this->cleanUpRealTenants();
 
         $this->isolationTenants = [];
+    }
+
+    /**
+     * Remove the cache entry and the session this test wrote for each tenant.
+     *
+     * By name, with the tenant current so the framework composes the same keys it
+     * wrote under, and never with a pattern: the suite does not run `FLUSHDB`,
+     * does not run `FLUSHALL` and does not delete a key it did not create (task
+     * T8). Both also carry a TTL, so a run that dies before this still leaves
+     * nothing for long.
+     *
+     * Best effort. A Redis that has gone away between the test and its cleanup
+     * is a failure the test itself reports; a throw from here would replace that
+     * failure with a less useful one.
+     */
+    private function forgetIsolationRedisKeys(): void
+    {
+        $cache = new CacheIsolationCase;
+        $session = new SessionIsolationCase;
+
+        foreach ($this->isolationTenants as $tenant) {
+            try {
+                $tenant->makeCurrent();
+
+                $cache->forget();
+                $session->forget();
+            } catch (Throwable) {
+                // Reported by the test, not here.
+            }
+        }
+
+        Tenant::forgetCurrent();
     }
 
     /**

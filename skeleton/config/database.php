@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Illuminate\Support\Str;
 use Pdo\Mysql;
 
 return [
@@ -210,11 +209,27 @@ return [
 
     'redis' => [
 
-        'client' => env('REDIS_CLIENT', 'phpredis'),
+        /*
+         * predis, the pure-PHP client, rather than the phpredis extension: it
+         * is the approved dependency and it needs nothing installed on the app
+         * server beyond Composer, so a host that can run OTS can reach Redis.
+         */
+        'client' => env('REDIS_CLIENT', 'predis'),
 
         'options' => [
             'cluster' => env('REDIS_CLUSTER', 'redis'),
-            'prefix' => env('REDIS_PREFIX', Str::slug((string) env('APP_NAME', 'laravel')).'-database-'),
+
+            /*
+             * This deployment's namespace on this Redis. It has no default, and
+             * it is deliberately no longer derived from APP_NAME: the client
+             * puts it in front of every key, including the platform-wide
+             * migration lock (Phase 1 task T8), so two app servers that
+             * disagreed about APP_NAME would compute two different lock keys
+             * and could both migrate. RedisRequirements refuses to boot without
+             * it outside the local and testing environments.
+             */
+            'prefix' => env('REDIS_PREFIX'),
+
             'persistent' => env('REDIS_PERSISTENT', false),
         ],
 

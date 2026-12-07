@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "753c20ea6089cc52385fedc97a1a3233",
+    "content-hash": "77235c91faad02a16246c97ba5c2741c",
     "packages": [
         {
             "name": "brick/math",
@@ -2557,16 +2557,23 @@
         },
         {
             "name": "opentibbstack/core",
-            "version": "dev-phase1/t2-multitenancy",
+            "version": "dev-phase1/t8-redis",
             "dist": {
                 "type": "path",
                 "url": "../packages/core",
-                "reference": "f27fe6506f8eeb2dbe61cd51c8e6de7f187696a9"
+                "reference": "8c9ebba13ff6a010b3edf31949d21af404ad8908"
             },
             "require": {
+                "illuminate/console": "^13",
+                "illuminate/contracts": "^13",
+                "illuminate/database": "^13",
+                "illuminate/encryption": "^13",
                 "illuminate/support": "^13",
                 "php": "^8.4",
                 "spatie/laravel-multitenancy": "^4"
+            },
+            "suggest": {
+                "ext-posix": "Names the real operating-system account in cli audit entries on Linux. Without it the account is read from LOGNAME or USER instead."
             },
             "type": "library",
             "extra": {
@@ -2602,7 +2609,7 @@
         },
         {
             "name": "opentibbstack/ui",
-            "version": "dev-phase1/t2-multitenancy",
+            "version": "dev-phase1/t8-redis",
             "dist": {
                 "type": "path",
                 "url": "../packages/ui",
@@ -2713,6 +2720,69 @@
                 }
             ],
             "time": "2026-08-24T00:54:40+00:00"
+        },
+        {
+            "name": "predis/predis",
+            "version": "v3.8.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/predis/predis.git",
+                "reference": "874b4e62982c541ffeea4dc7227a8965e695462d"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/predis/predis/zipball/874b4e62982c541ffeea4dc7227a8965e695462d",
+                "reference": "874b4e62982c541ffeea4dc7227a8965e695462d",
+                "shasum": ""
+            },
+            "require": {
+                "php": "^7.2 || ^8.0",
+                "psr/http-message": "^1.0|^2.0"
+            },
+            "require-dev": {
+                "friendsofphp/php-cs-fixer": "^3.3",
+                "phpstan/phpstan": "^1.9",
+                "phpunit/phpcov": "^6.0 || ^8.0",
+                "phpunit/phpunit": "^8.0 || ^9.6"
+            },
+            "suggest": {
+                "ext-relay": "Faster connection with in-memory caching (>=0.6.2)"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "Predis\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Till Krüss",
+                    "homepage": "https://till.im",
+                    "role": "Maintainer"
+                }
+            ],
+            "description": "A flexible and feature-complete Redis/Valkey client for PHP.",
+            "homepage": "http://github.com/predis/predis",
+            "keywords": [
+                "nosql",
+                "predis",
+                "redis"
+            ],
+            "support": {
+                "issues": "https://github.com/predis/predis/issues",
+                "source": "https://github.com/predis/predis/tree/v3.8.0"
+            },
+            "funding": [
+                {
+                    "url": "https://github.com/sponsors/tillkruss",
+                    "type": "github"
+                }
+            ],
+            "time": "2026-11-23T20:38:59+00:00"
         },
         {
             "name": "psr/clock",

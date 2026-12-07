@@ -9,7 +9,9 @@ use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Queue\CallQueuedClosure;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
+use OpenTibbStack\Core\Tenancy\SwitchTenantCache;
 use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
+use OpenTibbStack\Core\Tenancy\SwitchTenantSession;
 use Spatie\Multitenancy\Actions\ForgetCurrentTenantAction;
 use Spatie\Multitenancy\Actions\MakeQueueTenantAwareAction;
 use Spatie\Multitenancy\Actions\MakeTenantCurrentAction;
@@ -26,12 +28,13 @@ use Spatie\Multitenancy\Jobs\TenantAware;
 | per tenant, reached through a unique subdomain, with a landlord database for
 | tenants, identities and other shared data.
 |
-| After Phase 1 task T5b a request resolves its tenant from the subdomain,
-| makes it current, and the tenant database connection follows: it is pointed
-| at that tenant's own database as that tenant's own MySQL user. The cache, the
-| session, the queue and the file storage path still do not follow a tenant.
-| That is deliberate. Each piece lands with the task that can also prove
-| isolation for it (AGENTS.md rules 7 to 9).
+| After Phase 1 task T8 a request resolves its tenant from the subdomain, makes
+| it current, and three things follow it: the tenant database connection, which
+| is pointed at that tenant's own database as that tenant's own MySQL user, and
+| the cache and the session, which move to that tenant's own key prefix in Redis.
+| The queue and the file storage path still do not follow a tenant. Each piece
+| lands with the task that can also prove isolation for it (AGENTS.md rules 7
+| to 9).
 |
 | OTS writes its own finder and its own switching tasks, under
 | OpenTibbStack\Core\Tenancy, which is the one namespace exempt from the
@@ -83,20 +86,34 @@ return [
     /*
      * What happens when a tenant is made current.
      *
-     * One task after Phase 1 task T5b: the database connection follows the
-     * tenant. The remaining tenant-scoped resources in AGENTS.md rule 8 — the
-     * cache, the session, the queue and the file storage path — each get their
-     * own OTS task here, and each ships with the test that proves tenant A
-     * cannot reach tenant B through it (Phase 1 deliverable 5, tasks T8 and T9,
-     * and Phase 7 for storage). A borrowed vendor task that covered one of them
-     * without that proof would look like tenancy while leaking across tenants.
+     * Three tasks after Phase 1 task T8: the database connection follows the
+     * tenant, and so do the cache and the session. The two tenant-scoped
+     * resources in AGENTS.md rule 8 that are left — the queue and the file
+     * storage path — each get their own OTS task here, and each ships with the
+     * test that proves tenant A cannot reach tenant B through it (Phase 1
+     * deliverable 5, task T9 for the queue, Phase 7 for storage). A borrowed
+     * vendor task that covered one of them without that proof would look like
+     * tenancy while leaking across tenants.
+     *
+     * The session has a task of its own, and the reason is worth recording. Task
+     * T8 expected it to follow the cache, since Laravel builds the Redis session
+     * handler from the cache store. The handler does not hold that store: it
+     * holds a clone — SessionManager clones the repository and
+     * Illuminate\Cache\Repository::__clone() clones the store — so the cache
+     * task's prefix never reaches a session key. Measured both ways, with the
+     * handler built before and after the tenant became current, in
+     * skeleton/tests/Feature/TenantCachePrefixTest.php.
      *
      * Spatie's PrefixCacheTask, SwitchTenantDatabaseTask and
      * SwitchRouteCacheTask are not used. SwitchTenantDatabaseTask sets only
      * the database name on the tenant connection, and in OTS each tenant also
      * has its own MySQL user (decision 0003), so the OTS task sets the
      * username and password from the tenant row as well, reading the password
-     * through the TenantDatabasePassword cast.
+     * through the TenantDatabasePassword cast. PrefixCacheTask prefixes the
+     * default store from the tenant's key, but with its own separator
+     * convention, and it resets to the empty prefix rather than to a central
+     * one, which would put a process that has forgotten its tenant in the same
+     * key space a tenant writes into.
      *
      * The task validates all three values before it writes any of them, so a
      * broken tenant row never leaves the connection half filled, and it purges
@@ -119,6 +136,8 @@ return [
      */
     'switch_tenant_tasks' => [
         SwitchTenantDatabase::class,
+        SwitchTenantCache::class,
+        SwitchTenantSession::class,
     ],
 
     /*

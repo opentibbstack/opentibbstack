@@ -15,7 +15,19 @@ return [
     |
     */
 
-    'default' => env('QUEUE_CONNECTION', 'database'),
+    /*
+     * Redis, on the app server (decision 0002), from Phase 1 task T8. Not the
+     * `database` connection: a job payload carries the data the job works on,
+     * and the jobs table would sit in the landlord database where another
+     * practice's request reaches it (AGENTS.md rule 8).
+     *
+     * A job dispatched while a tenant is current already carries that tenant
+     * and makes it current again before it runs — that is spatie's, configured
+     * in config/multitenancy.php. What a job does *not* yet have is a
+     * tenant-scoped queue name, and no switch-tenant task moves the queue:
+     * task T9 owns both, with the isolation case that proves them.
+     */
+    'default' => env('QUEUE_CONNECTION', 'redis'),
 
     /*
     |--------------------------------------------------------------------------
@@ -27,7 +39,7 @@ return [
     | each backend supported by Laravel. You're also free to add more.
     |
     | Drivers: "sync", "database", "beanstalkd", "sqs", "redis",
-    |          "deferred", "background", "failover", "null"
+    |          "deferred", "background", "null"
     |
     */
 
@@ -83,13 +95,22 @@ return [
             'driver' => 'background',
         ],
 
-        'failover' => [
-            'driver' => 'failover',
-            'connections' => [
-                'database',
-                'deferred',
-            ],
-        ],
+        /*
+         * Laravel's stock `failover` connection, removed (Phase 1 task T8). It
+         * fell back from `database` to `deferred`, which in OTS means putting
+         * job payloads in the landlord database and then running the job inside
+         * the dispatching request. A queue that cannot be reached is a platform
+         * that is down: dispatching fails closed and the worker exits, rather
+         * than quietly running a tenant's work in the wrong place (AGENTS.md
+         * rules 7 and 8).
+         *
+         * Null rather than deleted, for the same reason as the cache store of
+         * the same name: `queue.connections` is one of the keys Laravel merges
+         * its own defaults into, so deleting it here would not remove it. With
+         * an explicit null the queue manager refuses it — "The [failover] queue
+         * connection has not been configured."
+         */
+        'failover' => null,
 
     ],
 
