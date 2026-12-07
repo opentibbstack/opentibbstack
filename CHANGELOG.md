@@ -16,6 +16,70 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- **Tenant isolation harness** (`skeleton/tests/Isolation/`, driven by
+  `skeleton/tests/Feature/Isolation/`): the suite MASTERPLAN Phase 1 deliverable 9 calls
+  "the tenant-isolation test suite used by all later phases". Two real tenants, built
+  through `OpenTibbStack\Core\Tenancy\CreateTenant`, and one registry that says what has
+  been proved about tenant isolation and what has not.
+
+  A later task registers a surface by implementing `Tests\Isolation\IsolationCase` — prepare
+  the resource, write a marker, read back what the current tenant sees, read with no tenant
+  current — and listing the class in `Tests\Isolation\IsolationRegistry`. The case supplies
+  access only. The matrix decides what isolation means and asks the same three questions of
+  every surface: the tenant sees its own marker, sees no other tenant's marker, and with no
+  tenant current the read is either refused or sees nothing. Failures are aggregated, so one
+  run names every broken surface rather than the first.
+
+  **Unwired surfaces are listed with a witness, never skipped.** The cache, the session, the
+  queue and file storage do not follow a tenant yet, and decisions 0005 and 0006 name a
+  per-tenant encryption key and a per-tenant in-memory search index that arrive in Phase 3.
+  Each is a `PendingSurface` carrying an expression that must hold while the surface is
+  unwired — no switch-tenant task for it, and the configured store still the shared one —
+  and the coverage test asserts it. So a green suite states something measured rather than
+  something assumed, and the day a surface is wired its witness goes false, the suite fails
+  and the message says to register an isolation case (`AGENTS.md` rule 27: a check is
+  replaced by a stronger one, never dropped).
+
+  **No tenant model without an isolation case.** A source scan over the namespaces decision
+  0014 fixes for tenant models reports any that is not in the registry. There are no tenant
+  models until Phase 2, so the detector is proved against a fixture under
+  `tests/Architecture/Fixtures/Isolation/` rather than left to be trusted.
+
+  The two tenants get ids that are decimal prefixes of one another (`N` and `N * 10`), so a
+  `GRANT` pattern one wildcard too wide covers the second tenant's database and is caught.
+  The credential matrix runs every ordered pair in both directions and also proves each
+  account reaches its own database, so a credential that works nowhere cannot pass it
+  (MASTERPLAN Phase 1 acceptance check 1, broadened from the single pair task T6 shipped).
+  The rows surface is proved over real requests as well, in a sequence through the host gate:
+  tenant A's host, the central host, tenant B's host, with nothing reset in between.
+
+  **One defect found and recorded, not fixed: a tenant stays current after its request has
+  ended**, within one PHP process. Nothing forgets it — `ResolveTenant` has no terminate
+  hook, and spatie forgets the tenant on Octane's `RequestTerminated` event, which this
+  skeleton does not install — so a tenant-only route reached afterwards on the central host,
+  which holds no tenant and switches nothing, is served with the previous tenant's data.
+  Under PHP-FPM, which is how OTS runs (decision 0002), every request gets a fresh process
+  and this cannot be reached; it matters for anything serving more than one request per
+  process, which today is nothing. A tenant-aware queued job makes its own tenant current
+  before it runs, but a job that opts out of tenancy inherits whatever the previous job left
+  current. `tests/Feature/Isolation/TenantIsolationHttpTest.php` holds it as a labelled
+  tripwire: it asserts the behaviour as measured, so it cannot change unnoticed, and it is to
+  be replaced by a test of the correct behaviour when task T9 fixes the lifecycle — never
+  relaxed. Task T7 owns the harness, not the request lifecycle.
+
+  **The registered switch-tenant tasks are pinned.** `multitenancy.switch_tenant_tasks` must
+  be exactly the list the registry maps to surfaces, so a new switching task fails the suite
+  whatever it is called — the name-based witnesses catch the surfaces they are written for,
+  and the pin catches everything else.
+
+  `Tests\Support\CreatesTenantDatabases` and `Tests\Support\TenantProbe` are removed. They
+  built two tenant databases and two MySQL accounts with hand-written `CREATE USER` and
+  `GRANT` statements, because the creation command did not exist when task T5b needed them.
+  Every assertion in `tests/Feature/TenantDatabaseSwitchTest.php` moved onto the harness
+  unchanged, now against databases, accounts and grants that production code produced. The
+  two databases and two accounts that old harness left on a development machine are named in
+  `skeleton/README.md` so they can be dropped by hand.
+
 - **Tenant creation** (`php artisan ots:create-tenant <subdomain>`, with the behaviour in
   `OpenTibbStack\Core\Tenancy\CreateTenant`): one command creates a tenant's database, its
   own MySQL user, that user's grants on that one database, the tenant schema and the tenant
@@ -273,6 +337,10 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Removed
 
+- `skeleton/tests/Support/CreatesTenantDatabases.php` and
+  `skeleton/tests/Support/TenantProbe.php`, replaced by the isolation harness above. See
+  the harness entry under **Added** for what moved where, and `skeleton/README.md` for the
+  two databases and two MySQL accounts the old harness left behind on a development machine.
 - The stock Laravel `users`, `cache` and `jobs` migrations, `app/Models/User.php` and
   `database/factories/UserFactory.php`. Cache, session and queue data live in Redis
   (decision 0002), so those tables have no place; the central identity schema and its

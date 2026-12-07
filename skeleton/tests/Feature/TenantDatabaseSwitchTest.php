@@ -16,9 +16,8 @@ use OpenTibbStack\Core\Tenancy\TenantConnection;
 use Spatie\Multitenancy\Contracts\IsTenant;
 use Spatie\Multitenancy\Tasks\SwitchTenantTask;
 use Spatie\Multitenancy\Tasks\TasksCollection;
-use Tests\Support\CreatesTenantDatabases;
+use Tests\Isolation\CreatesIsolatedTenants;
 use Tests\Support\RefreshesLandlordDatabase;
-use Tests\Support\TenantProbe;
 
 /*
  * The tenant database connection, against two real tenant databases (Phase 1
@@ -30,12 +29,23 @@ use Tests\Support\TenantProbe;
  * MySQL user, that nothing of one tenant's connection survives into another's,
  * and that the connection refuses to exist at all when no tenant is current.
  *
- * What it does not prove, on purpose: that tenant A's MySQL user is refused on
- * tenant B's database. That is a Phase 1 acceptance check belonging to task T6,
- * which creates the users, and task T7, which owns the isolation suite.
+ * ## Moved onto the isolation harness in task T7
+ *
+ * Every test here was written in task T5b against Tests\Support\
+ * CreatesTenantDatabases, which built two databases and two MySQL accounts with
+ * hand-written CREATE USER and GRANT statements, because the command that
+ * creates a tenant did not exist yet. It does now, so these tests run against
+ * tenants built by OpenTibbStack\Core\Tenancy\CreateTenant through
+ * Tests\Isolation\CreatesIsolatedTenants: the databases, the accounts and the
+ * grants under test are the ones production code produces. Nothing was dropped
+ * in the move; the assertions are the same ones, against stronger fixtures.
+ *
+ * The broad isolation matrix — every surface, every tenant pair, both
+ * directions — lives in tests/Feature/Isolation/ (task T7). This file stays
+ * narrow: it is about the switch-tenant task.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantDatabases::class);
+uses(RefreshesLandlordDatabase::class, CreatesIsolatedTenants::class);
 
 /**
  * A second switch-tenant task that fails, for the unwinding test. A named class
@@ -54,11 +64,20 @@ final class T5bFailingSwitchTask implements SwitchTenantTask
 }
 
 beforeEach(function (): void {
-    $this->createTenantDatabases();
+    [$this->tenantA, $this->tenantB] = $this->createIsolatedTenants();
+
+    $this->seedProbeMarkers();
+
+    $this->databaseA = (string) $this->tenantA->getAttribute('database');
+    $this->databaseB = (string) $this->tenantB->getAttribute('database');
+    $this->usernameA = (string) $this->tenantA->getAttribute('db_username');
+    $this->usernameB = (string) $this->tenantB->getAttribute('db_username');
+    $this->markerA = $this->markerFor($this->tenantA);
+    $this->markerB = $this->markerFor($this->tenantB);
 });
 
 afterEach(function (): void {
-    Tenant::forgetCurrent();
+    $this->cleanUpIsolatedTenants();
 });
 
 it('registers the switch-tenant task that moves the database connection', function (): void {
@@ -69,24 +88,24 @@ it('registers the switch-tenant task that moves the database connection', functi
 it('reads the current tenant database, as that tenant\'s own MySQL user', function (): void {
     $this->tenantA->makeCurrent();
 
-    expect($this->liveTenantDatabase())->toBe(TenantProbe::DATABASE_A)
-        ->and($this->liveTenantUser())->toBe(TenantProbe::USERNAME_A)
-        ->and($this->probeMarkers())->toBe([TenantProbe::MARKER_A]);
+    expect($this->liveTenantDatabase())->toBe($this->databaseA)
+        ->and($this->liveTenantUser())->toBe($this->usernameA)
+        ->and($this->probeMarkers())->toBe([$this->markerA]);
 });
 
 it('never reads the other tenant rows after switching', function (): void {
     $this->tenantA->makeCurrent();
 
-    expect($this->probeMarkers())->toBe([TenantProbe::MARKER_A]);
+    expect($this->probeMarkers())->toBe([$this->markerA]);
 
     $this->tenantB->makeCurrent();
 
     // The same query, with no database named anywhere in it. If the connection
     // had not moved, this would still be tenant A's row.
-    expect($this->liveTenantDatabase())->toBe(TenantProbe::DATABASE_B)
-        ->and($this->liveTenantUser())->toBe(TenantProbe::USERNAME_B)
-        ->and($this->probeMarkers())->toBe([TenantProbe::MARKER_B])
-        ->and($this->probeMarkers())->not->toContain(TenantProbe::MARKER_A);
+    expect($this->liveTenantDatabase())->toBe($this->databaseB)
+        ->and($this->liveTenantUser())->toBe($this->usernameB)
+        ->and($this->probeMarkers())->toBe([$this->markerB])
+        ->and($this->probeMarkers())->not->toContain($this->markerA);
 });
 
 it('drops the open connection so no stale handle can survive a switch', function (): void {
@@ -94,7 +113,7 @@ it('drops the open connection so no stale handle can survive a switch', function
 
     $before = DB::connection(TenancyServiceProvider::CONNECTION);
 
-    expect($before->getDatabaseName())->toBe(TenantProbe::DATABASE_A);
+    expect($before->getDatabaseName())->toBe($this->databaseA);
 
     $this->tenantB->makeCurrent();
 
@@ -110,7 +129,7 @@ it('leaves the landlord connection where it was', function (): void {
 
     expect(DB::connection(LandlordMigrations::CONNECTION)->getDatabaseName())->toBe($landlordDatabase)
         ->and(Tenant::query()->count())->toBe(2)
-        ->and($landlordDatabase)->not->toBe(TenantProbe::DATABASE_A);
+        ->and($landlordDatabase)->not->toBe($this->databaseA);
 });
 
 it('refuses the tenant connection when no tenant has been made current', function (): void {
@@ -120,7 +139,7 @@ it('refuses the tenant connection when no tenant has been made current', functio
 it('returns to the fail-closed template when the tenant is forgotten', function (): void {
     $this->tenantA->makeCurrent();
 
-    expect($this->liveTenantDatabase())->toBe(TenantProbe::DATABASE_A);
+    expect($this->liveTenantDatabase())->toBe($this->databaseA);
 
     $this->tenantA->forget();
 
@@ -167,7 +186,7 @@ it('boots without re-reading live configuration once a tenant is current', funct
     $this->tenantA->makeCurrent();
 
     expect(config('database.connections.'.TenancyServiceProvider::CONNECTION.'.database'))
-        ->toBe(TenantProbe::DATABASE_A);
+        ->toBe($this->databaseA);
 
     // Booting the provider again, now, is what a reversed package order would
     // amount to. It does not throw, and it leaves both the snapshot and the
@@ -176,8 +195,8 @@ it('boots without re-reading live configuration once a tenant is current', funct
 
     expect(app(TenantConnection::class)->template()['database'])->toBe('')
         ->and(config('database.connections.'.TenancyServiceProvider::CONNECTION.'.database'))
-        ->toBe(TenantProbe::DATABASE_A)
-        ->and($this->liveTenantDatabase())->toBe(TenantProbe::DATABASE_A);
+        ->toBe($this->databaseA)
+        ->and($this->liveTenantDatabase())->toBe($this->databaseA);
 });
 
 it('still refuses a blank connection when the resolver is registered after a tenant is current', function (): void {
@@ -188,7 +207,7 @@ it('still refuses a blank connection when the resolver is registered after a ten
     // changes nothing for tenant A...
     (new TenancyServiceProvider(app()))->boot(app(Repository::class));
 
-    expect($this->liveTenantDatabase())->toBe(TenantProbe::DATABASE_A);
+    expect($this->liveTenantDatabase())->toBe($this->databaseA);
 
     // ...and still refuses the next blank resolution.
     $this->tenantA->forget();

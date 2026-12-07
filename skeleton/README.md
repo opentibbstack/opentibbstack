@@ -90,12 +90,14 @@ database-level objects.
 of `GRANT` is a pattern, not a name: unescaped, every `_` is a single-character wildcard.
 So a grant written `ON ots_tenant_a_testing.*` asks for a pattern that also covers
 `otsXtenantYaZtesting`, which is wider than `` `ots\_%` `` and MySQL refuses it with
-"Access denied ... to database". `Tests\Support\CreatesTenantDatabases` escapes the
-underscores in the grants it issues for the same reason.
+"Access denied ... to database". `OpenTibbStack\Core\Database\TenantDatabaseProvisioner`
+escapes the underscores in the grant it issues for the same reason, and the isolation
+harness gives its two test tenants ids that are decimal prefixes of one another so that a
+grant one wildcard too wide is caught (see **The tenant isolation harness** below).
 
-The tenant-switch tests (task T5b) need both grants, and they fail loudly naming the
-missing privilege rather than skipping — a test that skipped itself would report tenant
-switching as proved when nothing had been proved.
+The tenant-switch tests (task T5b) and the isolation harness (task T7) need both grants,
+and they fail loudly naming the missing privilege rather than skipping — a test that
+skipped itself would report tenant isolation as proved when nothing had been proved.
 
 In production the landlord and tenant credentials are separate and far narrower — see
 decision 0002. Nothing the application runs with needs `CREATE USER`; the tenant-creation
@@ -256,31 +258,63 @@ php artisan ots:make-migration create_patients_table --tenant
 blocked commands, so tests that need the landlord schema use
 `Tests\Support\RefreshesLandlordDatabase` instead. It drops every table on the landlord
 connection and runs `ots:migrate-landlord`, and it refuses to do either unless the
-environment is `testing` and the database name ends in `_testing`. The full
-tenant-isolation harness, which also builds tenant databases, arrives in Phase 1 task T7.
+environment is `testing` and the database name ends in `_testing`. Tests that need tenant
+databases as well use the isolation harness below, which builds them through the real
+creation path.
 
-### Tenant test databases
+### The tenant isolation harness
 
-`Tests\Support\CreatesTenantDatabases` (task T5b) builds two real tenant databases,
-`ots_tenant_a_testing` and `ots_tenant_b_testing`, each with its own MySQL user
-(`ots_t_a_testing`, `ots_t_b_testing`) granted on that one database. The names and markers
-are constants on `Tests\Support\TenantProbe`; the two account passwords are private
-constants on the harness and exist nowhere else. They are throwaway credentials for
-throwaway accounts on `_testing` databases, in the same class as the MySQL root password in
-`.github/workflows/ci.yml`, and they are never logged and never put into an exception
-message. It needs both grants listed under **Databases** above. Two databases rather than
-one because `tenants.db_username` is UNIQUE, so two tenant rows cannot share the
-development account.
+`Tests\Isolation\CreatesIsolatedTenants` (task T7) is the harness MASTERPLAN Phase 1
+deliverable 9 calls "the tenant-isolation test suite used by all later phases". It builds
+two real tenants through `OpenTibbStack\Core\Tenancy\CreateTenant` — the same action the
+creation command and the Phase 5 platform-admin screen use — so every tenant under test has
+its own database, its own MySQL account, that account's grants on that one database and the
+tenant schema inside it. Nothing in the harness writes a `CREATE USER` or a `GRANT` of its
+own. It needs the two grants listed under **Databases** above, and it fails loudly naming
+the missing privilege rather than skipping.
 
-**Every setup statement is idempotent**, so a second run and a fresh database behave the
-same: `CREATE DATABASE IF NOT EXISTS`, `CREATE USER IF NOT EXISTS` followed by `ALTER USER`
-to pin the password whatever a previous run left behind, and `GRANT`, which is idempotent
-by nature. The probe tables inside the two databases are dropped and rebuilt per test.
+**The two tenant ids are decimal prefixes of one another** — `N` and `N * 10`, so
+`ots_t_1234567_testing` and `ots_t_12345670_testing`. The database argument of `GRANT` is a
+LIKE pattern, so a grant one wildcard too wide would cover the second tenant's database as
+well; two unrelated ids would not notice.
 
-**It creates both databases and both users once and never drops either.** `DROP DATABASE`
-is refused by the statement policy on every connection, under every bypass purpose, because
-no per-table rule can see which tables a dropped database destroys (task T-A1), and the
-users are left in place because the next run needs them. Removing all four is a manual job:
+| File | What it proves |
+| --- | --- |
+| `tests/Feature/Isolation/TenantIsolationMatrixTest.php` | every registered surface keeps each tenant to its own data; every tenant account refused on every other tenant database, both directions, and each one reaching its own |
+| `tests/Feature/Isolation/TenantIsolationHttpTest.php` | the same for rows over real requests, through the host gate: tenant A's host, the central host, tenant B's host, nothing reset in between |
+| `tests/Feature/Isolation/TenantIsolationCoverageTest.php` | every tenant-scoped surface is either proved or declared unwired with a witness |
+| `tests/Feature/Isolation/TenantModelCoverageTest.php` | no tenant model exists without an isolation case, proved against a fixture |
+
+**How a later task registers a surface.** Implement `Tests\Isolation\IsolationCase` — one
+method to prepare the resource, one to write a marker, one to read back what the current
+tenant can see, one to read with no tenant current — and list the class in
+`Tests\Isolation\IsolationRegistry::cases()`. The case supplies access only; the matrix
+decides what isolation means and asks the same three questions of every surface: the tenant
+sees its own marker, sees no other tenant's marker, and with no tenant current the read is
+either refused or sees nothing. A tenant model also goes in
+`IsolationRegistry::coveredTenantModels()`, and a model found under
+`…\Models\Tenant\` that is not listed there fails the suite.
+
+**Surfaces that are not wired yet are listed, never skipped.** The cache, the session, the
+queue and file storage do not follow a tenant today, and decisions 0005 and 0006 name a
+per-tenant encryption key and a per-tenant search index that arrive in Phase 3. Each is a
+`Tests\Isolation\PendingSurface` carrying a **witness**: an expression that must hold while
+the surface is unwired — no switch-tenant task for it, and the configured store still the
+shared one. The coverage test asserts the witness, so the entry is a measured statement
+rather than a comment. The day the surface is wired the witness goes false, the suite fails,
+and the message names the surface and says to register an isolation case.
+
+**What it leaves behind** is the same as every other real-tenant test: tables and MySQL
+accounts dropped, empty databases left, because `DROP DATABASE` is refused everywhere (task
+T-A1). See **Tenants created by the test suite** below for the SQL that lists and removes
+them.
+
+#### Leftovers from the old task T5b harness
+
+Task T7 replaced `Tests\Support\CreatesTenantDatabases`, which built two tenant databases
+and two MySQL accounts with hand-written statements before the creation command existed.
+Nothing creates or uses these four any more. A machine that ran the suite before task T7
+still has them, and removing them is a manual job:
 
 ```sql
 DROP DATABASE ots_tenant_a_testing;
@@ -289,9 +323,9 @@ DROP USER 'ots_t_a_testing'@'%';
 DROP USER 'ots_t_b_testing'@'%';
 ```
 
-This harness does not prove that tenant A's MySQL user is refused on tenant B's database.
-That is a Phase 1 acceptance check, and task T6 proves it for the users it creates — see
-**Tenants created by the test suite** below. Task T7 owns the full isolation suite.
+`scripts/clean-test-databases.ps1` (see **Clearing them with the script** below) lists both
+databases — `` ots\_tenant\_%\_testing `` is one of its two patterns — and lists both
+accounts for you to drop by hand. It never drops an account.
 
 ### Tenants created by the test suite
 
@@ -322,8 +356,43 @@ WHERE schema_name LIKE 'ots\_t\_%\_testing';
 DROP DATABASE `ots_t_123456789_testing`;
 ```
 
-The orphan detector in task T6a will report leftovers like these. CI starts from a fresh
-MySQL server on every run, so nothing accumulates there.
+A full suite run leaves **44** of them, from the 22 tests that build two tenants each: the
+isolation matrix, the isolation HTTP sequence and the tenant-switch tests. The tenant
+creation tests add more.
+
+### Clearing them with the script
+
+`scripts/clean-test-databases.ps1` does the listing and the dropping above. It is for a
+development machine only: nothing in the application calls it and CI never runs it.
+
+```powershell
+# List what would be dropped. Drops nothing.
+powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1
+
+# Same list, then type YES to drop it.
+powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1 -Drop
+```
+
+- It **prompts for the MySQL user** and lets the `mysql` client prompt for the password
+  (`-p`). It never reads `.env` and takes no password on the command line, so no credential
+  reaches the script, the process list or the shell history.
+- It matches **exactly two patterns**, `` ots\_t\_%\_testing `` and
+  `` ots\_tenant\_%\_testing ``, written into the script as constants. There is no parameter
+  for a pattern.
+- It **drops nothing by default**. Dropping needs the `-Drop` switch *and* the word `YES`
+  typed at the prompt.
+- Every name is checked a second and a third time in PowerShell, against
+  `^ots_(t|tenant)_[A-Za-z0-9_]+_testing$` and against a never-drop list that holds
+  `ots_landlord`, `ots_testing`, `mysql`, `information_schema`, `performance_schema` and
+  `sys`. A name that fails either check is reported and skipped.
+- It **never drops a MySQL account.** Leftover accounts matching `` ots\_t\_%\_testing ``,
+  and the two the old task T5b harness created, are listed with the `DROP USER` statement
+  to run by hand. Reading `mysql.user` needs a privilege a development account does not
+  have, so if the listing is refused the script prints the query to run as root instead.
+
+The orphan detector in task T6a will report leftovers like these from inside the
+application. CI starts from a fresh MySQL server on every run, so nothing accumulates
+there.
 
 ## Tenancy
 
@@ -447,8 +516,9 @@ password are generated.
   `encrypted` (decision 0015), and an argument is written to the shell history and visible
   in the process list to every account on the machine. The command therefore refuses to run
   with `--no-interaction`; automation uses `OpenTibbStack\Core\Tenancy\CreateTenant`
-  directly, which is what the isolation harness (task T7) and the platform-admin screen
-  (Phase 5 deliverable 5) will do. The name is not printed back: the confirmation line names
+  directly, which is what the isolation harness (task T7) does and what the platform-admin
+  screen (Phase 5 deliverable 5) will do. The name is not printed back: the confirmation
+  line names
   the tenant by id and subdomain.
 - **The subdomain is normalised** — trimmed and lowercased — shown back, and then checked
   against the same reserved list and format rules the tenant finder uses. A reserved or
@@ -486,7 +556,10 @@ Nothing is torn down, and a platform admin activates it with the state command i
 | `switch_tenant_tasks` | one task: the database connection | cache and queue in T8 and T9, sessions with them, file storage in Phase 7 |
 
 The cache, the session, the queue and the file storage path do not yet follow a tenant.
-Each lands with the task that can also prove isolation for it (`AGENTS.md` rules 7 to 9).
+Each lands with the task that can also prove isolation for it (`AGENTS.md` rules 7 to 9),
+and until then each is a pending surface in the isolation harness with a witness asserting
+that it really is unwired — so wiring one without an isolation test fails the suite (see
+**The tenant isolation harness** above).
 Spatie's own `DomainTenantFinder`, `PrefixCacheTask`, `SwitchTenantDatabaseTask` and
 `SwitchRouteCacheTask` are not used: the finder matches a `domain` column against the whole
 host where OTS resolves a subdomain, and the database task sets only the database name, not
