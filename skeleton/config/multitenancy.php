@@ -8,6 +8,7 @@ use Illuminate\Mail\SendQueuedMailable;
 use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Queue\CallQueuedClosure;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
 use Spatie\Multitenancy\Actions\ForgetCurrentTenantAction;
 use Spatie\Multitenancy\Actions\MakeQueueTenantAwareAction;
 use Spatie\Multitenancy\Actions\MakeTenantCurrentAction;
@@ -24,11 +25,11 @@ use Spatie\Multitenancy\Jobs\TenantAware;
 | per tenant, reached through a unique subdomain, with a landlord database for
 | tenants, identities and other shared data.
 |
-| After Phase 1 task T3 the package is installed, both connections are named
-| and the landlord `tenants` table and its model exist, but nothing makes a
-| tenant current yet: there is no tenant finder and no switch-tenant task. That
-| is deliberate. A half-wired finder, or a borrowed
-| vendor switching task that covers the database but not the cache, would look
+| After Phase 1 task T5 a request resolves its tenant from the subdomain and
+| makes it current, but nothing switches with it yet: there is no
+| switch-tenant task, so the database connection, the cache, the session, the
+| queue and the file storage path are untouched. That is deliberate. A borrowed
+| vendor switching task that covers the database but not the cache would look
 | like tenancy while leaking across tenants. Each piece lands with the task
 | that can also prove isolation for it (AGENTS.md rules 7 to 9).
 |
@@ -41,18 +42,26 @@ use Spatie\Multitenancy\Jobs\TenantAware;
 return [
 
     /*
-     * Which tenant is current for a request.
-     *
-     * Null until the subdomain finder lands later in Phase 1 (deliverable 2),
-     * so no request resolves a tenant today.
+     * Which tenant is current for a request (Phase 1 deliverable 2, task T5).
      *
      * Spatie's own DomainTenantFinder is not used: it matches a `domain`
      * column against the whole host, and OTS stores a `subdomain` and resolves
-     * it under the central domain. The replacement is
-     * OpenTibbStack\Core\Tenancy\SubdomainTenantFinder, and it resolves from
-     * the host only, never from user input (decision 0003).
+     * it under the central domain in config/ots.php. The OTS finder reads the
+     * Host header only, never user input and never a forwarded header
+     * (decision 0003), checks the label through the same ChecksSubdomain rules
+     * the creation command uses, and looks it up once per request on the unique
+     * `subdomain` column.
+     *
+     * Spatie determines the tenant while the service providers boot, which it
+     * skips for console processes. OTS also runs its ResolveTenant middleware
+     * first in the global stack, which is what applies the host rule and what
+     * resolves the tenant in a console process. The finder memoises its answer
+     * on the request, so the landlord database is asked once either way.
+     *
+     * A tenant of any state resolves here. What a state permits is enforced by
+     * tasks T10 and T11.
      */
-    'tenant_finder' => null,
+    'tenant_finder' => SubdomainTenantFinder::class,
 
     /*
      * Fields the tenants:artisan command matches a --tenant value on.

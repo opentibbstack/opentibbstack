@@ -28,6 +28,13 @@
     </source>
     <php>
         <env name="APP_ENV" value="testing"/>
+        <!-- A relative URI in a test is resolved against APP_URL, so this is
+             what puts $this->get('/') on the central host. Without it the test
+             host would be `localhost`, which holds no tenant and is not the
+             central host, so every relative request would get the neutral
+             not-found page (Phase 1 task T5). -->
+        <env name="APP_URL" value="http://ots.test"/>
+        <env name="OTS_CENTRAL_DOMAIN" value="ots.test"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="BROADCAST_CONNECTION" value="null"/>

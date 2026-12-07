@@ -11,11 +11,13 @@ declare(strict_types=1);
 namespace OpenTibbStack\Core\Tenancy;
 
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\ChecksSubdomain;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use RuntimeException;
+use Spatie\Multitenancy\Contracts\IsTenant;
 
 /**
  * The tenancy layer of the framework core.
@@ -26,18 +28,22 @@ use RuntimeException;
  * cache, the session, the queue and the file storage path, and the per-tenant
  * MySQL credentials — lives in this namespace and registers here.
  *
- * After Phase 1 task T4 this provider registers no finder and no switch-tenant
- * task, so no request and no job makes a tenant current. It binds one service:
- * the subdomain checker (deliverable 3), which the finder (task T5) and the
- * creation command (task T6) both resolve, so that the rule about what a legal
- * subdomain is exists once before either caller is written.
+ * After Phase 1 task T5 this provider registers the subdomain resolution side
+ * of tenancy and nothing else: the subdomain checker (deliverable 3), the
+ * central domain the subdomains sit under, the finder that reads a tenant from
+ * the Host header, the two middlewares that gate a request on it, and the
+ * neutral not-found response they return. There is still no switch-tenant task
+ * (task T5b), so a tenant is made current without the database connection, the
+ * cache, the session, the queue or the file storage path following it. Each of
+ * those lands with the task that can also prove isolation for it (AGENTS.md
+ * rules 7 to 9).
  *
- * What it does on boot is fail when the two sides are not wired as decision
- * 0003 requires:
- * the landlord and tenant connections have to be named explicitly and be
- * different, and the tenant connection has to be a template with no database
- * and no credentials of its own. Those three values belong to the tenant row,
- * and the switch-tenant task is the only code that sets them.
+ * What it does on boot is fail when the wiring is not what decision 0003
+ * requires: the landlord and tenant connections have to be named explicitly and
+ * be different, the tenant connection has to be a template with no database and
+ * no credentials of its own, and the central domain has to be configured and
+ * usable. Those three per-tenant values belong to the tenant row, and the
+ * switch-tenant task is the only code that sets them.
  *
  * This namespace is the one exemption from the ots.landlordTenantMix rule
  * (decision 0014 section 5): resolving and switching tenants means holding a
@@ -65,17 +71,50 @@ final class TenancyServiceProvider extends ServiceProvider
     private const PER_TENANT_KEYS = ['database', 'username', 'password'];
 
     /**
-     * Bind the subdomain checker (Phase 1 deliverable 3, task T4).
+     * Bind the subdomain checker (task T4) and the resolution services (task
+     * T5).
      *
-     * A singleton, because the reserved lookup is built in its constructor and
-     * the finder resolves it on every request. Bound by the contract only: the
-     * rules class is internal, so nothing outside core may name it (decision
-     * 0014 section 3), and an application that has to extend the rules does so
-     * by rebinding the contract.
+     * The checker is a singleton because the reserved lookup is built in its
+     * constructor and the finder resolves it on every request. It is bound by
+     * the contract only: the rules class is internal, so nothing outside core
+     * may name it (decision 0014 section 3), and an application that has to
+     * extend the rules does so by rebinding the contract.
+     *
+     * The tenant model reaches the finder and the route middleware as a
+     * factory, not an instance. Spatie binds IsTenant from
+     * `multitenancy.tenant_model` while the application boots, which is after
+     * this method runs, so resolving it here would be an ordering bet; a
+     * closure makes it a request-time lookup instead.
      */
     public function register(): void
     {
         $this->app->singleton(ChecksSubdomain::class, static fn (): ChecksSubdomain => new SubdomainRules);
+
+        $this->app->singleton(
+            CentralDomain::class,
+            static fn (Application $app): CentralDomain => CentralDomain::fromConfigValue(
+                $app->make(Repository::class)->get(CentralDomain::CONFIG_KEY),
+            ),
+        );
+
+        $this->app->singleton(NeutralNotFound::class, static fn (): NeutralNotFound => new NeutralNotFound);
+
+        $this->app->singleton(
+            SubdomainTenantFinder::class,
+            static fn (Application $app): SubdomainTenantFinder => new SubdomainTenantFinder(
+                $app->make(CentralDomain::class),
+                $app->make(ChecksSubdomain::class),
+                static fn (): IsTenant => $app->make(IsTenant::class),
+            ),
+        );
+
+        $this->app->singleton(
+            RequireTenant::class,
+            static fn (Application $app): RequireTenant => new RequireTenant(
+                static fn (): IsTenant => $app->make(IsTenant::class),
+                $app->make(NeutralNotFound::class),
+            ),
+        );
     }
 
     public function boot(Repository $config): void
@@ -83,6 +122,23 @@ final class TenancyServiceProvider extends ServiceProvider
         $this->assertConnectionsAreNamed($config);
         $this->assertTenantConnectionIsATemplate($config);
         $this->assertTenantModelIsTheOtsModel($config);
+        $this->assertCentralDomainIsConfigured($config);
+    }
+
+    /**
+     * The central domain the tenant subdomains sit under is configured and
+     * usable.
+     *
+     * Fail closed, for the same reason the tenant connection template does.
+     * Without this value every host resolves to no tenant, so every practice
+     * sees the neutral not-found page and the platform looks empty rather than
+     * misconfigured. The validation lives on CentralDomain, which is also what
+     * the finder uses, so configuration and resolution cannot disagree about
+     * what the domain is.
+     */
+    private function assertCentralDomainIsConfigured(Repository $config): void
+    {
+        CentralDomain::fromConfigValue($config->get(CentralDomain::CONFIG_KEY));
     }
 
     /**
