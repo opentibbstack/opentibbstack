@@ -55,8 +55,8 @@ use Tests\Support\CreatesTenantsForReal;
  * dropped, empty databases are not, because `DROP DATABASE` is refused on every
  * guarded connection under every bypass purpose (task T-A1) and no code path
  * deletes a tenant database (decision 0008). `skeleton/README.md` carries the
- * SQL to list and drop them, and the orphan detector in task T6a will report
- * them.
+ * SQL to list and drop them, and `ots:tenant-orphans` (task T6a) reports them
+ * as `database_without_row`.
  */
 trait CreatesIsolatedTenants
 {

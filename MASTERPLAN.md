@@ -383,7 +383,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 | Acceptable search response time for the benchmark | Max | Phase 3 |
 | Benchmark in-memory search at 100,000 patients per tenant | Build | Phase 3 sign-off |
 | Grace period before tenant deletion | Max | Phase 8 |
-| Orphan cleanup tooling | Build proposes, Max approves | Phase 8 |
+| Orphan cleanup tooling. Detection shipped in Phase 1 task T6a as `ots:tenant-orphans` (report-only); cleanup, meaning dropping an orphan schema or account, still needs a proposal, because DROP DATABASE is refused on every guarded connection (task T-A1) and no code path deletes a tenant database (decision 0008). | Build proposes, Max approves | Phase 8 |
 | Phase 1 and Phase 2 audit entries are permanently unchained (no hash-chain columns until Phase 4; decision 0016) | Build | Phase 4 sign-off |
 | Legal check: sharing demographics between practices (POPIA) | Max | Phase 9 |
 | Legal check: patient data to outside AI providers | Max | Phase 10 |
@@ -398,7 +398,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 | Tenant migrations take no statement-policy bypass today; Phase 4's per-tenant audit table is a tenant migration naming a protected table, so it needs a new BypassPurpose case (published surface, proposal required), a BypassKey holder in TenantMigrations, and a third entry in BypassAllowlistTest | Build proposes, Max approves | Phase 4 |
 | `ots:migrate-tenants` runs on active and read-only tenants by default (decision 0008 is silent; suspended and exited are opt-in), so a resumed tenant can be behind on schema: the T11 state command must bring a tenant's schema up to date before it serves requests | Build proposes, Max approves | Phase 1 task T11 |
 | The platform-wide tenant migration lock is opt-in and per host (file cache driver), so two app servers or a forgotten flag can migrate one tenant database twice: at T8 make the lock mandatory and use Redis | Build | Phase 1 task T8 |
-| No per-tenant migration status or rollback command; "which tenants are behind" is a report of the same shape as the T6a orphan detector and is not built in T3a | Build proposes, Max approves | Phase 1 task T12 |
+| No per-tenant migration status or rollback command; "which tenants are behind" is a report of the same shape as the T6a orphan detector and is not built in T3a. T12 reuses the T6a `OrphanReport` table and JSON shape rather than inventing a new one.| Build proposes, Max approves | Phase 1 task T12 |
 
 ## Sign-off record
 

@@ -22,6 +22,7 @@ use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\ProvisioningConnection;
 use OpenTibbStack\Core\Database\TenantAccountHost;
 use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
+use OpenTibbStack\Core\Database\TenantObjectInventory;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use RuntimeException;
 use Spatie\Multitenancy\Contracts\IsTenant;
@@ -190,6 +191,18 @@ final class TenancyServiceProvider extends ServiceProvider
             static fn (Application $app): TenantAccountHost => TenantAccountHost::fromConfigValue(
                 $app->make(Repository::class)->get(TenantAccountHost::CONFIG_KEY),
                 $app->environment(),
+            ),
+        );
+
+        // The read-only counterpart of the provisioner (task T6a). Lazy for the
+        // same reason: it reaches MySQL on the provisioning connection, which
+        // fails closed on missing configuration, and most processes never
+        // resolve it at all.
+        $this->app->singleton(
+            TenantObjectInventory::class,
+            static fn (Application $app): TenantObjectInventory => new TenantObjectInventory(
+                static fn (): DatabaseManager => $app->make(DatabaseManager::class),
+                $app->make(ProvisioningConnection::class),
             ),
         );
 

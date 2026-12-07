@@ -120,6 +120,22 @@ landlord database:
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES
   ON `ots\_t\_%`.* TO 'ots_provisioner'@'<app server>' WITH GRANT OPTION;
 GRANT CREATE USER ON *.* TO 'ots_provisioner'@'<app server>';
+GRANT SELECT (User, Host) ON mysql.user TO 'ots_provisioner'@'<app server>';
+```
+
+The third grant is for the orphan detector, `ots:tenant-orphans` (see **Orphan detection**
+below), which has to tell a MySQL account left behind by a failed creation from an account
+it is not allowed to see. **Without it that command exits 2** and names `--skip-accounts`,
+which checks the databases only and reports the account axis as not checked; it never
+reports an unchecked axis as clean. The grant is **two columns, `User` and `Host`, neither
+of which is a secret** — it is not `SELECT` on `mysql.user` as a whole, so no password hash
+and no other column of that table is readable through it (`AGENTS.md` rule 12). On a
+development machine the same grant goes to the `ots` account, which is also the provisioning
+account there:
+
+```sql
+GRANT SELECT (User, Host) ON mysql.user TO 'ots'@'127.0.0.1';
+FLUSH PRIVILEGES;
 ```
 
 **This is a high-privilege credential.** `CREATE USER` carries `DROP USER` and
@@ -307,8 +323,9 @@ belongs to the state commands (task T11) and is not built here.
 command proves that tenant's account can reach that tenant's database, so a tenant whose
 account or database is missing is told apart from a migration with broken SQL instead of
 both arriving as the same exception. **Nothing is repaired either way**: no database is
-created, no account is created, no grant is issued and no tenant row is changed. The orphan
-detector (task T6a) is what reports what a failed creation left behind.
+created, no account is created, no grant is issued and no tenant row is changed.
+`ots:tenant-orphans` is what reports what a failed creation left behind (see **Orphan
+detection** below).
 
 **One tenant failing does not stop the others.** The run continues so that one practice's
 broken migration cannot leave the rest behind code that is already deployed, and it exits
@@ -453,7 +470,8 @@ DROP DATABASE `ots_t_123456789_testing`;
 
 A full suite run leaves **44** of them, from the 22 tests that build two tenants each: the
 isolation matrix, the isolation HTTP sequence and the tenant-switch tests. The tenant
-creation tests add more.
+creation tests add more, and `tests/Feature/TenantOrphansRealTest.php` adds **two**,
+measured — one per test, and the rest of the orphan-detector tests create none.
 
 ### Clearing them with the script
 
@@ -485,9 +503,10 @@ powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1 -Drop
   to run by hand. Reading `mysql.user` needs a privilege a development account does not
   have, so if the listing is refused the script prints the query to run as root instead.
 
-The orphan detector in task T6a will report leftovers like these from inside the
-application. CI starts from a fresh MySQL server on every run, so nothing accumulates
-there.
+`php artisan ots:tenant-orphans` reports leftovers like these from inside the application:
+an empty database with no tenant row comes out as `database_without_row`, and one of these
+accounts as `account_without_row`. It drops nothing — see **Orphan detection** below. CI
+starts from a fresh MySQL server on every run, so nothing accumulates there.
 
 ## Tenancy
 
@@ -634,8 +653,8 @@ Two consequences are worth knowing before the first real tenant:
 
 - **The empty database is left behind.** Nothing in OTS may drop a tenant database:
   `DROP DATABASE` is refused on every guarded connection under every bypass purpose (task
-  T-A1), and no code path deletes a tenant database (decision 0008). The orphan detector in
-  task T6a reports what is left.
+  T-A1), and no code path deletes a tenant database (decision 0008). `ots:tenant-orphans`
+  reports what is left (see **Orphan detection** below).
 - **A failed creation spends its subdomain.** The row survives, the unique index holds, and
   subdomains are never reissued — so the next attempt needs a different subdomain. The error
   message says so. There is no resume path.
@@ -643,6 +662,97 @@ Two consequences are worth knowing before the first real tenant:
 A failure at the very last step is the one exception to "failed means unusable": if the flip
 to `active` cannot be written, the tenant is complete and working but still `suspended`.
 Nothing is torn down, and a platform admin activates it with the state command in task T11.
+
+### Orphan detection
+
+```sh
+php artisan ots:tenant-orphans
+```
+
+Reports what a failed or interrupted tenant creation left behind, and **repairs nothing**.
+No `CREATE`, no `DROP`, no `GRANT`, no `ALTER`; no write to the `tenants` table, no state
+change, no tenant made current, no MySQL account authenticated as. It compares the landlord
+`tenants` table against what is actually on the server: three `SELECT`s against the MySQL
+catalogue, one read of `tenants`, and — for one finding only — a read of the central audit
+log.
+
+| Option | What it does |
+| --- | --- |
+| `--json` | print one JSON document instead of the table |
+| `--skip-accounts` | do not read the MySQL accounts at all; the account axis is reported as not checked |
+
+| Exit code | When |
+| --- | --- |
+| `0` | the check completed and found nothing |
+| `1` | the check completed and found at least one leftover |
+| `2` | the check could not be completed, so neither of the above would be true: the `provisioning` connection is not configured, the catalogue could not be read, the migration repository table is not configured, or the MySQL accounts could not be read and `--skip-accounts` was not passed |
+
+**Healthy**, for comparison, is: one `tenants` row, `active`, `database` and `db_username`
+exactly the names the row's own id derives, that database present, the `migrations` table
+inside it — every tenant OTS creates has one, because the migrator's repository is created
+even though the tenant migration folder is empty — and the MySQL account present.
+
+| Finding | What it means, and which failure leaves it |
+| --- | --- |
+| `placeholder_names` | a name column still holds a creation placeholder. Unreachable by design: both are replaced inside one landlord transaction. Reported because if it is ever seen, that invariant is broken |
+| `name_mismatch` | the row's names are not the ones its own id derives. Unreachable by design — a hand-edited row, a restore, an import. Nothing else is checked for such a row |
+| `suspended_incomplete` | a suspended row with something actually missing: any failure from the `database` step to the `migrations` step |
+| `suspended_complete` | a suspended row with nothing missing: either a failure at the `activation` step or a practice suspended on purpose (decision 0008). See **the audit evidence** below |
+| `row_without_database` | the `database` step failed, or a database was dropped by hand outside OTS |
+| `row_without_account` | the `account` step failed, or the `grants` or `migrations` step failed and the rollback did drop the account |
+| `partial_schema` | the database holds tables but not the migration repository: a `migrations` step whose rollback partly failed, or skipped a table it could not name safely |
+| `empty_database` | the signature leftover: the `account` or `grants` step failed, or the `migrations` step failed and the rollback emptied the database |
+| `database_without_row` | a tenant-named database no row claims. Not left by any creation path — the row is never deleted — so: a landlord database restored from a backup older than the server's databases, a row deleted by hand, or **a test run**, since every real-tenant test leaves one behind |
+| `account_without_row` | a tenant-named MySQL account no row claims: a rollback whose `DROP USER` failed (it is best effort), or the same restored-landlord case |
+
+**The audit evidence.** `suspended` is both the state a tenant is held in for the whole of
+its creation and the state a platform admin moves a practice to for non-payment, and MySQL
+cannot tell the two apart. So for `suspended_complete` the command looks for a
+`tenant.creation_failed` entry for that tenant at the `activation` step and prints
+`audit: activation`, `audit: none` or `audit: unreadable`. `none` is evidence and not
+proof — the audit write on that path is itself tolerant of failure — and `unreadable` covers
+both a missing audit table and a key reference this installation cannot resolve, which
+fails closed by design (decision 0016). Nothing else from the entry is printed: the context
+column is encrypted data.
+
+**It reports only this environment's objects.** A database or an account is OTS's only if
+it matches the tenant naming convention for the environment the command runs in:
+`ots_t_<id>` everywhere, plus the `_testing` suffix in the `testing` environment only. So
+`mysql`, `sys`, `ots_landlord`, `ots_testing`, the dead `ots_tenant_a_testing` and every
+unrelated database fail the check and are never reported, counted or printed — and equally,
+a run in production never reports a `_testing` leftover and a run under the test suite never
+reports a production-shaped one. Each environment sees its own.
+
+**Accounts are matched on the account name, not on the host.** A tenant row records
+`db_username` and no host, the host being operator configuration
+(`OTS_TENANT_DB_USER_HOST`). An account name that exists at more than one host therefore
+counts as existing, and the host count is shown only for `account_without_row`, where it
+reads "it exists at 2 hosts".
+
+**It runs on the `provisioning` connection**, not the landlord one.
+`information_schema.schemata` lists only the schemas the connected account has a privilege
+on, and in production the landlord credential reaches the landlord database alone (decision
+0002) — every tenant would be reported as missing. So this is an operator command on a box
+that holds the provisioning credential, and that credential needs the `mysql.user` grant in
+**The provisioning credential** above.
+
+**No audit entry is written.** `AGENTS.md` rule 18 lists the actions that are audited and
+rule 19 adds reads of patient data; this command does none of them, changes nothing, and
+reads no tenant data. An entry per run would add rows to an append-only table for a command
+an operator may put on a schedule. `ots:migrate-landlord-status`, the other read-only
+command, writes none either.
+
+**Output names a tenant by `id` and `subdomain`** and a leftover by its database or account
+name, which is the only identity a leftover with no row has; decision 0015 lists both name
+columns as plain infrastructure metadata. Each of those names is pattern checked on the way
+out and printed as `(invalid name)` if it is not one OTS could have built, because a report
+is read in a terminal. The practice name is never selected, `db_password` is never selected,
+and a driver message is never rendered — failures go to the application log.
+
+**Cleanup is not part of this.** Removing a leftover means dropping a database, which no
+code path in OTS does (decision 0008). On a development machine use
+`scripts/clean-test-databases.ps1` (see **Clearing them with the script** above); on a real
+platform it is a human job with a proposal behind it.
 
 ### What is not wired yet
 
@@ -817,6 +927,7 @@ Run all of these from `skeleton/`.
 | `php artisan ots:migrate-landlord` | run the landlord migrations (see Migrations above) |
 | `php artisan ots:migrate-tenants` | run the tenant migrations in every tenant's own database (see Tenant migrations above) |
 | `php artisan ots:create-tenant <subdomain>` | create a tenant: database, MySQL user, schema and row (see Creating a tenant above) |
+| `php artisan ots:tenant-orphans` | report what a failed or interrupted tenant creation left behind. Repairs nothing (see Orphan detection above) |
 | `php artisan …` | any Artisan command |
 
 `composer check` is the gate. Run it before reporting any task as done, and paste its real
