@@ -16,6 +16,61 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- **Tenant creation** (`php artisan ots:create-tenant <subdomain>`, with the behaviour in
+  `OpenTibbStack\Core\Tenancy\CreateTenant`): one command creates a tenant's database, its
+  own MySQL user, that user's grants on that one database, the tenant schema and the tenant
+  row. The row is inserted **suspended** and flipped to **active** last, only once every
+  other step succeeded, so a tenant that exists is either known to work or known to be
+  offline. Both state changes share a transaction with their audit entry
+  (`tenant.creation_started`, then `tenant.created`); a failure writes
+  `tenant.creation_failed` naming the step.
+
+  The database and the MySQL user are both named `ots_t_<id>` from the tenant's own primary
+  key (`OpenTibbStack\Core\Tenancy\TenantNames`). Both columns are `NOT NULL UNIQUE` and the
+  id does not exist until the insert, so the insert carries a random placeholder in each and
+  the update that names them runs in the same landlord transaction — nothing outside it ever
+  sees a placeholder. The password is 32 bytes of `random_bytes()` as hexadecimal, stored
+  through the `TenantDatabasePassword` cast, shown nowhere and logged nowhere.
+
+  The practice name is **prompted for, never a command-line argument**, because
+  `tenants.name` is classified `encrypted` (decision 0015) and an argument reaches the shell
+  history and the process list. The command therefore refuses to run with
+  `--no-interaction`; automation uses the action class.
+
+  **A failed creation keeps its suspended row, removes what it can (the MySQL user, and any
+  tables a half-finished migration left) and leaves the empty database in place.** Nothing in
+  OTS may drop a tenant database — `DROP DATABASE` is refused on every guarded connection
+  under every bypass purpose (task T-A1) and no code path deletes a tenant database (decision
+  0008) — so the orphan detector in task T6a is what reports the leftovers. Because the row
+  survives, so does its subdomain: subdomains are never reissued, and a failed attempt from
+  the `CREATE DATABASE` step onward spends the name. The error message says so.
+- **A tenant's MySQL user reaches its own database and nothing else.** Exactly `SELECT`,
+  `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` and `REFERENCES` on its
+  own database: no `GRANT OPTION`, no `CREATE USER`, nothing on `*.*`, no `FILE` and no
+  stored programs. `tests/Feature/CreateTenantTest.php` creates two tenants and proves each
+  user is refused on the other's database (Phase 1 acceptance check 1).
+- **A separate `provisioning` connection** (`config/database.php`,
+  `OpenTibbStack\Core\Database\ProvisioningConnection`). `CREATE DATABASE`, `CREATE USER` and
+  `GRANT` cannot run on the `tenant` connection, which is blank until a tenant exists, and
+  must not run as the credential that serves web requests: the provisioning account holds
+  `CREATE USER`, which can alter any non-`SUPER` account on the server, and `GRANT OPTION`.
+  `DB_PROVISION_*` falls back to the landlord `DB_*` values in the `local` and `testing`
+  environments only; anywhere else a missing host, database or username refuses with a
+  message naming the variables. Likewise `OTS_TENANT_DB_USER_HOST`, which pins where a
+  tenant's MySQL user may connect from and defaults to `%` in local and testing only.
+- `OpenTibbStack\Core\Tenancy\TenantMigrations`: runs the tenant migrations inside one
+  tenant's database, as that tenant's own MySQL user, and gives up the current tenant
+  afterwards. Shared with task T3a, which adds the command that iterates every tenant.
+  Spatie's `MigrateTenantAction` is not used: it calls `migrate`, which OTS blocks. Phase 1
+  ships no tenant migration, so the run creates the migration repository and nothing else —
+  which is also the cheapest proof that the new user can write to its own database.
+- `OpenTibbStack\Core\Exceptions\TenantCreationFailed` and
+  `OpenTibbStack\Core\Enums\TenantCreationStep` (both published): which step failed, which
+  tenant row exists, what the rollback removed, and whether the subdomain can be used again.
+  The message names the tenant by `id` and never by `name` (decision 0015), and the driver's
+  own reason stays in the previous exception, because a `QueryException` carries the
+  statement and one statement on this path carries a credential (`AGENTS.md` rules 11 and
+  12).
 - **The tenant database connection follows the current tenant**
   (`OpenTibbStack\Core\Tenancy\SwitchTenantDatabase`, now the one entry in
   `multitenancy.switch_tenant_tasks`, with the behaviour in

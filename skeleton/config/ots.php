@@ -42,4 +42,41 @@ return [
      */
     'central_domain' => env('OTS_CENTRAL_DOMAIN'),
 
+    /*
+     * The host part of a tenant's own MySQL account.
+     *
+     * A MySQL account is user@host, and the host says where that account may
+     * connect from. In production the tenant databases live on a database
+     * server reachable only from the app server over a private network
+     * (decision 0002), so the value there is that app server: an account
+     * pinned to one host cannot be used from anywhere else even if its
+     * password leaks.
+     *
+     * `%` is the default in the local and testing environments only, where
+     * everything is on one machine. In any other environment this must be set
+     * explicitly and a missing value refuses, in the same fail-closed shape as
+     * OTS_CENTRAL_DOMAIN above. The refusal happens when a tenant is being
+     * created rather than at boot, because this is an operator value and an
+     * app server that never provisions a tenant must still serve requests.
+     *
+     * Validated by OpenTibbStack\Core\Database\TenantAccountHost.
+     */
+    'tenant_db_user_host' => env('OTS_TENANT_DB_USER_HOST'),
+
+    /*
+     * A suffix appended to the name of a tenant's database and MySQL account.
+     *
+     * For the test suite, and honoured in the testing environment only. Nothing
+     * anywhere can drop a tenant database — DROP DATABASE is refused on every
+     * guarded connection under every bypass purpose — so a test that creates a
+     * tenant for real leaves its database behind, and every guard in the suite
+     * recognises a throwaway database by the `_testing` suffix. phpunit.xml
+     * sets this; it has no place in a real environment.
+     *
+     * In every environment but `testing` the value is ignored and a tenant's
+     * database and account are named exactly `ots_t_<id>`, whatever the
+     * environment variable says. See OpenTibbStack\Core\Tenancy\TenantNames.
+     */
+    'tenant_database_suffix' => env('OTS_TENANT_DATABASE_SUFFIX'),
+
 ];

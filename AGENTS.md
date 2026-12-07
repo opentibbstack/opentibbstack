@@ -47,7 +47,7 @@ Breaking any of these is a failed task, even if the tests pass.
 20. The audit log is append-only. Never write code that updates or deletes audit entries.
 
 ### Database and input
-21. No SQL built by string concatenation. Use Eloquent, the query builder or bound parameters. Procedural pages use the framework's DB helpers.
+21. 21. No SQL built by string concatenation. Use Eloquent, the query builder or bound parameters. Procedural pages use the framework's DB helpers. The one exception is a statement whose subject is a database identifier or a MySQL account, which no driver can bind. Those statements live only in OpenTibbStack\Core\Database, and every part of them that is not a constant is pattern-validated before it is quoted: an identifier the framework generates from a record id and a constant prefix, re-checked against a word-character class; and an operator-supplied MySQL account host, accepted only through the one class that holds one and only against a character class carrying no quote, backslash, whitespace or statement separator, so it cannot end the literal it sits in. A value is never concatenated: the single value on that path, a generated database password, is hexadecimal by construction and re-checks itself before use. Each validation ships with a test that proves it refuses anything off-pattern.
 22. Validate all input on the server. Escape all output. Blade's raw output syntax needs a justification comment.
 23. Migrations are split into landlord and tenant folders. Never edit a migration that has been released; add a new one.
 

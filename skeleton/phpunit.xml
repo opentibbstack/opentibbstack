@@ -42,6 +42,13 @@
         <env name="DB_CONNECTION" value="landlord"/>
         <env name="DB_DATABASE" value="ots_testing"/>
         <env name="DB_URL" value=""/>
+        <!-- Nothing can drop a tenant database (task T-A1), so a test that
+             creates a tenant for real leaves its database behind. This suffix
+             is appended to the database and MySQL account of every tenant a
+             test creates, so every guard in the suite recognises them as
+             throwaway and so they are easy to list and remove by hand (see
+             skeleton/README.md). Honoured in the testing environment only. -->
+        <env name="OTS_TENANT_DATABASE_SUFFIX" value="_testing"/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>

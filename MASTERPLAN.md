@@ -78,7 +78,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 1. Landlord database with a tenants table: name, subdomain, database name, state, key reference.
 2. Tenant resolution by subdomain. Unknown subdomains get a neutral not-found page.
 3. Reserved subdomain list (for example `admin`, `api`, `auth`, `www`, `my`) that cannot be used as tenant names.
-4. Tenant creation command: creates the database, a MySQL user that can reach only that database, runs tenant migrations, seeds defaults. Fails cleanly and rolls back on error.
+4. Tenant creation command: creates the database, a MySQL user that can reach only that database, runs tenant migrations, seeds defaults. Fails cleanly and rolls back on error. The "seeds defaults" half of this deliverable is carried forward to Phase 2 deliverable 15: Phase 1 has no tenant models, roles or settings to seed and the tenant migration folder is empty until task T3a, so tenant creation runs the step as a documented no-op (task T6).
 5. Per-tenant switching tasks for: database connection, cache, sessions, queues, file storage paths.
 6. Tenant-aware queued jobs and scheduled commands, plus a helper to run code for each tenant.
 7. Tenant states: `active`, `read-only`, `suspended`, `exited`.
@@ -121,6 +121,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 12. Impersonation by platform admins: reason required, visible banner, one-click exit, logged under both identities.
 13. Session security: idle timeout, absolute timeout, re-authentication for sensitive actions, sign-out everywhere.
 14. Login protection: rate limiting, lockout, password rules, breached-password check if a suitable approved package exists.
+15. Seed a new tenant's defaults from the tenant-creation path: the built-in roles of deliverable 7 and their permissions, filled into the no-op step that OpenTibbStack\Core\Tenancy\CreateTenant carries from Phase 1 task T6.
 
 **Acceptance checks**
 - One user holds different roles in two tenants and sees only what each role allows.
@@ -131,6 +132,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 - Impersonation without a reason is refused. The banner shows on every page while impersonating.
 - A copied role starts with the base role's permissions and can be changed without affecting the base role.
 - A suspended tenant refuses sign-in at the central login screen and at the handoff-token exchange, not only at the tenancy middleware. (Carried forward from Phase 1, which had no login surface.)
+- A tenant created by ots:create-tenant comes out with the three built-in roles, their permissions and no users. (Carried forward from Phase 1 deliverable 4, which had nothing to seed.)
 
 **Out of scope:** field-level permissions and break-glass (Phase 4), patient portal (Phase 9).
 
@@ -177,7 +179,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 **Decision files:** 0007.
 
 **Deliverables**
-1. Append-only audit log in each tenant database, and a central log for sign-in events and platform-admin actions.
+1. Append-only audit log in each tenant database, and a central log for sign-in events and platform-admin actions. Phase 1 task T6 grants each tenant's MySQL account SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX and REFERENCES on its whole database, which cannot satisfy decision 0007's rule that the application's database user cannot update or delete audit rows. This phase closes that, either by revoking UPDATE and DELETE on the per-tenant audit table for that account or by giving the application a second, narrower account, and the tenant-creation provisioner changes with it.
 2. Hash chain: each entry includes a hash of the previous entry, so removal or change is detectable. The central log (`landlord_audit`) exists from Phase 1 without chain columns: add nullable `previous_hash` and `hash` to it, and to the tenant audit table, by migration. Write a genesis row. The verifier covers rows from the genesis row forward. Entries written before the genesis row stay unchained (decision 0016).
 3. Entry fields: user, role, tenant, impersonator if any, IP address, device and browser, session, time, action, record affected, old and new values (encrypted), reason where required.
 4. Automatic audit for model changes, and an explicit audit helper for reads and custom actions.
@@ -212,7 +214,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 2. Helper functions for procedural code: current tenant, current user, permission check, DB access with bound parameters, encrypted field access, audit, CSRF, redirects, flash messages.
 3. OTS component set: layout, navigation, buttons, forms, tables, modals, alerts, pagination.
 4. Theme layer: a theme is a set of Blade layouts and Tailwind tokens. One default theme.
-5. Platform-admin screens: tenants (create, change state), central users, central audit, security dashboard.
+5. Platform-admin screens: tenants (create, change state), central users, central audit, security dashboard. The tenant create flow runs OpenTibbStack\Core\Tenancy\CreateTenant under the narrow provisioning credential of Phase 1 task T6 and never the request-serving credential, so this phase decides where provisioning runs — in the request, in a queued job, or in an operator CLI only — and what the screen does with a failed creation, given that the tenant row and its subdomain are spent and there is no resume path.
 6. Tenant-admin screens: users and memberships, roles and permissions, audit viewer, tenant settings.
 7. User screens: profile, password, MFA, sessions.
 8. Scaffolding commands: new procedural page, new MVC page, new permission.
@@ -389,6 +391,8 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 | Choice of packages for roles and permissions, field encryption and passkeys | Build proposes, Max approves | Phases 2 and 3 |
 | Landlord and tenant migration folders (rule 23) | Build | Phase 1, first task |
 | Phase 1 carry-forward checks landed in Phases 2, 5 and 6 | Build | Phase 6 sign-off |
+| Tenant MySQL accounts hold UPDATE and DELETE on their whole database (Phase 1 task T6), which decision 0007 forbids for the audit table: per-table revokes or a second application account | Build proposes, Max approves | Phase 4 |
+| Where tenant provisioning runs for the platform-admin create screen, given the provisioning credential must not live in the web request environment | Max | Phase 5 |
 
 ## Sign-off record
 

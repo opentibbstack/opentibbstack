@@ -22,6 +22,7 @@ use OpenTibbStack\Core\Audit\ActorResolver;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\OsUser;
 use OpenTibbStack\Core\Console\BlockedLaravelDatabaseCommand;
+use OpenTibbStack\Core\Console\CreateTenantCommand;
 use OpenTibbStack\Core\Console\MakeMigrationCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
@@ -145,6 +146,7 @@ final class CoreServiceProvider extends ServiceProvider
     private function registerCommands(): void
     {
         $this->commands([
+            CreateTenantCommand::class,
             MigrateLandlordCommand::class,
             MigrateLandlordStatusCommand::class,
             MigrateLandlordRollbackCommand::class,

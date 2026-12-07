@@ -14,9 +14,14 @@ use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\DatabaseManager;
+use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\ChecksSubdomain;
+use OpenTibbStack\Core\Contracts\WritesAudit;
+use OpenTibbStack\Core\Database\ProvisioningConnection;
+use OpenTibbStack\Core\Database\TenantAccountHost;
+use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use RuntimeException;
 use Spatie\Multitenancy\Contracts\IsTenant;
@@ -138,6 +143,88 @@ final class TenancyServiceProvider extends ServiceProvider
             static fn (Application $app): RequireTenant => new RequireTenant(
                 static fn (): IsTenant => $app->make(IsTenant::class),
                 $app->make(NeutralNotFound::class),
+            ),
+        );
+
+        $this->registerTenantCreation();
+    }
+
+    /**
+     * Bind tenant creation (Phase 1 deliverable 4, task T6).
+     *
+     * Everything here is lazy, and that is the point rather than a detail. The
+     * provisioning connection and the tenant account host both fail closed on
+     * missing configuration, and both are operator values: an app server that
+     * never creates a tenant must not refuse to serve requests because one of
+     * them is unset. Binding them as singletons means the refusal happens when
+     * a tenant is actually being created, which is still before any statement
+     * reaches MySQL. See ProvisioningConnection and TenantAccountHost.
+     *
+     * The tenant model arrives as a factory for the same reason as above:
+     * spatie binds IsTenant while the application boots, which is after this
+     * runs, and an application may subclass the published model.
+     */
+    private function registerTenantCreation(): void
+    {
+        $app = $this->app;
+
+        $this->app->singleton(
+            TenantNames::class,
+            static fn (Application $app): TenantNames => TenantNames::forEnvironment(
+                $app->environment(),
+                $app->make(Repository::class)->get(TenantNames::SUFFIX_CONFIG_KEY),
+            ),
+        );
+
+        $this->app->singleton(
+            ProvisioningConnection::class,
+            static fn (Application $app): ProvisioningConnection => new ProvisioningConnection(
+                $app->make(Repository::class),
+                static fn (): DatabaseManager => $app->make(DatabaseManager::class),
+                $app->environment(),
+            ),
+        );
+
+        $this->app->singleton(
+            TenantAccountHost::class,
+            static fn (Application $app): TenantAccountHost => TenantAccountHost::fromConfigValue(
+                $app->make(Repository::class)->get(TenantAccountHost::CONFIG_KEY),
+                $app->environment(),
+            ),
+        );
+
+        $this->app->singleton(
+            TenantDatabaseProvisioner::class,
+            static fn (Application $app): TenantDatabaseProvisioner => new TenantDatabaseProvisioner(
+                static fn (): DatabaseManager => $app->make(DatabaseManager::class),
+                $app->make(ProvisioningConnection::class),
+                $app->make(TenantAccountHost::class),
+                $app->environment(),
+            ),
+        );
+
+        $this->app->singleton(
+            TenantMigrations::class,
+            static fn (Application $app): TenantMigrations => new TenantMigrations(
+                $app->make(Migrator::class),
+                $app,
+            ),
+        );
+
+        $this->app->singleton(
+            CreateTenant::class,
+            static fn (Application $app): CreateTenant => new CreateTenant(
+                $app->make(ChecksSubdomain::class),
+                $app->make(WritesAudit::class),
+                $app->make(TenantDatabaseProvisioner::class),
+                $app->make(TenantMigrations::class),
+                $app->make(TenantNames::class),
+                $app->make(DatabaseManager::class),
+                // Spatie binds IsTenant to the class name in
+                // multitenancy.tenant_model, so this is a fresh, unsaved
+                // instance of the configured model, and boot() has already
+                // refused a model that is not this one or a subclass of it.
+                static fn (): Tenant => $app->make(IsTenant::class),
             ),
         );
     }
