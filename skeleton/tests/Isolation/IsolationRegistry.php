@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Isolation;
 
+use OpenTibbStack\Core\Tenancy\SwitchTenantCache;
 use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
+use OpenTibbStack\Core\Tenancy\SwitchTenantSession;
+use Tests\Isolation\Cases\CacheIsolationCase;
+use Tests\Isolation\Cases\SessionIsolationCase;
 use Tests\Isolation\Cases\TenantRowsIsolationCase;
 
 /**
@@ -53,6 +57,8 @@ final class IsolationRegistry
     {
         return [
             SwitchTenantDatabase::class => IsolationSurface::Database,
+            SwitchTenantCache::class => IsolationSurface::Cache,
+            SwitchTenantSession::class => IsolationSurface::Session,
         ];
     }
 
@@ -61,7 +67,7 @@ final class IsolationRegistry
      *
      * A pure function of the list it is given, so the coverage test can prove
      * the comparison bites by handing it a list with an extra task rather than
-     * by waiting for task T8 to add one.
+     * by waiting for the next task to add one.
      *
      * @param  list<mixed>  $tasks  Whatever `multitenancy.switch_tenant_tasks`
      *                              holds, trusted no further than that.
@@ -113,6 +119,8 @@ final class IsolationRegistry
     {
         return [
             new TenantRowsIsolationCase,
+            new CacheIsolationCase,
+            new SessionIsolationCase,
         ];
     }
 
@@ -131,28 +139,6 @@ final class IsolationRegistry
     public static function pending(): array
     {
         return [
-            new PendingSurface(
-                surface: IsolationSurface::Cache,
-                reason: 'the cache is one shared store: no switch-tenant task moves it and nothing prefixes a key '
-                    .'with the tenant',
-                landsIn: 'Phase 1 task T8 (Redis, per-tenant cache)',
-                witnessExpression: "no switch_tenant_tasks class matching /Cache/ AND config('cache.default') is a "
-                    ."shared store AND config('cache.stores.tenant') is null",
-                stillUnwired: static fn (): bool => self::noSwitchTaskMatching('Cache')
-                    && self::sharedStore('cache.default', ['array', 'file', 'database', 'redis', 'memcached'])
-                    && config('cache.stores.tenant') === null,
-            ),
-            new PendingSurface(
-                surface: IsolationSurface::Session,
-                reason: 'the session uses one shared driver: no switch-tenant task moves it and nothing scopes it to '
-                    .'a tenant',
-                landsIn: 'Phase 1 task T8 (sessions move with the cache onto Redis)',
-                witnessExpression: "no switch_tenant_tasks class matching /Session/ AND config('session.driver') is a "
-                    ."shared driver AND config('session.connection') is null",
-                stillUnwired: static fn (): bool => self::noSwitchTaskMatching('Session')
-                    && self::sharedStore('session.driver', ['array', 'file', 'cookie', 'database', 'redis'])
-                    && config('session.connection') === null,
-            ),
             new PendingSurface(
                 surface: IsolationSurface::Queue,
                 reason: 'the queue connection is shared and a job payload carries no tenant-scoped queue name; job '

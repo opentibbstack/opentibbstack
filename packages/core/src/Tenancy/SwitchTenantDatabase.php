@@ -19,11 +19,11 @@ use Spatie\Multitenancy\Tasks\SwitchTenantTask;
  * The switch-tenant task that makes the current tenant's database the active
  * tenant connection (Phase 1 deliverable 5, task T5b).
  *
- * This is what `multitenancy.switch_tenant_tasks` points at, and it is the
- * first of the five tasks AGENTS.md rule 8 calls for. The cache, the session,
- * the queue and the file storage path do not follow a tenant yet; each lands
- * with the task that can also prove isolation for it (tasks T8 and T9, and
- * Phase 7 for storage).
+ * This is the first of the tasks `multitenancy.switch_tenant_tasks` points at,
+ * and the first of the five AGENTS.md rule 8 calls for. The cache and the
+ * session followed in task T8 ({@see SwitchTenantCache},
+ * {@see SwitchTenantSession}); the queue lands in task T9 and the file storage
+ * path in Phase 7, each with the test that can also prove isolation for it.
  *
  * Spatie's own `SwitchTenantDatabaseTask` is not used. It sets the database
  * name on the tenant connection and nothing else, and in OTS each tenant also

@@ -6,9 +6,30 @@ namespace Tests;
 
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use RuntimeException;
+use Tests\Support\ForgetsTestRedisKeys;
 
 abstract class TestCase extends BaseTestCase
 {
+    use ForgetsTestRedisKeys;
+
+    /**
+     * Leave the test Redis as the test found it (Phase 1 task T8).
+     *
+     * The suite runs against a real Redis, and an HTTP test writes a session key
+     * whether or not it looks at one, so cleanup belongs here rather than in
+     * each file that happens to notice. Before `parent::tearDown()`, which
+     * destroys the application this needs in order to read its own prefix.
+     *
+     * Only keys under the suite's `ots-testing:` prefix are removed, and never
+     * with `FLUSHDB`; see ForgetsTestRedisKeys for the guards.
+     */
+    protected function tearDown(): void
+    {
+        $this->forgetTestRedisKeys();
+
+        parent::tearDown();
+    }
+
     /**
      * Refuse to run against anything but a MySQL database whose name ends in
      * "_testing".

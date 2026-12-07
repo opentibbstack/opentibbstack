@@ -39,6 +39,8 @@ use RuntimeException;
  */
 trait RefreshesLandlordDatabase
 {
+    use ClearsMigrationLocks;
+
     /**
      * The highest audit entry id that existed before the test began.
      *
@@ -57,6 +59,12 @@ trait RefreshesLandlordDatabase
         app(StatementPolicy::class)->bypass(BypassKey::forTestDatabaseRefresh(), static function (): void {
             Schema::connection(LandlordMigrations::CONNECTION)->dropAllTables();
         });
+
+        // ots:migrate-landlord holds the mandatory platform-wide lock (task
+        // T8), so a test killed mid-run would leave it held for the whole TTL
+        // and every later test would be refused. Both lock keys are removed by
+        // name first; see ClearsMigrationLocks for the three limits on that.
+        $this->clearMigrationLocks();
 
         // The migrate command runs under its own purpose, inside
         // LandlordMigrations::using(), so it is deliberately not inside the

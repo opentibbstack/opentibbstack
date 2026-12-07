@@ -51,6 +51,20 @@ jobs:
           --health-retries=10
           --health-start-period=30s
 
+      redis:
+        # Redis on the app server (decision 0002). The cache and the mandatory
+        # tenant-migration lock are Redis in OTS (Phase 1 task T8), and the tests
+        # that use them fail rather than skip when it is absent. Empty,
+        # throwaway, no password, no data of any kind.
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
     env:
       APP_ENV: testing
       OTS_CENTRAL_DOMAIN: ots.test
@@ -60,6 +74,9 @@ jobs:
       DB_DATABASE: ots_testing
       DB_USERNAME: root
       DB_PASSWORD: ots_ci_root
+      REDIS_CLIENT: predis
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
 
     steps:
       - name: Check out the repository

@@ -20,7 +20,8 @@
         "laravel/framework": "^13.17",
         "laravel/tinker": "^3.0",
         "opentibbstack/core": "@dev",
-        "opentibbstack/ui": "@dev"
+        "opentibbstack/ui": "@dev",
+        "predis/predis": "^3.3"
     },
     "require-dev": {
         "deptrac/deptrac": "^4.7",

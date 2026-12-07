@@ -81,7 +81,11 @@ afterEach(function (): void {
 });
 
 it('registers the switch-tenant task that moves the database connection', function (): void {
-    expect(config('multitenancy.switch_tenant_tasks'))->toBe([SwitchTenantDatabase::class])
+    // The database task is first, and stays first: the cache task (task T8) is
+    // registered after it. What this file is about is the connection; the full
+    // list is pinned in tests/Feature/TenancyConfigTest.php and in the isolation
+    // coverage test.
+    expect(config('multitenancy.switch_tenant_tasks'))->toContain(SwitchTenantDatabase::class)
         ->and(app(TasksCollection::class)->first())->toBeInstanceOf(SwitchTenantDatabase::class);
 });
 

@@ -10,11 +10,13 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Tenancy;
 
+use Illuminate\Cache\CacheManager;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Migrations\Migrator;
+use Illuminate\Session\SessionManager;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\ChecksSubdomain;
@@ -40,11 +42,18 @@ use Spatie\Multitenancy\Contracts\IsTenant;
  * of tenancy — the subdomain checker (deliverable 3), the central domain the
  * subdomains sit under, the finder that reads a tenant from the Host header,
  * the two middlewares that gate a request on it, and the neutral not-found
- * response they return — and the first of the switch-tenant tasks: the one that
- * points the tenant database connection at the current tenant's own database
- * and MySQL user. The cache, the session, the queue and the file storage path
- * still do not follow a tenant. Each lands with the task that can also prove
- * isolation for it (AGENTS.md rules 7 to 9).
+ * response they return — and, after task T8, three of the switch-tenant tasks:
+ * the one that points the tenant database connection at the current tenant's own
+ * database and MySQL user, and the two that move the cache and the session to
+ * that tenant's key space in Redis. The session has a task of its own rather
+ * than riding the cache, because its handler holds a copy of the cache store
+ * rather than the store itself (see SwitchTenantSession). The queue and the file
+ * storage path still do not follow a tenant: the queue lands in task T9 and
+ * storage in Phase 7, each with the task that can also prove isolation for it
+ * (AGENTS.md rules 7 to 9).
+ *
+ * Task T8 also added the Redis boot guard: see RedisRequirements for what it
+ * refuses and why it has no exemption for console processes.
  *
  * What it does on registration is capture the pristine tenant connection
  * template, and fail when that template is not one: a configured database name,
@@ -116,6 +125,31 @@ final class TenancyServiceProvider extends ServiceProvider
             SwitchTenantDatabase::class,
             static fn (Application $app): SwitchTenantDatabase => new SwitchTenantDatabase(
                 $app->make(TenantConnection::class),
+            ),
+        );
+
+        // The cache and session switch (task T8). The cache manager is reached
+        // lazily through the container rather than resolved here: building it
+        // while providers are registering would force the cache configuration to
+        // be read before the application has finished assembling it, and this
+        // task is only ever used once a tenant becomes current.
+        $this->app->singleton(
+            SwitchTenantCache::class,
+            static fn (Application $app): SwitchTenantCache => new SwitchTenantCache(
+                $app->make(CacheManager::class),
+                $app->make(Repository::class),
+            ),
+        );
+
+        // The session switch (task T8). The session manager arrives through the
+        // container for the same reason the cache manager does, and the task
+        // resolves the session driver itself when it runs: the handler holds its
+        // own copy of the cache store, so the cache task's prefix never reaches
+        // it. See SwitchTenantSession.
+        $this->app->singleton(
+            SwitchTenantSession::class,
+            static fn (Application $app): SwitchTenantSession => new SwitchTenantSession(
+                $app->make(SessionManager::class),
             ),
         );
 
@@ -248,6 +282,7 @@ final class TenancyServiceProvider extends ServiceProvider
         $this->assertTenantConnectionIsATemplate();
         $this->assertTenantModelIsTheOtsModel($config);
         $this->assertCentralDomainIsConfigured($config);
+        $this->assertRedisIsConfigured($config);
 
         // Registered here rather than in register() because it needs the
         // database manager, and nothing should force that to be built while
@@ -273,6 +308,20 @@ final class TenancyServiceProvider extends ServiceProvider
     private function assertCentralDomainIsConfigured(Repository $config): void
     {
         CentralDomain::fromConfigValue($config->get(CentralDomain::CONFIG_KEY));
+    }
+
+    /**
+     * The cache, the session and the migration lock sit where they have to
+     * (task T8).
+     *
+     * Fail closed in the same shape as the central domain above, and with the
+     * same exemptions: the two relaxed environments and nothing else, no
+     * exemption for console processes. RedisRequirements carries the reasoning
+     * for each check.
+     */
+    private function assertRedisIsConfigured(Repository $config): void
+    {
+        RedisRequirements::assert($this->app->environment(), $config);
     }
 
     /**

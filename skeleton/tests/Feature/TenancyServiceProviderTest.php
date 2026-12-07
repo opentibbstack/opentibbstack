@@ -42,6 +42,17 @@ function tenancyConfig(array $overrides = []): Repository
                 'tenant' => ['driver' => 'mysql', 'database' => '', 'username' => '', 'password' => ''],
             ],
         ],
+        // The migration lock store, which the provider's Redis guard requires in
+        // every environment: the lock key is the store's prefix plus the lock
+        // name, so a store that inherited cache.prefix would key the lock off
+        // APP_NAME (task T8, RedisRequirements). The driver requirements for the
+        // cache, session and queue are relaxed in testing, so they are not
+        // needed here; RedisRequirementsTest covers them against production.
+        'cache' => [
+            'stores' => [
+                'ots_locks' => ['driver' => 'redis', 'connection' => 'default', 'prefix' => ''],
+            ],
+        ],
         'ots' => [
             'central_domain' => 'ots.test',
         ],

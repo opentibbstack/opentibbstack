@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use OpenTibbStack\Core\Tenancy\SwitchTenantCache;
 use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
+use OpenTibbStack\Core\Tenancy\SwitchTenantSession;
 use Tests\Isolation\IsolationRegistry;
 use Tests\Isolation\IsolationSurface;
 
@@ -10,9 +12,10 @@ use Tests\Isolation\IsolationSurface;
  * Every tenant-scoped surface is either proved or witnessed as unwired (Phase 1
  * deliverable 9, task T7).
  *
- * This is the half of the harness that refuses a vacuous pass. Four of the
- * surfaces in MASTERPLAN Phase 1 deliverable 5 do not follow a tenant yet and
- * two more arrive with Phase 3, so an honest harness has to say so — and prove
+ * This is the half of the harness that refuses a vacuous pass. Two of the
+ * surfaces in MASTERPLAN Phase 1 deliverable 5 do not follow a tenant yet — the
+ * queue in task T9 and file storage in Phase 7 — and two more arrive with
+ * Phase 3, so an honest harness has to say so — and prove
  * that it is saying something true, not writing a comment. Each pending surface
  * carries a witness that must hold while it is unwired, asserting the concrete
  * absent thing: no switch-tenant task for that surface, and the configured
@@ -145,20 +148,24 @@ it('registers exactly the switch-tenant tasks the registry accounts for', functi
 
     expect($unmapped)->toBe([])
         ->and($missing)->toBe([])
-        // Today: one task, the database connection (task T5b).
-        ->and(array_keys(IsolationRegistry::switchTenantTaskSurfaces()))->toBe([SwitchTenantDatabase::class]);
+        // Today: three tasks, the database connection (task T5b) and the cache
+        // and the session (task T8).
+        ->and(array_keys(IsolationRegistry::switchTenantTaskSurfaces()))
+        ->toBe([SwitchTenantDatabase::class, SwitchTenantCache::class, SwitchTenantSession::class]);
 });
 
 it('fails the pin when an unknown switch-tenant task is registered', function (): void {
-    // Proves the comparison bites, today, rather than on the day task T8 adds a
-    // task. Deliberately a name none of the witnesses match, so the only thing
-    // that can catch it is the pin.
-    $withExtra = [SwitchTenantDatabase::class, 'App\\Tenancy\\MoveStuff'];
+    // Proves the comparison bites against a list handed to it, rather than
+    // waiting for the next task to be registered for real. Deliberately a name
+    // none of the witnesses match, so the only thing that can catch it is the
+    // pin.
+    $registered = [SwitchTenantDatabase::class, SwitchTenantCache::class, SwitchTenantSession::class];
+    $withExtra = [...$registered, 'App\\Tenancy\\MoveStuff'];
 
     expect(IsolationRegistry::unmappedSwitchTasks($withExtra))->toBe(['App\\Tenancy\\MoveStuff'])
         ->and(IsolationRegistry::missingSwitchTasks($withExtra))->toBe([])
         // And the other direction: a task the registry expects, gone.
-        ->and(IsolationRegistry::missingSwitchTasks([]))->toBe([SwitchTenantDatabase::class])
+        ->and(IsolationRegistry::missingSwitchTasks([]))->toBe($registered)
         ->and(IsolationRegistry::unmappedSwitchTasks([]))->toBe([])
         // A non-string entry — a closure, an object — is not quietly ignored.
         ->and(IsolationRegistry::unmappedSwitchTasks([new stdClass]))->toBe(['stdClass']);

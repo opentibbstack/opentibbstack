@@ -5,12 +5,15 @@ declare(strict_types=1);
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Session\Middleware\StartSession;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Console\MigrationLock;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\CentralDomain;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\ResolveTenant;
 use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
+use OpenTibbStack\Core\Tenancy\SwitchTenantCache;
 use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
+use OpenTibbStack\Core\Tenancy\SwitchTenantSession;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 use Pdo\Mysql;
 use Spatie\Multitenancy\Contracts\IsTenant;
@@ -28,9 +31,15 @@ use Spatie\Multitenancy\TenantFinder\TenantFinder;
  * tenant connection a template with no database and no credentials of its own
  * (AGENTS.md rule 5, decision 0003). The second kind pins what is wired and
  * what is deliberately still inert — the subdomain finder and the host rule are
- * on after T5, the database switch-tenant task after T5b, the cache, session,
- * queue and storage tasks are not — so that whoever turns one on has to change
- * a test and read why it was off.
+ * on after T5, the database switch-tenant task after T5b, the cache and session
+ * switch after T8, the queue and storage tasks are not — so that whoever turns
+ * one on has to change a test and read why it was off.
+ *
+ * Task T8 added a third kind: the configuration the cache, the session and the
+ * mandatory migration lock need in order to be what they claim to be. Those
+ * assertions duplicate nothing — `RedisRequirements` refuses to boot on the same
+ * values outside the local and testing environments, and this is what pins them
+ * inside testing, where that guard is relaxed.
  */
 
 it('names both sides of the tenancy explicitly', function (): void {
@@ -107,15 +116,57 @@ it('registers the tenant route middleware ahead of the session', function (): vo
         ->toBeLessThan(array_search(StartSession::class, $priority, true));
 });
 
-it('switches the database connection with the tenant, and nothing else yet', function (): void {
-    // One task after task T5b. The cache, the session, the queue and the file
-    // storage path each land with the task that can also prove isolation for
-    // them (tasks T8 and T9, and Phase 7 for storage), so a vendor task that
-    // covered one of them without that proof is deliberately absent. Whoever
-    // turns the next one on has to change this test and read why.
-    expect(config('multitenancy.switch_tenant_tasks'))->toBe([SwitchTenantDatabase::class])
-        ->and(app(TasksCollection::class)->all())->toHaveCount(1)
+it('switches the database connection, the cache and the session with the tenant, and nothing else yet', function (): void {
+    // Three tasks after task T8: the database connection, the cache and the
+    // session. The session has one of its own rather than riding the cache
+    // because its handler holds a copy of the cache store, not the store (see
+    // SwitchTenantSession). The queue and the file storage path each land with
+    // the task that can also prove isolation for them (task T9, and Phase 7 for
+    // storage), so a vendor task that covered one of them without that proof is
+    // deliberately absent. Whoever turns the next one on has to change this test
+    // and read why.
+    expect(config('multitenancy.switch_tenant_tasks'))
+        ->toBe([SwitchTenantDatabase::class, SwitchTenantCache::class, SwitchTenantSession::class])
+        ->and(app(TasksCollection::class)->all())->toHaveCount(3)
         ->and(app(TasksCollection::class)->first())->toBeInstanceOf(SwitchTenantDatabase::class);
+});
+
+it('keeps the cache, the session and the queue off the shared database drivers', function (): void {
+    // The database drivers would put one practice's cache entries, session and
+    // job payloads in the landlord database, where another practice's request
+    // reaches them (AGENTS.md rule 8). The queue is `sync` in the test suite
+    // because job tenancy is task T9's; what is pinned here is that it is not
+    // `database`.
+    expect(config('cache.default'))->toBe('redis')
+        ->and(config('session.driver'))->toBe('redis')
+        ->and(config('queue.default'))->not->toBe('database')
+        ->and(config('cache.stores.failover'))->toBeNull()
+        ->and(config('queue.connections.failover'))->toBeNull();
+});
+
+it('keeps the migration lock on its own unprefixed Redis store', function (): void {
+    // Laravel builds a lock key as the store's prefix plus the lock name, and
+    // SwitchTenantCache moves the default store's prefix with the tenant. The
+    // lock therefore lives on a store of its own whose prefix is empty and
+    // which nothing switches, so two app servers compute one key (task T8).
+    expect(config('cache.stores.'.MigrationLock::STORE.'.driver'))->toBe('redis')
+        ->and(config('cache.stores.'.MigrationLock::STORE.'.prefix'))->toBe('')
+        ->and(config('cache.stores.'.MigrationLock::STORE.'.connection'))->toBe(MigrationLock::CONNECTION)
+        ->and(MigrationLock::STORE)->not->toBe(config('cache.default'));
+});
+
+it('keeps sessions in the same Redis database as the cache', function (): void {
+    // Which Redis database the keys sit in, not who can read them: isolation is
+    // SwitchTenantSession's, and it works on whichever connection the handler
+    // uses. Left unset this would be the default connection, which is database 0
+    // while the cache is in database 1.
+    expect(config('session.connection'))->toBe(config('cache.stores.'.config('cache.default').'.connection'));
+});
+
+it('takes no phpredis dependency', function (): void {
+    // predis is the approved client and is pure PHP, so a host that can run OTS
+    // can reach Redis with no extension installed.
+    expect(config('database.redis.client'))->toBe('predis');
 });
 
 it('does not use the vendor switching tasks', function (string $vendorTask): void {
