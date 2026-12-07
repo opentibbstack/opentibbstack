@@ -70,9 +70,36 @@ Tenant databases get their own restricted MySQL user, created by the tenant-crea
 command in Phase 1. Each user can reach only its own tenant database. Do not create
 tenant databases or users by hand, and never name a tenant database in application code.
 
-In local development the `ots` user may hold the privilege to create databases, which the
-Phase 1 command needs. In production the landlord and tenant credentials are separate and
-far narrower — see decision 0002.
+In local development the `ots` user needs two more grants, because Phase 1 creates tenant
+databases and tenant MySQL users. These are the grants the test suite is verified against:
+
+```sql
+GRANT ALL PRIVILEGES ON `ots\_%`.* TO 'ots'@'127.0.0.1' WITH GRANT OPTION;
+GRANT CREATE USER ON *.* TO 'ots'@'127.0.0.1';
+FLUSH PRIVILEGES;
+```
+
+The first is scoped to database names beginning `ots_`, not `*.*`, and it supersedes the
+two per-database grants above. `WITH GRANT OPTION` is needed because each tenant gets its
+own MySQL user that must be granted on its own database (decision 0003), so the account
+that creates a tenant has to be able to hand out privileges it holds. `CREATE USER` is the
+one grant that cannot be scoped to a database pattern, because accounts are not
+database-level objects.
+
+**The underscores in `` `ots\_%` `` are escaped, and that matters.** The database argument
+of `GRANT` is a pattern, not a name: unescaped, every `_` is a single-character wildcard.
+So a grant written `ON ots_tenant_a_testing.*` asks for a pattern that also covers
+`otsXtenantYaZtesting`, which is wider than `` `ots\_%` `` and MySQL refuses it with
+"Access denied ... to database". `Tests\Support\CreatesTenantDatabases` escapes the
+underscores in the grants it issues for the same reason.
+
+The tenant-switch tests (task T5b) need both grants, and they fail loudly naming the
+missing privilege rather than skipping — a test that skipped itself would report tenant
+switching as proved when nothing had been proved.
+
+In production the landlord and tenant credentials are separate and far narrower — see
+decision 0002. Nothing the application runs with needs `CREATE USER`; the tenant-creation
+command runs under its own provisioning credential.
 
 ## First-time setup
 
@@ -192,6 +219,40 @@ connection and runs `ots:migrate-landlord`, and it refuses to do either unless t
 environment is `testing` and the database name ends in `_testing`. The full
 tenant-isolation harness, which also builds tenant databases, arrives in Phase 1 task T7.
 
+### Tenant test databases
+
+`Tests\Support\CreatesTenantDatabases` (task T5b) builds two real tenant databases,
+`ots_tenant_a_testing` and `ots_tenant_b_testing`, each with its own MySQL user
+(`ots_t_a_testing`, `ots_t_b_testing`) granted on that one database. The names and markers
+are constants on `Tests\Support\TenantProbe`; the two account passwords are private
+constants on the harness and exist nowhere else. They are throwaway credentials for
+throwaway accounts on `_testing` databases, in the same class as the MySQL root password in
+`.github/workflows/ci.yml`, and they are never logged and never put into an exception
+message. It needs both grants listed under **Databases** above. Two databases rather than
+one because `tenants.db_username` is UNIQUE, so two tenant rows cannot share the
+development account.
+
+**Every setup statement is idempotent**, so a second run and a fresh database behave the
+same: `CREATE DATABASE IF NOT EXISTS`, `CREATE USER IF NOT EXISTS` followed by `ALTER USER`
+to pin the password whatever a previous run left behind, and `GRANT`, which is idempotent
+by nature. The probe tables inside the two databases are dropped and rebuilt per test.
+
+**It creates both databases and both users once and never drops either.** `DROP DATABASE`
+is refused by the statement policy on every connection, under every bypass purpose, because
+no per-table rule can see which tables a dropped database destroys (task T-A1), and the
+users are left in place because the next run needs them. Removing all four is a manual job:
+
+```sql
+DROP DATABASE ots_tenant_a_testing;
+DROP DATABASE ots_tenant_b_testing;
+DROP USER 'ots_t_a_testing'@'%';
+DROP USER 'ots_t_b_testing'@'%';
+```
+
+This harness does not prove that tenant A's MySQL user is refused on tenant B's database.
+That is a Phase 1 acceptance check and it belongs to task T6, which creates the users, and
+task T7, which owns the isolation suite.
+
 ## Tenancy
 
 Tenancy runs on `spatie/laravel-multitenancy` v4 (decision 0003), required by
@@ -269,19 +330,49 @@ that asks for JSON gets the same nothing as JSON. If the **landlord database can
 reached**, the request fails closed with a `503` and a different page: an outage is never
 reported as an address that does not exist.
 
+### The database connection follows the tenant
+
+Since task T5b, making a tenant current points the `tenant` connection at that tenant's own
+database, as that tenant's own MySQL user, with the password read through the
+`TenantDatabasePassword` cast. `OpenTibbStack\Core\Tenancy\SwitchTenantDatabase` is the
+task, registered in `switch_tenant_tasks`; `TenantConnection` is where the behaviour lives.
+
+- **All three values are checked before any of them is written**, so a broken tenant row
+  never leaves the connection half filled with one tenant's database and another's login.
+- **The database name and the username have to be word characters only** (64 and 32
+  characters, MySQL's own limits). That is DSN and SQL safety, not a naming convention:
+  both travel into the connection string rather than being bound as parameters. Task T6
+  owns the naming convention and may tighten this, never loosen it.
+- **The connection is purged, not reconnected.** The next use re-resolves it, which is also
+  what re-attaches the statement policy to it. So an unreachable tenant database — wrong
+  host, database not created yet, password MySQL rejects — surfaces as a `QueryException`
+  at first use, not when the tenant is made current.
+- **Using the connection with no current tenant throws** `TenantDatabaseUnusable`, from a
+  connection resolver, before the driver is asked for anything. On forget, the connection
+  goes back to that fail-closed template.
+
+**Resolution happens while the service providers boot, so the switch does too.** Spatie
+determines the current tenant during boot, before any middleware runs, and `ResolveTenant`
+then reuses the memoised answer instead of resolving again. One consequence is worth
+knowing: **`/up` is exempt from the host rule but not from tenancy.** On
+`demo.ots.test/up` the tenant has already been made current by the time the middleware
+waives the path, so a tenant whose row cannot produce a connection returns `500` on `/up`
+for that host. Point health checks at the central host, `ots.test/up`, which holds no
+tenant and switches nothing.
+
 ### What is not wired yet
 
-| Config key | State after T5 | Lands in |
+| Config key | State after T5b | Lands in |
 | --- | --- | --- |
-| `switch_tenant_tasks` | `[]` — nothing switches with the tenant | per-resource tasks, deliverable 5 |
+| `switch_tenant_tasks` | one task: the database connection | cache and queue in T8 and T9, sessions with them, file storage in Phase 7 |
 
-A tenant is made current, but the database connection, the cache, the session, the queue
-and the file storage path do not yet follow it. Each lands with the task that can also
-prove isolation for it (`AGENTS.md` rules 7 to 9). Spatie's own `DomainTenantFinder`,
-`PrefixCacheTask` and `SwitchTenantDatabaseTask` are not used: the finder matches a
-`domain` column against the whole host where OTS resolves a subdomain, and the database
-task sets only the database name, not the per-tenant MySQL user. Every key in
-`config/multitenancy.php` carries a comment saying which it is and why.
+The cache, the session, the queue and the file storage path do not yet follow a tenant.
+Each lands with the task that can also prove isolation for it (`AGENTS.md` rules 7 to 9).
+Spatie's own `DomainTenantFinder`, `PrefixCacheTask`, `SwitchTenantDatabaseTask` and
+`SwitchRouteCacheTask` are not used: the finder matches a `domain` column against the whole
+host where OTS resolves a subdomain, and the database task sets only the database name, not
+the per-tenant MySQL user. Every key in `config/multitenancy.php` carries a comment saying
+which it is and why.
 
 Tenant-aware queues are on by default (`queues_are_tenant_aware_by_default`), so a job
 dispatched for a tenant carries that tenant and is made current again before it runs.

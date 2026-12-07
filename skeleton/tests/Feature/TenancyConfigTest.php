@@ -10,9 +10,14 @@ use OpenTibbStack\Core\Tenancy\CentralDomain;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\ResolveTenant;
 use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
+use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 use Pdo\Mysql;
 use Spatie\Multitenancy\Contracts\IsTenant;
+use Spatie\Multitenancy\Tasks\PrefixCacheTask;
+use Spatie\Multitenancy\Tasks\SwitchRouteCacheTask;
+use Spatie\Multitenancy\Tasks\SwitchTenantDatabaseTask;
+use Spatie\Multitenancy\Tasks\TasksCollection;
 use Spatie\Multitenancy\TenantFinder\TenantFinder;
 
 /*
@@ -23,8 +28,9 @@ use Spatie\Multitenancy\TenantFinder\TenantFinder;
  * tenant connection a template with no database and no credentials of its own
  * (AGENTS.md rule 5, decision 0003). The second kind pins what is wired and
  * what is deliberately still inert — the subdomain finder and the host rule are
- * on after T5, the switch-tenant tasks are not — so that whoever turns one on
- * has to change a test and read why it was off.
+ * on after T5, the database switch-tenant task after T5b, the cache, session,
+ * queue and storage tasks are not — so that whoever turns one on has to change
+ * a test and read why it was off.
  */
 
 it('names both sides of the tenancy explicitly', function (): void {
@@ -101,9 +107,27 @@ it('registers the tenant route middleware ahead of the session', function (): vo
         ->toBeLessThan(array_search(StartSession::class, $priority, true));
 });
 
-it('switches nothing until the switch-tenant tasks land with their isolation tests', function (): void {
-    expect(config('multitenancy.switch_tenant_tasks'))->toBe([]);
+it('switches the database connection with the tenant, and nothing else yet', function (): void {
+    // One task after task T5b. The cache, the session, the queue and the file
+    // storage path each land with the task that can also prove isolation for
+    // them (tasks T8 and T9, and Phase 7 for storage), so a vendor task that
+    // covered one of them without that proof is deliberately absent. Whoever
+    // turns the next one on has to change this test and read why.
+    expect(config('multitenancy.switch_tenant_tasks'))->toBe([SwitchTenantDatabase::class])
+        ->and(app(TasksCollection::class)->all())->toHaveCount(1)
+        ->and(app(TasksCollection::class)->first())->toBeInstanceOf(SwitchTenantDatabase::class);
 });
+
+it('does not use the vendor switching tasks', function (string $vendorTask): void {
+    // SwitchTenantDatabaseTask sets only the database name, and in OTS each
+    // tenant also has its own MySQL user (decision 0003). PrefixCacheTask and
+    // SwitchRouteCacheTask belong to tasks OTS has not written yet.
+    expect(config('multitenancy.switch_tenant_tasks'))->not->toContain($vendorTask);
+})->with([
+    SwitchTenantDatabaseTask::class,
+    PrefixCacheTask::class,
+    SwitchRouteCacheTask::class,
+]);
 
 it('makes queued jobs tenant aware by default', function (): void {
     expect(config('multitenancy.queues_are_tenant_aware_by_default'))->toBeTrue()

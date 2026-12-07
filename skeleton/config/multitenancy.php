@@ -9,6 +9,7 @@ use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Queue\CallQueuedClosure;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
+use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
 use Spatie\Multitenancy\Actions\ForgetCurrentTenantAction;
 use Spatie\Multitenancy\Actions\MakeQueueTenantAwareAction;
 use Spatie\Multitenancy\Actions\MakeTenantCurrentAction;
@@ -25,13 +26,12 @@ use Spatie\Multitenancy\Jobs\TenantAware;
 | per tenant, reached through a unique subdomain, with a landlord database for
 | tenants, identities and other shared data.
 |
-| After Phase 1 task T5 a request resolves its tenant from the subdomain and
-| makes it current, but nothing switches with it yet: there is no
-| switch-tenant task, so the database connection, the cache, the session, the
-| queue and the file storage path are untouched. That is deliberate. A borrowed
-| vendor switching task that covers the database but not the cache would look
-| like tenancy while leaking across tenants. Each piece lands with the task
-| that can also prove isolation for it (AGENTS.md rules 7 to 9).
+| After Phase 1 task T5b a request resolves its tenant from the subdomain,
+| makes it current, and the tenant database connection follows: it is pointed
+| at that tenant's own database as that tenant's own MySQL user. The cache, the
+| session, the queue and the file storage path still do not follow a tenant.
+| That is deliberate. Each piece lands with the task that can also prove
+| isolation for it (AGENTS.md rules 7 to 9).
 |
 | OTS writes its own finder and its own switching tasks, under
 | OpenTibbStack\Core\Tenancy, which is the one namespace exempt from the
@@ -83,24 +83,43 @@ return [
     /*
      * What happens when a tenant is made current.
      *
-     * Empty on purpose. Every tenant-scoped resource in AGENTS.md rule 8 —
-     * database connection, cache, session, queue, file storage path — gets an
-     * OTS task here, each one shipping with the test that proves tenant A
-     * cannot reach tenant B through it (Phase 1 deliverable 5).
+     * One task after Phase 1 task T5b: the database connection follows the
+     * tenant. The remaining tenant-scoped resources in AGENTS.md rule 8 — the
+     * cache, the session, the queue and the file storage path — each get their
+     * own OTS task here, and each ships with the test that proves tenant A
+     * cannot reach tenant B through it (Phase 1 deliverable 5, tasks T8 and T9,
+     * and Phase 7 for storage). A borrowed vendor task that covered one of them
+     * without that proof would look like tenancy while leaking across tenants.
      *
      * Spatie's PrefixCacheTask, SwitchTenantDatabaseTask and
      * SwitchRouteCacheTask are not used. SwitchTenantDatabaseTask sets only
      * the database name on the tenant connection, and in OTS each tenant also
      * has its own MySQL user (decision 0003), so the OTS task sets the
-     * username and password from the tenant row as well.
+     * username and password from the tenant row as well, reading the password
+     * through the TenantDatabasePassword cast.
      *
-     * Requirement for that task: using the tenant connection with no current
-     * tenant must throw. The connection template in config/database.php
-     * carries no database name and no credentials, so there is nothing to fall
-     * back to, and the failure has to be an explicit OTS exception rather than
-     * a connection attempt that happens to fail in the driver.
+     * The task validates all three values before it writes any of them, so a
+     * broken tenant row never leaves the connection half filled, and it purges
+     * the connection rather than reconnecting: the next use re-resolves it,
+     * which is also what re-attaches the OTS statement policy to it. An
+     * unreachable tenant database therefore surfaces as a QueryException at
+     * first use rather than when the tenant is made current.
+     *
+     * Using the tenant connection with no current tenant throws. The connection
+     * template in config/database.php carries no database name and no
+     * credentials, so there is nothing to fall back to, and the refusal is an
+     * explicit OTS exception from a connection resolver rather than a
+     * connection attempt that happens to fail in the driver. On forget, the
+     * connection goes back to that template.
+     *
+     * Laravel Octane is not installed in this skeleton. Spatie makes the tenant
+     * current on RequestReceived and forgets it on RequestTerminated when it
+     * is, which runs the task and its reset per request; nothing here assumes
+     * either way.
      */
-    'switch_tenant_tasks' => [],
+    'switch_tenant_tasks' => [
+        SwitchTenantDatabase::class,
+    ],
 
     /*
      * The model that holds a tenant's configuration.

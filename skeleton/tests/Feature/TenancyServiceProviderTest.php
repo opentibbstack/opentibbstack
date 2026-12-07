@@ -3,10 +3,13 @@
 declare(strict_types=1);
 
 use Illuminate\Config\Repository;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Config\Repository as ConfigContract;
 use OpenTibbStack\Core\CoreServiceProvider;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\CentralDomain;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
+use OpenTibbStack\Core\Tenancy\TenantConnection;
 use Spatie\Multitenancy\Models\Tenant as SpatieTenant;
 use Spatie\Multitenancy\MultitenancyServiceProvider;
 
@@ -78,14 +81,46 @@ it('refuses to boot when a named connection does not exist', function (): void {
     $provider->boot(tenancyConfig(['database' => ['connections' => ['tenant' => null]]]));
 })->throws(RuntimeException::class, 'Connection [tenant] is not configured');
 
-it('refuses to boot when the tenant connection carries a per-tenant value', function (string $key): void {
+it('refuses to register when the tenant connection carries a per-tenant value', function (string $key): void {
     // A database name, username or password here would be a shared fallback:
     // a tenant query made with no current tenant would connect to something
     // instead of failing.
-    $provider = new TenancyServiceProvider(app());
+    //
+    // This is checked while the provider registers, not while it boots, and
+    // task T5b moved it there on purpose. Spatie makes the tenant current
+    // while the service providers boot, so by boot time the live configuration
+    // may already hold a tenant's own values and a check against it would
+    // report a correctly switched connection as a misconfigured one. Every
+    // provider registers before any provider boots, so registration is the
+    // last moment the template is guaranteed to be pristine.
+    $container = new Container;
 
-    $provider->boot(tenancyConfig(['database' => ['connections' => ['tenant' => [$key => 'shared']]]]));
-})->with(['database', 'username', 'password'])->throws(RuntimeException::class);
+    $container->instance(
+        ConfigContract::class,
+        tenancyConfig(['database' => ['connections' => ['tenant' => [$key => 'shared']]]]),
+    );
+
+    (new TenancyServiceProvider($container))->register();
+})->with(['database', 'username', 'password'])->throws(RuntimeException::class, 'must not configure');
+
+it('captures the pristine template while registering', function (): void {
+    // The snapshot is what reset() restores and what the boot-time check
+    // reads, so it has to be the connection as config/database.php ships it.
+    $template = app(TenantConnection::class)->template();
+
+    expect($template)->toBe(config('database.connections.'.TenancyServiceProvider::CONNECTION))
+        ->and($template['database'])->toBe('')
+        ->and($template['username'])->toBe('')
+        ->and($template['password'])->toBe('');
+});
+
+it('refuses to register when the tenant connection does not exist at all', function (): void {
+    $container = new Container;
+
+    $container->instance(ConfigContract::class, new Repository(['database' => ['connections' => []]]));
+
+    (new TenancyServiceProvider($container))->register();
+})->throws(RuntimeException::class, 'is not configured in config/database.php');
 
 it('refuses to boot on a tenant model that is not the OTS one', function (mixed $model): void {
     // Everything that makes a tenant usable is on the OTS model: the landlord
