@@ -41,8 +41,10 @@ use Tests\Support\CreatesTenantsForReal;
  * ## Cost
  *
  * One tenant costs a `CREATE DATABASE`, a `CREATE USER`, one `GRANT`, a run of
- * the tenant migrator (the migration folder is empty until task T3a, so that is
- * the migrations table alone) and whatever the isolation cases create. The
+ * the tenant migrator (the migration folder is still empty — task T3a shipped
+ * the command that runs it, not a migration, and the first tenant migration
+ * lands in Phase 2 — so that is the migrations table alone) and whatever the
+ * isolation cases create. The
  * matrix therefore builds one set of tenants per run and loops every case
  * against it, rather than one set per case: the cost is in the tenants, not in
  * the cases.

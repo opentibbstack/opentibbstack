@@ -218,7 +218,8 @@ final class IsolationRegistry
      * Every tenant model that has an isolation case.
      *
      * Empty, because there are no tenant models until Phase 2: the tenant
-     * migration folder is empty until task T3a and
+     * migration folder is still empty — task T3a shipped the command that runs
+     * it, not a migration — and
      * `OpenTibbStack\Core\Models\Tenant` holds nothing. The list is not vacuous
      * for all that — `tests/Feature/Isolation/TenantModelCoverageTest.php`
      * proves the detector reports an unregistered tenant model, against a

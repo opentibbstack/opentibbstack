@@ -395,7 +395,10 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 | Where tenant provisioning runs for the platform-admin create screen, given the provisioning credential must not live in the web request environment | Max | Phase 5 |
 | Isolation harness is test-only in `skeleton/tests/Isolation`, but Phase 1 deliverable 9 says it is "used by all later phases": modules shipping their own isolation cases (rule 25) need it published from core as versioned surface, which needs a proposal | Build proposes, Max approves | Phase 6 |
 | A tenant stays current after its request ends in a long-lived process, because ResolveTenant has no terminate or forget step; unreachable under PHP-FPM, so no production defect today, but the fix must land before workers or Octane serve requests, and the T7 tripwire test is replaced by the correct-behaviour test | Build proposes, Max approves | Phase 1 task T9 |
-
+| Tenant migrations take no statement-policy bypass today; Phase 4's per-tenant audit table is a tenant migration naming a protected table, so it needs a new BypassPurpose case (published surface, proposal required), a BypassKey holder in TenantMigrations, and a third entry in BypassAllowlistTest | Build proposes, Max approves | Phase 4 |
+| `ots:migrate-tenants` runs on active and read-only tenants by default (decision 0008 is silent; suspended and exited are opt-in), so a resumed tenant can be behind on schema: the T11 state command must bring a tenant's schema up to date before it serves requests | Build proposes, Max approves | Phase 1 task T11 |
+| The platform-wide tenant migration lock is opt-in and per host (file cache driver), so two app servers or a forgotten flag can migrate one tenant database twice: at T8 make the lock mandatory and use Redis | Build | Phase 1 task T8 |
+| No per-tenant migration status or rollback command; "which tenants are behind" is a report of the same shape as the T6a orphan detector and is not built in T3a | Build proposes, Max approves | Phase 1 task T12 |
 
 ## Sign-off record
 

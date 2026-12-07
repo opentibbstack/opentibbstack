@@ -16,6 +16,58 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- **`php artisan ots:migrate-tenants`** (`OpenTibbStack\Core\Console\MigrateTenantsCommand`,
+  task T3a): runs the pending migrations in `database/migrations/tenant/` inside each
+  tenant's own database, as that tenant's own MySQL user, through the `TenantMigrations`
+  action task T6 shipped. This is decision 0003's "schema changes run once per tenant, so
+  migrations must be safe to run across many databases and resumable". Laravel's `migrate`
+  is blocked in OTS and spatie's `MigrateTenantAction` is unusable because it calls it. The
+  tenant migration folder is still empty: T3a added the command, not a migration.
+
+  **It migrates `active` and `read-only` tenants by default**, with `suspended` and `exited`
+  opt-in through `--state` and neither refused. Decision 0008 does not say whether a schema
+  change runs in a given state, so the default is a build choice and the reasoning is in
+  `skeleton/README.md`: a migration is operator maintenance rather than a request, a tenant
+  mid-creation is `suspended` for the whole of `CreateTenant`'s work, and every creation
+  that failed from the `CREATE DATABASE` step onward leaves a `suspended` row with an empty
+  database and possibly no account. The cost is schema drift on suspended tenants, and a
+  resumed tenant has to be migrated before it serves requests.
+
+  **`unreachable` and `failed` are different outcomes, and neither is repaired.**
+  `TenantMigrations::assertReachable()` proves a tenant's own account can reach its own
+  database — one `hasTable()` through the connection, so the statement policy sees it and
+  no raw SQL, PDO handle or banned call is involved — before the migration runs. Without it
+  a missing MySQL account and a migration with broken SQL arrive as the same exception type
+  and could only be told apart by guessing at a SQLSTATE. No database, account or grant is
+  ever created, and no tenant row is changed: the orphan detector (task T6a) reports what a
+  failed creation left behind.
+
+  **One tenant failing does not stop the rest** (`--stop-on-failure` is the other
+  behaviour), the run exits non-zero if any tenant was `unreachable` or `failed`, and a
+  re-run is the recovery because each tenant's own `migrations` table says what it already
+  has. The one case a re-run does not fix is a migration that failed halfway: MySQL does
+  not roll back DDL, so it runs again against a database that already holds half of it.
+
+  **Audited per tenant, not per run**, as `tenant.migrated` and `tenant.migration_failed`,
+  written outside any transaction and after the fact for the reason `AuditLog` gives for the
+  tenant side: the schema change is in a tenant database and the audit log is in the
+  landlord database, so there is no shared transaction to put them in. A `--pretend` run and
+  a tenant with nothing pending are not audited. `writeTolerantly()` is not used — that
+  allowlist is `ots:migrate-landlord` alone — so a failed audit write makes the run exit
+  non-zero while the remaining tenants still get their turn.
+
+  The output names a tenant by `id` and `subdomain` only: no practice name (decision 0015),
+  no database name, no MySQL user and never the driver's message, which carries the
+  statement and its bindings (`AGENTS.md` rules 11 and 12). `--isolated` takes a lock on the
+  cache store, which is the `file` driver until task T8: it stops a second run on the same
+  app server and not one on another app server.
+
+  Iteration is deliberately minimal — ids selected once, each tenant loaded on its own, a
+  `forget()` per iteration on top of the one inside `TenantMigrations` — so task T9's
+  tenant-iteration helper replaces one private method rather than the command.
+  `TenantMigrations::runFor()` gained an optional migrator-options argument for `--pretend`
+  and `--step`; it is internal (decision 0014 section 3) and task T6's call site is
+  unchanged.
 - **Tenant isolation harness** (`skeleton/tests/Isolation/`, driven by
   `skeleton/tests/Feature/Isolation/`): the suite MASTERPLAN Phase 1 deliverable 9 calls
   "the tenant-isolation test suite used by all later phases". Two real tenants, built

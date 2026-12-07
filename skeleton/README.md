@@ -222,7 +222,7 @@ Migrations are split into two folders, one per side (`AGENTS.md` rule 23):
 | Folder | Runs | With |
 | --- | --- | --- |
 | `database/migrations/landlord/` | once, on the central database | `php artisan ots:migrate-landlord` |
-| `database/migrations/tenant/` | once per tenant database | `ots:migrate-tenants` (Phase 1 task T3a) |
+| `database/migrations/tenant/` | once per tenant database | `php artisan ots:migrate-tenants` |
 
 `database/migrations/` itself holds no migrations. A file left there would be run by
 neither command, so `tests/Architecture/MigrationFolderTest.php` fails CI if one appears.
@@ -238,6 +238,7 @@ one now prints what to run instead and exits non-zero.
 | `php artisan ots:migrate-landlord` | run the pending landlord migrations; `--pretend`, `--step`, `--force`, `--isolated` |
 | `php artisan ots:migrate-landlord-status` | show which landlord migrations have run |
 | `php artisan ots:migrate-landlord-rollback` | roll back, **local and testing only**; `--step=`, `--batch=`, `--pretend` |
+| `php artisan ots:migrate-tenants` | run the pending tenant migrations in every tenant's own database (see **Tenant migrations** below) |
 | `php artisan ots:make-migration <name> --landlord\|--tenant` | create a migration in the right folder |
 
 Rollback is refused outside `local` and `testing`, and the refusal has no override flag.
@@ -252,6 +253,92 @@ php artisan ots:make-migration create_tenants_table --landlord
 php artisan ots:make-migration create_patients_table --tenant
 ```
 
+### Tenant migrations
+
+`php artisan ots:migrate-tenants` runs the pending migrations in
+`database/migrations/tenant/` inside each tenant's own database, as that tenant's own
+MySQL user. That folder is empty today: task T3a shipped the command, not a migration, and
+the first tenant migration lands with the tenant models in Phase 2.
+
+| Option | What it does |
+| --- | --- |
+| `--tenant=` | one tenant, by **id or subdomain**, repeatable. Selects that tenant whatever its state |
+| `--state=` | run on these states instead of the default, repeatable |
+| `--force` | skip the production confirmation prompt |
+| `--pretend` | print the SQL instead of running it. Changes nothing and is not audited |
+| `--step` | record each migration in its own batch |
+| `--stop-on-failure` | stop at the first tenant that fails instead of continuing |
+| `--isolated` | refuse to start while another run holds the lock (see the limits below) |
+
+**By default it migrates tenants in `active` and `read-only` only.** `suspended` and
+`exited` are opt-in with `--state`, and neither is refused. Decision 0008 names the four
+states and says data is kept in all of them; it does not say whether a schema change runs
+in a given state, so this default is a build choice:
+
+- `read-only` refuses every state-changing *request*. A migration is operator maintenance,
+  not a request, and a read-only practice still has to be able to read its records, which
+  means its schema has to match the code serving them.
+- `suspended` is excluded for two reasons. A tenant being created right now is suspended
+  for the whole of `CreateTenant`'s work and is flipped to `active` last, so a default that
+  included suspended could put a second migrator inside a database that is being created.
+  And every creation that failed from the `CREATE DATABASE` step onward leaves a suspended
+  row whose database is empty and whose MySQL account may not exist, so including them
+  would make failure the normal output of a healthy run.
+- `exited` has no access except the platform admin's exit tools, and `--state=exited` is
+  how an operator says this is one of them.
+
+**The cost of that default is schema drift on suspended tenants.** A practice suspended for
+non-payment for six months comes back behind the code. **A resumed tenant must be migrated
+before it serves requests** — `php artisan ots:migrate-tenants --state=suspended` before
+the state change, or `--tenant=<subdomain>` after it. Making that part of resuming a tenant
+belongs to the state commands (task T11) and is not built here.
+
+**What each tenant's outcome means:**
+
+| Outcome | Meaning |
+| --- | --- |
+| `migrated` | migrations ran, and the run is audited as `tenant.migrated` |
+| `up to date` | nothing was pending. A success, and not audited |
+| `pretended` | `--pretend`, so nothing changed |
+| `unreachable` | that tenant's own MySQL account could not reach its own database |
+| `failed` | a migration threw |
+
+`unreachable` and `failed` are different outcomes on purpose. Before migrating a tenant the
+command proves that tenant's account can reach that tenant's database, so a tenant whose
+account or database is missing is told apart from a migration with broken SQL instead of
+both arriving as the same exception. **Nothing is repaired either way**: no database is
+created, no account is created, no grant is issued and no tenant row is changed. The orphan
+detector (task T6a) is what reports what a failed creation left behind.
+
+**One tenant failing does not stop the others.** The run continues so that one practice's
+broken migration cannot leave the rest behind code that is already deployed, and it exits
+non-zero when any tenant failed or was unreachable. Pass `--stop-on-failure` for the other
+behaviour.
+
+| Exit code | When |
+| --- | --- |
+| `0` | every selected tenant came out `migrated`, `up to date` or `pretended` |
+| `1` | any tenant was `unreachable` or `failed`, any audit entry could not be written, or the selection itself was refused (an unknown state, or a `--tenant` value matching nothing) |
+
+**A re-run is the recovery.** The migrator skips what each tenant's own `migrations` table
+records, so a re-run picks up only that tenant's pending migrations. The one case a re-run
+does not fix is a single migration that failed halfway: MySQL does not roll back DDL, the
+migration is not recorded, so it runs again from the top against a database that already
+holds half of it and fails again. That one is fixed by hand, by a human reading the
+application log.
+
+**The output names a tenant by `id` and `subdomain` and by nothing else.** No practice name
+(decision 0015), no database name, no MySQL user, and never the driver's own message — a
+`QueryException` carries the statement and its bindings. Failures go to the application
+log.
+
+**`--isolated` is a lock on the cache store, which is the `file` driver until task T8 moves
+it to Redis. In plain words: today it stops a second run on the same app server, and it
+does not stop a run on another app server.** It is also opt-in — a run without the flag
+takes no lock at all — and Laravel's migrator has no lock of its own, so two runs on one
+tenant database can both see the same migration pending and both run it. Until T8, only
+one person runs this command at a time.
+
 ### Migrations in tests
 
 `Illuminate\Foundation\Testing\RefreshDatabase` runs `migrate:fresh`, which is one of the
@@ -261,6 +348,14 @@ connection and runs `ots:migrate-landlord`, and it refuses to do either unless t
 environment is `testing` and the database name ends in `_testing`. Tests that need tenant
 databases as well use the isolation harness below, which builds them through the real
 creation path.
+
+`database/migrations/tenant/` is empty, so the tests for `ots:migrate-tenants` need a
+tenant migration that is real but is not a released file in that folder. They point the
+application's database path at `tests/Fixtures/TenantMigrations` for the duration of one
+test (`Tests\Support\UsesFixtureTenantMigrations`), which is all it takes, because
+`TenantMigrations::path()` reads `$app->databasePath()`. Nothing is ever written into the
+application's own migration folder, so a test run that dies leaves no stray migration
+behind, and there is no test-only branch in the command.
 
 ### The tenant isolation harness
 
@@ -720,6 +815,7 @@ Run all of these from `skeleton/`.
 | `composer check` | **the full check command** — style and strict types, PHPStan, Deptrac, Pest (which includes the MPL header check) |
 | `composer test` | the test suite only |
 | `php artisan ots:migrate-landlord` | run the landlord migrations (see Migrations above) |
+| `php artisan ots:migrate-tenants` | run the tenant migrations in every tenant's own database (see Tenant migrations above) |
 | `php artisan ots:create-tenant <subdomain>` | create a tenant: database, MySQL user, schema and row (see Creating a tenant above) |
 | `php artisan …` | any Artisan command |
 

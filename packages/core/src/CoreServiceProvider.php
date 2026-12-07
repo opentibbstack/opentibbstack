@@ -27,6 +27,7 @@ use OpenTibbStack\Core\Console\MakeMigrationCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
+use OpenTibbStack\Core\Console\MigrateTenantsCommand;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
@@ -150,6 +151,7 @@ final class CoreServiceProvider extends ServiceProvider
             MigrateLandlordCommand::class,
             MigrateLandlordStatusCommand::class,
             MigrateLandlordRollbackCommand::class,
+            MigrateTenantsCommand::class,
             MakeMigrationCommand::class,
         ]);
 
