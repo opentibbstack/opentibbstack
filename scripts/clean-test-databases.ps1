@@ -1,0 +1,247 @@
+<#
+.SYNOPSIS
+    Lists, and optionally drops, the empty tenant databases the OTS test suite leaves
+    behind on a development machine.
+
+.DESCRIPTION
+    Nothing in OTS can drop a tenant database: DROP DATABASE is refused on every guarded
+    connection under every bypass purpose (Phase 1 task T-A1), and no code path deletes a
+    tenant database (decision 0008). So a test that creates a tenant for real drops its
+    tables and its MySQL account afterwards and leaves an empty database behind. One full
+    suite run leaves tens of them. They cost nothing but they accumulate.
+
+    This script is for a developer machine only. It is not part of the application, it is
+    never run by CI, and no application code calls it.
+
+    Safety, in the order it matters:
+
+      - It is a dry run by default and drops nothing. Dropping needs both the -Drop
+        switch and the word YES typed at the prompt.
+      - It matches exactly two patterns, `ots\_t\_%\_testing` and
+        `ots\_tenant\_%\_testing`, written into the script as constants. There is no
+        parameter for a pattern, so there is no pattern to get wrong.
+      - Every name it is about to drop is checked a second time, in PowerShell, against a
+        regular expression and against a list of databases that must never be touched
+        (`ots_landlord`, `ots_testing`, `mysql`, `information_schema`, `performance_schema`,
+        `sys`). A name that fails either check is reported and skipped, not dropped.
+      - It never drops a MySQL account. Leftover accounts are listed for you to review by
+        hand.
+      - It never reads .env and never takes a password on the command line. It prompts for
+        the MySQL user and lets the mysql client prompt for the password (`-p`), so no
+        credential is stored, logged, echoed or left in the shell history.
+
+.PARAMETER Drop
+    Actually drop the databases that matched. Without this, nothing is dropped.
+
+.PARAMETER MySqlHost
+    The MySQL host. Defaults to 127.0.0.1.
+
+.PARAMETER Port
+    The MySQL port. Defaults to 3306.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1
+
+    Lists what would be dropped. Drops nothing.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1 -Drop
+
+    Lists what would be dropped, then asks for the word YES before dropping it.
+#>
+
+[CmdletBinding()]
+param(
+    [switch] $Drop,
+    [string] $MySqlHost = '127.0.0.1',
+    [int] $Port = 3306
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+# The only two patterns this script knows. Underscores are escaped because the
+# right-hand side of LIKE treats an unescaped `_` as a single-character wildcard,
+# which would widen both patterns.
+$databasePatterns = @(
+    'ots\_t\_%\_testing',
+    'ots\_tenant\_%\_testing'
+)
+
+# The second check, in PowerShell, on every name the server reported. A name that
+# does not match this is never dropped, whatever the query returned.
+$nameIsThrowaway = '^ots_(t|tenant)_[A-Za-z0-9_]+_testing$'
+
+# Databases that must never be dropped, whatever any pattern says.
+$neverDrop = @(
+    'ots_landlord',
+    'ots_testing',
+    'mysql',
+    'information_schema',
+    'performance_schema',
+    'sys'
+)
+
+# Accounts listed for manual review. `ots_t_a_testing` and `ots_t_b_testing` are
+# the two the old task T5b test harness created; task T7 replaced it and nothing
+# creates them any more.
+$accountPatterns = @(
+    'ots\_t\_%\_testing',
+    'ots\_t\_a\_testing',
+    'ots\_t\_b\_testing'
+)
+
+function Write-Section {
+    param([string] $Text)
+
+    Write-Host ''
+    Write-Host $Text -ForegroundColor Cyan
+    Write-Host ('-' * $Text.Length) -ForegroundColor Cyan
+}
+
+$mysql = Get-Command mysql -ErrorAction SilentlyContinue
+
+if ($null -eq $mysql) {
+    Write-Host '[FAIL] The mysql client is not on PATH. Add your MySQL bin directory to PATH and try again.' -ForegroundColor Red
+    exit 1
+}
+
+$user = Read-Host 'MySQL user'
+
+if ([string]::IsNullOrWhiteSpace($user)) {
+    Write-Host '[FAIL] No user given.' -ForegroundColor Red
+    exit 1
+}
+
+# -p with no value: the client prompts for the password itself, so nothing lands
+# in this script, in the process list or in the shell history.
+$connection = @('-h', $MySqlHost, '-P', "$Port", '-u', $user, '-p')
+
+function Invoke-MySql {
+    param(
+        [string] $Sql,
+        [switch] $AllowFailure
+    )
+
+    # -N drops the header row, -B gives tab-separated output.
+    $output = & mysql @connection '-N' '-B' '-e' $Sql 2>&1
+    $code = $LASTEXITCODE
+
+    if ($code -ne 0 -and -not $AllowFailure) {
+        Write-Host "[FAIL] MySQL refused the statement (exit $code):" -ForegroundColor Red
+        $output | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+        exit 1
+    }
+
+    return [pscustomobject]@{
+        ExitCode = $code
+        Lines    = @($output | Where-Object { $_ -ne '' })
+    }
+}
+
+Write-Section 'Test tenant databases'
+
+$conditions = ($databasePatterns | ForEach-Object { "schema_name LIKE '$_'" }) -join ' OR '
+
+$query = @"
+SELECT s.schema_name,
+       (SELECT COUNT(*) FROM information_schema.tables t WHERE t.table_schema = s.schema_name) AS tables
+FROM information_schema.schemata s
+WHERE $conditions
+ORDER BY s.schema_name
+"@
+
+$result = Invoke-MySql -Sql $query
+
+$candidates = @()
+$rejected = @()
+
+foreach ($line in $result.Lines) {
+    $parts = $line -split "`t"
+    $name = $parts[0]
+    $tables = if ($parts.Count -gt 1) { $parts[1] } else { '?' }
+
+    if ($name -notmatch $nameIsThrowaway -or $neverDrop -contains $name) {
+        $rejected += $name
+        continue
+    }
+
+    $candidates += [pscustomobject]@{ Name = $name; Tables = $tables }
+}
+
+Write-Host ("Patterns: " + ($databasePatterns -join '  ')) -ForegroundColor DarkGray
+Write-Host ("Matched:  {0} database(s)" -f $candidates.Count)
+
+foreach ($candidate in $candidates) {
+    Write-Host ("  {0}  ({1} table(s))" -f $candidate.Name, $candidate.Tables)
+}
+
+if ($rejected.Count -gt 0) {
+    Write-Host ''
+    Write-Host ("Skipped {0} name(s) that matched the query but failed the second check:" -f $rejected.Count) -ForegroundColor Yellow
+    $rejected | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
+}
+
+Write-Section 'Leftover MySQL accounts (listed only, never dropped)'
+
+$accountConditions = ($accountPatterns | ForEach-Object { "user LIKE '$_'" }) -join ' OR '
+
+$accounts = Invoke-MySql -Sql "SELECT user, host FROM mysql.user WHERE $accountConditions ORDER BY user" -AllowFailure
+
+if ($accounts.ExitCode -ne 0) {
+    Write-Host 'Could not read mysql.user with this account, which is normal: a development account holds' -ForegroundColor DarkGray
+    Write-Host 'CREATE USER and nothing else on the mysql database. To see the leftovers, run as root:' -ForegroundColor DarkGray
+    Write-Host ''
+    Write-Host ("  SELECT user, host FROM mysql.user WHERE $accountConditions;") -ForegroundColor DarkGray
+}
+elseif ($accounts.Lines.Count -eq 0) {
+    Write-Host 'None.'
+}
+else {
+    Write-Host ("{0} account(s). Review and drop by hand if you are sure:" -f $accounts.Lines.Count)
+    foreach ($line in $accounts.Lines) {
+        $parts = $line -split "`t"
+        Write-Host ("  DROP USER '{0}'@'{1}';" -f $parts[0], $parts[1])
+    }
+}
+
+if (-not $Drop) {
+    Write-Section 'Dry run'
+    Write-Host 'Nothing was dropped. Re-run with -Drop to drop the databases listed above.'
+    exit 0
+}
+
+if ($candidates.Count -eq 0) {
+    Write-Section 'Nothing to drop'
+    Write-Host 'No database matched both the patterns and the second check.'
+    exit 0
+}
+
+Write-Section 'Confirm'
+Write-Host ("About to DROP {0} database(s). This cannot be undone." -f $candidates.Count) -ForegroundColor Yellow
+Write-Host 'Type YES (capitals) to continue, anything else to abort.' -ForegroundColor Yellow
+
+$answer = Read-Host 'Confirm'
+
+if ($answer -ne 'YES') {
+    Write-Host 'Aborted. Nothing was dropped.'
+    exit 0
+}
+
+$dropped = 0
+
+foreach ($candidate in $candidates) {
+    # Third and last check, immediately before the statement is built.
+    if ($candidate.Name -notmatch $nameIsThrowaway -or $neverDrop -contains $candidate.Name) {
+        Write-Host ("  skipped {0}: not a throwaway tenant database name" -f $candidate.Name) -ForegroundColor Yellow
+        continue
+    }
+
+    Invoke-MySql -Sql ("DROP DATABASE ``{0}``" -f $candidate.Name) | Out-Null
+
+    Write-Host ("  dropped {0}" -f $candidate.Name)
+    $dropped++
+}
+
+Write-Host ''
+Write-Host ("Dropped {0} database(s). No MySQL account was touched." -f $dropped) -ForegroundColor Green

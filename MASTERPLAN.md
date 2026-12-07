@@ -393,6 +393,9 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 | Phase 1 carry-forward checks landed in Phases 2, 5 and 6 | Build | Phase 6 sign-off |
 | Tenant MySQL accounts hold UPDATE and DELETE on their whole database (Phase 1 task T6), which decision 0007 forbids for the audit table: per-table revokes or a second application account | Build proposes, Max approves | Phase 4 |
 | Where tenant provisioning runs for the platform-admin create screen, given the provisioning credential must not live in the web request environment | Max | Phase 5 |
+| Isolation harness is test-only in `skeleton/tests/Isolation`, but Phase 1 deliverable 9 says it is "used by all later phases": modules shipping their own isolation cases (rule 25) need it published from core as versioned surface, which needs a proposal | Build proposes, Max approves | Phase 6 |
+| A tenant stays current after its request ends in a long-lived process, because ResolveTenant has no terminate or forget step; unreachable under PHP-FPM, so no production defect today, but the fix must land before workers or Octane serve requests, and the T7 tripwire test is replaced by the correct-behaviour test | Build proposes, Max approves | Phase 1 task T9 |
+
 
 ## Sign-off record
 
