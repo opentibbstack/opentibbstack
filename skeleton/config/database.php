@@ -131,6 +131,54 @@ return [
             ]) + [Mysql::ATTR_MULTI_STATEMENTS => false] : [],
         ],
 
+        /*
+         * The provisioning connection.
+         *
+         * Creating a tenant means CREATE DATABASE, CREATE USER and GRANT, and
+         * none of them can run on the `tenant` connection: that connection
+         * refuses to resolve while it is blank, and it is blank until a tenant
+         * is current, which cannot happen before that tenant's database exists.
+         *
+         * It is deliberately not the landlord connection either. The account
+         * this connects as holds CREATE USER, which on MySQL can alter any
+         * non-SUPER account on the server, and GRANT OPTION, which can hand
+         * privileges out. That is an operator credential, used by the
+         * ots:create-tenant command and by later provisioning jobs, and it must
+         * never be the credential that serves web requests (decision 0002).
+         *
+         * DB_PROVISION_* falls back to the landlord DB_* values only when the
+         * application environment is local or testing. In every other
+         * environment a missing host, database or username is a refusal that
+         * names the variables to set — see
+         * OpenTibbStack\Core\Database\ProvisioningConnection, which resolves
+         * this connection when a tenant is being created rather than at boot.
+         */
+        'provisioning' => [
+            'driver' => 'mysql',
+            'url' => env('DB_PROVISION_URL'),
+            'host' => env('DB_PROVISION_HOST'),
+            'port' => env('DB_PROVISION_PORT'),
+            'database' => env('DB_PROVISION_DATABASE'),
+            'username' => env('DB_PROVISION_USERNAME'),
+            'password' => env('DB_PROVISION_PASSWORD'),
+            'unix_socket' => env('DB_SOCKET', ''),
+            'charset' => env('DB_CHARSET', 'utf8mb4'),
+            'collation' => env('DB_COLLATION', 'utf8mb4_unicode_ci'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+            /*
+             * Multi-statement execution is off, for the same reason as the two
+             * connections above: a second statement cannot travel in one
+             * string at all. It matters most here, because this is the one
+             * connection that runs statements no query builder could express.
+             */
+            'options' => extension_loaded('pdo_mysql') ? array_filter([
+                Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+            ]) + [Mysql::ATTR_MULTI_STATEMENTS => false] : [],
+        ],
+
     ],
 
     /*

@@ -101,6 +101,46 @@ In production the landlord and tenant credentials are separate and far narrower 
 decision 0002. Nothing the application runs with needs `CREATE USER`; the tenant-creation
 command runs under its own provisioning credential.
 
+### The provisioning credential
+
+Tenant creation runs on its own connection, `provisioning`, configured from
+`DB_PROVISION_*`. **In the `local` and `testing` environments only**, those variables fall
+back to the landlord `DB_*` values, which is why a developer machine needs nothing beyond
+the two grants above. In any other environment a missing host, database or username is a
+refusal naming the variables to set; there is no silent fallback to the credential that
+serves web requests.
+
+On a real server the provisioning account needs exactly these, and the database pattern is
+`ots\_t\_%` — the tenant databases — rather than the wider `ots\_%`, which also covers the
+landlord database:
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES
+  ON `ots\_t\_%`.* TO 'ots_provisioner'@'<app server>' WITH GRANT OPTION;
+GRANT CREATE USER ON *.* TO 'ots_provisioner'@'<app server>';
+```
+
+**This is a high-privilege credential.** `CREATE USER` carries `DROP USER` and
+`ALTER USER`, which on MySQL means it can change or remove any account on the server that
+does not hold `SUPER`; `GRANT OPTION` means it can hand out everything it holds. It belongs
+to the operator CLI and to later provisioning jobs, and it must never be present in the
+web request environment: not in the PHP-FPM pool, not in the web container, not in a `.env`
+the web server reads. A platform that provisioned tenants with its request-serving
+credential would be answering every request with the privileges above.
+
+Each tenant's own account, which the application does authenticate as, gets far less: the
+nine privileges below on its own database and nothing anywhere else. No `GRANT OPTION`, no
+`CREATE USER`, nothing on `*.*`, no `FILE`, no stored programs.
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES
+  ON `ots\_t\_<id>`.* TO 'ots_t_<id>'@'<host>';
+```
+
+`<host>` comes from `OTS_TENANT_DB_USER_HOST`, which is `%` by default in `local` and
+`testing` only. In any other environment it must be set to the app server that reaches the
+database server, and a missing value refuses (decision 0002).
+
 ## First-time setup
 
 ```sh
@@ -250,8 +290,40 @@ DROP USER 'ots_t_b_testing'@'%';
 ```
 
 This harness does not prove that tenant A's MySQL user is refused on tenant B's database.
-That is a Phase 1 acceptance check and it belongs to task T6, which creates the users, and
-task T7, which owns the isolation suite.
+That is a Phase 1 acceptance check, and task T6 proves it for the users it creates — see
+**Tenants created by the test suite** below. Task T7 owns the full isolation suite.
+
+### Tenants created by the test suite
+
+`Tests\Support\CreatesTenantsForReal` (task T6) runs the real creation path against the
+real MySQL server: a database, a MySQL account, a `GRANT` and the tenant migrations, for
+every test in `tests/Feature/CreateTenantTest.php`,
+`tests/Feature/CreateTenantFailureTest.php` and
+`tests/Feature/CreateTenantCommandTest.php`.
+
+Nothing in OTS can drop a tenant database (`DROP DATABASE` is refused everywhere, task
+T-A1), and the provisioner refuses a database that already exists, because a database that
+is already there is either another tenant's data or an orphan. So the harness cannot reuse
+names, and it does not try to: it pushes the `tenants` auto-increment to a fresh random
+base in every test, and `OTS_TENANT_DATABASE_SUFFIX=_testing` in `phpunit.xml` makes every
+name it creates end in `_testing`. That suffix is honoured in the `testing` environment
+only; anywhere else a tenant database is named exactly `ots_t_<id>`.
+
+After each test it drops every table it created and every MySQL account it created. What it
+leaves behind is **empty databases**, one per tenant created, named
+`ots_t_<id>_testing`. They cost nothing but they accumulate on a development machine.
+Listing and removing them is a manual job:
+
+```sql
+SELECT schema_name FROM information_schema.schemata
+WHERE schema_name LIKE 'ots\_t\_%\_testing';
+
+-- then, for each one:
+DROP DATABASE `ots_t_123456789_testing`;
+```
+
+The orphan detector in task T6a will report leftovers like these. CI starts from a fresh
+MySQL server on every run, so nothing accumulates there.
 
 ## Tenancy
 
@@ -265,6 +337,7 @@ depends on whatever `database.default` happens to be:
 | --- | --- |
 | `landlord` | the central database: tenants, identities, other shared data |
 | `tenant` | the current tenant's database — a template, see below |
+| `provisioning` | the server, to create a tenant's database and MySQL user — operator credential, see Databases above |
 
 The `tenant` connection in `config/database.php` sets `database`, `username` and
 `password` to the empty string, and nothing in the environment can fill them. Each tenant
@@ -359,6 +432,52 @@ knowing: **`/up` is exempt from the host rule but not from tenancy.** On
 waives the path, so a tenant whose row cannot produce a connection returns `500` on `/up`
 for that host. Point health checks at the central host, `ots.test/up`, which holds no
 tenant and switches nothing.
+
+### Creating a tenant
+
+```sh
+php artisan ots:create-tenant demo
+```
+
+The subdomain is the one argument. Everything else is decided by the framework: the
+practice name is **prompted for**, and the database name, the MySQL account and its
+password are generated.
+
+- **The practice name is never a command-line argument.** `tenants.name` is classified
+  `encrypted` (decision 0015), and an argument is written to the shell history and visible
+  in the process list to every account on the machine. The command therefore refuses to run
+  with `--no-interaction`; automation uses `OpenTibbStack\Core\Tenancy\CreateTenant`
+  directly, which is what the isolation harness (task T7) and the platform-admin screen
+  (Phase 5 deliverable 5) will do. The name is not printed back: the confirmation line names
+  the tenant by id and subdomain.
+- **The subdomain is normalised** — trimmed and lowercased — shown back, and then checked
+  against the same reserved list and format rules the tenant finder uses. A reserved or
+  malformed name is refused before anything is written.
+- **The database and the MySQL account are both named `ots_t_<id>`**, from the tenant's own
+  primary key. The password is 32 bytes of `random_bytes()` as hexadecimal, stored through
+  the encrypted cast, shown nowhere and logged nowhere.
+- **The row goes in `suspended` and is flipped to `active` last**, only once the database,
+  the account, the grants and the tenant migrations have all succeeded. Both state changes
+  share a transaction with their audit entry: `tenant.creation_started`, then
+  `tenant.created`.
+
+If any step fails, the command exits non-zero, the tenant row **stays suspended and is
+never deleted**, the rollback removes the MySQL account and any tables a half-finished
+migration left, and `tenant.creation_failed` records the step and what was cleaned up.
+
+Two consequences are worth knowing before the first real tenant:
+
+- **The empty database is left behind.** Nothing in OTS may drop a tenant database:
+  `DROP DATABASE` is refused on every guarded connection under every bypass purpose (task
+  T-A1), and no code path deletes a tenant database (decision 0008). The orphan detector in
+  task T6a reports what is left.
+- **A failed creation spends its subdomain.** The row survives, the unique index holds, and
+  subdomains are never reissued — so the next attempt needs a different subdomain. The error
+  message says so. There is no resume path.
+
+A failure at the very last step is the one exception to "failed means unusable": if the flip
+to `active` cannot be written, the tenant is complete and working but still `suspended`.
+Nothing is torn down, and a platform admin activates it with the state command in task T11.
 
 ### What is not wired yet
 
@@ -528,6 +647,7 @@ Run all of these from `skeleton/`.
 | `composer check` | **the full check command** — style and strict types, PHPStan, Deptrac, Pest (which includes the MPL header check) |
 | `composer test` | the test suite only |
 | `php artisan ots:migrate-landlord` | run the landlord migrations (see Migrations above) |
+| `php artisan ots:create-tenant <subdomain>` | create a tenant: database, MySQL user, schema and row (see Creating a tenant above) |
 | `php artisan …` | any Artisan command |
 
 `composer check` is the gate. Run it before reporting any task as done, and paste its real
