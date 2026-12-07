@@ -101,6 +101,44 @@ if (Test-Path $artisan) {
     Warn "skeleton\artisan not found yet (create the Laravel app first)"
 }
 
+# --- .env keys the app refuses to boot without -----------------------------
+# Only the keys named here are read, and only whether they are set and what
+# they are set to is reported. Nothing else from .env is printed.
+$envFile = Join-Path $PSScriptRoot '..\skeleton\.env'
+if (-not (Test-Path $envFile)) {
+    Warn "skeleton\.env not found; run 'composer setup' in skeleton, then set the keys in skeleton/README.md"
+} else {
+    function Get-EnvValue($file, $key) {
+        $line = Select-String -Path $file -Pattern "^\s*$key\s*=" -ErrorAction SilentlyContinue | Select-Object -Last 1
+        if (-not $line) { return $null }
+        $value = ($line.Line -split '=', 2)[1]
+        if ($null -eq $value) { return '' }
+        return $value.Trim().Trim('"').Trim("'")
+    }
+
+    # The domain the tenant subdomains sit under. It decides which hosts may
+    # hold a tenant, so the app refuses to boot without it (Phase 1 task T5).
+    $centralDomain = Get-EnvValue $envFile 'OTS_CENTRAL_DOMAIN'
+    if ([string]::IsNullOrWhiteSpace($centralDomain)) {
+        Bad "OTS_CENTRAL_DOMAIN is not set in skeleton\.env; the app refuses to boot without it (add OTS_CENTRAL_DOMAIN=ots.test)"
+    } elseif ($centralDomain -eq 'ots.test') {
+        Ok "OTS_CENTRAL_DOMAIN=ots.test"
+    } else {
+        Warn "OTS_CENTRAL_DOMAIN=$centralDomain; the rest of this script checks ots.test, so those checks will not match"
+    }
+
+    # APP_URL has to name the same host: it is what a relative URL and a
+    # redirect are built against.
+    $appUrl = Get-EnvValue $envFile 'APP_URL'
+    if ([string]::IsNullOrWhiteSpace($appUrl)) {
+        Bad "APP_URL is not set in skeleton\.env (add APP_URL=http://ots.test)"
+    } elseif ($appUrl -eq 'http://ots.test') {
+        Ok "APP_URL=http://ots.test"
+    } else {
+        Warn "APP_URL=$appUrl; locally it should be http://ots.test and name the same host as OTS_CENTRAL_DOMAIN"
+    }
+}
+
 # --- Hostnames -------------------------------------------------------------
 # Every tenant lives on its own subdomain and the tenant is resolved from the
 # host header (decision 0003), so ots.test and at least one subdomain have to

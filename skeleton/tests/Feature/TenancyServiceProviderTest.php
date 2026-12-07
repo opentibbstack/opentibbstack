@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Config\Repository;
 use OpenTibbStack\Core\CoreServiceProvider;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use OpenTibbStack\Core\Tenancy\CentralDomain;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 use Spatie\Multitenancy\Models\Tenant as SpatieTenant;
 use Spatie\Multitenancy\MultitenancyServiceProvider;
@@ -37,6 +38,9 @@ function tenancyConfig(array $overrides = []): Repository
                 'landlord' => ['driver' => 'mysql', 'database' => 'ots_landlord'],
                 'tenant' => ['driver' => 'mysql', 'database' => '', 'username' => '', 'password' => ''],
             ],
+        ],
+        'ots' => [
+            'central_domain' => 'ots.test',
         ],
     ], $overrides));
 }
@@ -97,6 +101,33 @@ it('refuses to boot on a tenant model that is not the OTS one', function (mixed 
     'not a class' => ['tenants'],
     'null' => [null],
 ])->throws(RuntimeException::class, 'multitenancy.tenant_model must be');
+
+it('refuses to boot without a central domain', function (): void {
+    // Without it no host resolves to a tenant, so every practice would see the
+    // neutral not-found page and the platform would look empty rather than
+    // misconfigured.
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig(['ots' => ['central_domain' => null]]));
+})->throws(RuntimeException::class, CentralDomain::ENV_KEY);
+
+it('refuses to boot on a central domain that is not one', function (mixed $domain): void {
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig(['ots' => ['central_domain' => $domain]]));
+})->with([
+    'empty' => '',
+    'not a string' => 1,
+    'padded' => ' ots.test',
+    'uppercase' => 'OTS.test',
+    'with a scheme' => 'http://ots.test',
+    'with a port' => 'ots.test:8080',
+    'with a path' => 'ots.test/',
+    'leading dot' => '.ots.test',
+    'trailing dot' => 'ots.test.',
+    'single label' => 'localhost',
+    'ip address' => '127.0.0.1',
+])->throws(RuntimeException::class);
 
 it('boots on a subclass of the OTS tenant model', function (): void {
     // Published models are extendable public API (decision 0014 section 1).

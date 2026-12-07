@@ -1,0 +1,307 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
+use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Enums\TenantState;
+use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
+use OpenTibbStack\Core\Models\Landlord\Tenant;
+use OpenTibbStack\Core\Tenancy\RequireTenant;
+use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
+use Pdo\Mysql;
+use Tests\Support\RefreshesLandlordDatabase;
+
+/*
+ * Tenant resolution by subdomain, over real requests (Phase 1 deliverable 2,
+ * task T5).
+ *
+ * The tests here go through the HTTP stack rather than calling the finder,
+ * because what T5 promises is a property of a request: this host reaches this
+ * tenant, every other host reaches the neutral page, and the landlord database
+ * is asked once.
+ *
+ * The probe routes are registered in the test rather than shipped in
+ * routes/web.php. Every route has to declare the permission it needs
+ * (AGENTS.md rule 15) and permissions arrive in Phase 2, so T5 ships no tenant
+ * route of its own.
+ */
+
+uses(RefreshesLandlordDatabase::class);
+
+/**
+ * Three tenants, one per state that matters here: resolution must not care.
+ *
+ * Saved the way the creation command (task T6) will: the identifiers and the
+ * state are assigned explicitly, because they are not mass assignable.
+ */
+function t5Tenant(string $subdomain, TenantState $state = TenantState::Active): Tenant
+{
+    $tenant = new Tenant;
+
+    $tenant->forceFill([
+        'name' => 'Practice '.$subdomain,
+        'subdomain' => $subdomain,
+        'database' => 'ots_tenant_'.str_replace('-', '_', $subdomain),
+        'db_username' => 'ots_t_'.str_replace('-', '_', $subdomain),
+        'db_password' => 'tenant-db-password-'.$subdomain,
+        'state' => $state,
+    ]);
+
+    $tenant->save();
+
+    return $tenant;
+}
+
+/**
+ * Every query this request made against the landlord `tenants` table.
+ *
+ * @return list<string>
+ */
+function t5TenantQueries(Closure $during): array
+{
+    $queries = [];
+
+    DB::listen(static function (QueryExecuted $query) use (&$queries): void {
+        if (str_contains($query->sql, 'tenants')) {
+            $queries[] = $query->sql;
+        }
+    });
+
+    $during();
+
+    return $queries;
+}
+
+beforeEach(function (): void {
+    Route::middleware(RequireTenant::ALIAS)->get('/t5/tenant', static fn (): string => Tenant::current()?->subdomain ?? 'none');
+
+    Route::get('/t5/open', static fn (): string => 'open');
+
+    t5Tenant('demo');
+    t5Tenant('clinic-two');
+    t5Tenant('paused', TenantState::Suspended);
+    t5Tenant('gone', TenantState::Exited);
+});
+
+it('resolves the tenant named by the subdomain', function (): void {
+    $this->get('http://demo.ots.test/t5/tenant')
+        ->assertOk()
+        ->assertSee('demo');
+
+    expect(Tenant::checkCurrent())->toBeTrue()
+        ->and(Tenant::current()?->subdomain)->toBe('demo');
+});
+
+it('resolves each tenant to its own row and never to another', function (string $subdomain): void {
+    $this->get("http://{$subdomain}.ots.test/t5/tenant")
+        ->assertOk()
+        ->assertSee($subdomain);
+
+    expect(Tenant::current()?->subdomain)->toBe($subdomain);
+})->with(['demo', 'clinic-two']);
+
+it('resolves a tenant whatever its state', function (string $subdomain): void {
+    // T5 resolves; T10 decides what a state permits. A finder that returned
+    // null for a suspended tenant would answer "this practice does not exist"
+    // instead of the notice page decision 0008 requires.
+    $this->get("http://{$subdomain}.ots.test/t5/tenant")
+        ->assertOk()
+        ->assertSee($subdomain);
+
+    expect(Tenant::current()?->state)->not->toBe(TenantState::Active);
+})->with([
+    'suspended' => 'paused',
+    'exited' => 'gone',
+]);
+
+it('lowercases the host before it splits the label off', function (): void {
+    $this->get('http://DEMO.OTS.TEST/t5/tenant')->assertOk()->assertSee('demo');
+});
+
+it('ignores a trailing dot and a port on the host', function (string $host): void {
+    $this->get("http://{$host}/t5/tenant")->assertOk()->assertSee('demo');
+})->with([
+    'fqdn' => 'demo.ots.test.',
+    'port' => 'demo.ots.test:8080',
+]);
+
+it('serves the central routes on the central host, with no tenant', function (): void {
+    $this->get('http://ots.test/t5/open')->assertOk()->assertSee('open');
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+});
+
+it('keeps the application root on the central host', function (): void {
+    // ExampleTest covers this through a relative URI, which resolves against
+    // APP_URL. This states the same thing with the host spelled out.
+    $this->get('http://ots.test/')->assertOk();
+});
+
+it('refuses a tenant-only route on the central host', function (): void {
+    $this->get('http://ots.test/t5/tenant')->assertNotFound();
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+});
+
+it('gives the neutral page to every host that holds no tenant', function (string $host): void {
+    $this->get("http://{$host}/t5/open")->assertNotFound();
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+})->with([
+    'unknown subdomain' => 'nosuch.ots.test',
+    'reserved subdomain' => 'www.ots.test',
+    'reserved api host' => 'api.ots.test',
+    'hyphen at the edge' => '-demo.ots.test',
+    'punycode label' => 'xn--80ak6aa92e.ots.test',
+    'consecutive hyphens' => 'demo--two.ots.test',
+    'two labels below the domain' => 'a.b.ots.test',
+    'central domain as a prefix' => 'demo.ots.test.evil.test',
+    'suffix without a dot boundary' => 'xots.test',
+    'outside the central domain' => 'demo.evil.test',
+    'unrelated host' => 'localhost',
+    'ip address' => '127.0.0.1',
+]);
+
+it('gives the neutral page on the application root too, not only on tenant routes', function (string $host): void {
+    // The host rule is one rule for every route: an unknown or reserved host
+    // never reaches the central application.
+    $this->get("http://{$host}/")->assertNotFound();
+})->with([
+    'valid but unknown subdomain' => 'nosuch.ots.test',
+    'reserved subdomain' => 'www.ots.test',
+]);
+
+it('answers the health endpoint on any host', function (string $host): void {
+    // The one exemption. A load balancer and a deployment script call it
+    // before DNS, the central domain setting or the tenants table are
+    // necessarily right.
+    $this->get("http://{$host}/up")->assertOk();
+})->with([
+    'the central host' => 'ots.test',
+    'a tenant host' => 'demo.ots.test',
+    'an unknown subdomain' => 'nosuch.ots.test',
+    'a reserved subdomain' => 'www.ots.test',
+    'a host outside the central domain' => 'evil.test',
+]);
+
+it('exempts the health path exactly, not anything beginning with it', function (): void {
+    $this->get('http://nosuch.ots.test/up/x')->assertNotFound();
+    $this->get('http://nosuch.ots.test/upload')->assertNotFound();
+});
+
+it('does not let a forwarded host select a tenant', function (array $headers): void {
+    // Tenant resolution reads the Host header and never a forwarded one: which
+    // proxies are trusted is a per-deployment middleware setting, and it must
+    // not be able to change which tenant's records a request reaches
+    // (AGENTS.md rule 17).
+    $this->get('http://ots.test/t5/tenant', $headers)->assertNotFound();
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+})->with([
+    'x-forwarded-host' => [['X-Forwarded-Host' => 'demo.ots.test']],
+    'x-forwarded-server' => [['X-Forwarded-Server' => 'demo.ots.test']],
+    'x-original-host' => [['X-Original-Host' => 'demo.ots.test']],
+    'x-host' => [['X-Host' => 'demo.ots.test']],
+    'forwarded' => [['Forwarded' => 'host=demo.ots.test']],
+]);
+
+it('does not let a host that only looks like a tenant select one', function (): void {
+    $this->get('http://demo.ots.test.evil.test/t5/tenant')->assertNotFound();
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+});
+
+it('asks the landlord database once for a tenant it finds', function (): void {
+    $queries = t5TenantQueries(fn () => $this->get('http://demo.ots.test/t5/tenant')->assertOk());
+
+    expect($queries)->toHaveCount(1);
+});
+
+it('asks the landlord database once for a subdomain it does not find', function (): void {
+    $queries = t5TenantQueries(fn () => $this->get('http://nosuch.ots.test/t5/open')->assertNotFound());
+
+    expect($queries)->toHaveCount(1);
+});
+
+it('asks the landlord database not at all for a label it can refuse', function (): void {
+    // A reserved or malformed label never reaches a query: the checker refuses
+    // it first.
+    $queries = t5TenantQueries(fn () => $this->get('http://www.ots.test/t5/open')->assertNotFound());
+
+    expect($queries)->toBeEmpty();
+});
+
+it('looks a subdomain up once per request, even when the first look found nothing', function (): void {
+    // In production spatie resolves the tenant while the providers boot and the
+    // middleware reuses that answer. The boot pass is skipped for console
+    // processes, including this test runner, so the memo is exercised directly:
+    // two calls with the same request, one query.
+    $finder = app(SubdomainTenantFinder::class);
+    $request = Request::create('http://nosuch.ots.test/');
+
+    $queries = t5TenantQueries(static function () use ($finder, $request): void {
+        expect($finder->findForRequest($request))->toBeNull()
+            ->and($finder->findForRequest($request))->toBeNull();
+    });
+
+    expect($queries)->toHaveCount(1);
+});
+
+it('memoises a tenant it found on the request, not on itself', function (): void {
+    $finder = app(SubdomainTenantFinder::class);
+    $first = Request::create('http://demo.ots.test/');
+    $second = Request::create('http://clinic-two.ots.test/');
+
+    expect($finder->findForRequest($first)?->subdomain)->toBe('demo')
+        ->and($finder->findForRequest($second)?->subdomain)->toBe('clinic-two')
+        ->and($finder->findForRequest($first)?->subdomain)->toBe('demo');
+
+    $queries = t5TenantQueries(static function () use ($finder, $first): void {
+        $finder->findForRequest($first);
+    });
+
+    expect($queries)->toBeEmpty();
+});
+
+it('fails closed, and not as a not-found, when the landlord database is unreachable', function (): void {
+    $notFound = $this->get('http://nosuch.ots.test/t5/open');
+    $notFound->assertNotFound();
+
+    // A closed port on the loopback address refuses the connection at once, and
+    // the short timeout caps the wait if anything is listening after all, so a
+    // dead landlord cannot stall the suite.
+    config([
+        'database.connections.'.LandlordMigrations::CONNECTION.'.host' => '127.0.0.1',
+        'database.connections.'.LandlordMigrations::CONNECTION.'.port' => 1,
+        'database.connections.'.LandlordMigrations::CONNECTION.'.options' => [
+            PDO::ATTR_TIMEOUT => 1,
+            Mysql::ATTR_MULTI_STATEMENTS => false,
+        ],
+    ]);
+
+    DB::purge(LandlordMigrations::CONNECTION);
+
+    try {
+        $response = $this->get('http://demo.ots.test/t5/tenant');
+
+        $response->assertStatus(503);
+
+        expect($response->headers->get('Retry-After'))->toBe('60')
+            ->and($response->getContent())->not->toBe($notFound->getContent());
+    } finally {
+        DB::purge(LandlordMigrations::CONNECTION);
+    }
+});
+
+it('says nothing about the host in the outage it reports', function (): void {
+    // The message reaches the log on every request for as long as the outage
+    // lasts, and a Host header is untrusted input (AGENTS.md rule 11).
+    $message = TenantLookupUnavailable::whileResolvingSubdomain()->getMessage();
+
+    expect($message)->not->toContain('ots.test')
+        ->and($message)->not->toContain('demo');
+});

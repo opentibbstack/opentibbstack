@@ -16,6 +16,36 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- Tenant resolution by subdomain (`OpenTibbStack\Core\Tenancy\SubdomainTenantFinder`,
+  now `multitenancy.tenant_finder`). It reads the `Host` header and never
+  `X-Forwarded-Host`, so no trusted-proxy setting can change which tenant a request
+  reaches; checks the label through the same `ChecksSubdomain` rules the creation
+  command will use, so a reserved or malformed label never reaches a query; and looks
+  it up once per request on the unique `subdomain` column. A tenant of **any** state
+  resolves: what a state permits is enforced by tasks T10 and T11. No caching until
+  Redis lands in task T8.
+- **One host rule for the whole application** (`OpenTibbStack\Core\Tenancy\ResolveTenant`,
+  prepended to the global middleware stack): a request is served only on the exact
+  central host, or on a host that resolves to a tenant. Everything else — unknown,
+  reserved, malformed, several labels below the central domain, outside the central
+  domain, no `Host` header — gets the neutral not-found page on every route, in every
+  environment, before routing, the session and any cookie. The exact path `/up` is the
+  one exemption, so a health check still answers while DNS or the central domain
+  setting is wrong.
+- `OpenTibbStack\Core\Tenancy\RequireTenant`, registered as the `ots.tenant` middleware
+  alias for tenant-only route groups and ordered ahead of `StartSession` in the
+  middleware priority list, so a refusal starts no session and sets no cookie.
+- The neutral not-found page (`OpenTibbStack\Core\Tenancy\NeutralNotFound`): one
+  response for every cause, byte for byte, with no host, no platform name, no tenant
+  name, no link and nothing loaded from a third party, in HTML or JSON. An answer that
+  differed by cause would let a stranger enumerate the practices on the platform.
+- `OpenTibbStack\Core\Exceptions\TenantLookupUnavailable` and a `503` fail-closed page
+  for it: a landlord database that cannot be reached is never reported as an address
+  that does not exist. Its message carries no part of the host.
+- `config/ots.php` with `central_domain`, from `OTS_CENTRAL_DOMAIN`. No default:
+  `TenancyServiceProvider` refuses to boot without a usable value, because a platform
+  without it answers every request with the not-found page and looks empty rather than
+  misconfigured. **Add `OTS_CENTRAL_DOMAIN=ots.test` to `skeleton/.env`.**
 - The landlord `tenants` table: `name`, `subdomain`, `database`, `db_username`,
   `db_password`, `state` and timestamps, with every column classified under rule 10.
   `subdomain`, `database` and `db_username` are each unique, because two tenants

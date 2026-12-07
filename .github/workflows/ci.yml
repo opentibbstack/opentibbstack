@@ -53,6 +53,7 @@ jobs:
 
     env:
       APP_ENV: testing
+      OTS_CENTRAL_DOMAIN: ots.test
       DB_CONNECTION: landlord
       DB_HOST: 127.0.0.1
       DB_PORT: 3306

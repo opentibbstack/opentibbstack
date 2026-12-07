@@ -109,7 +109,7 @@ This plan turns the agreed decisions in `docs/decisions/` into build phases. Eve
 **Deliverables**
 1. Central identity in the landlord database: logins, credentials, MFA, account type, tenant memberships.
 2. Account types: `platform admin`, `practice user`, `patient`, `third party`. Patient and third-party types are created now but get their screens in Phase 9.
-3. Central sign-in on one domain, then a handoff token to the tenant subdomain. The token is single-use, short-lived, and bound to one user and one tenant.
+3. Central sign-in on one domain, then a handoff token to the tenant subdomain. The token is single-use, short-lived, and bound to one user and one tenant.  The sign-in host, and every other central host (for example the patient portal in Phase 9), must be added to the central hosts that the T5 host gate allows, because a host that is neither the central host nor a tenant gets the neutral not-found page.
 4. Tenant picker for users who belong to several tenants.
 5. MFA: time-based codes and passkeys. Mandatory for practice users and platform admins. Recovery codes.
 6. Roles and permissions stored in each tenant database.

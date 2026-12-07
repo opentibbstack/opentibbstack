@@ -81,15 +81,24 @@ cd skeleton
 composer setup
 ```
 
-`composer setup` installs dependencies, creates `.env` from `.env.example` if it is
-missing, generates the application key, runs the landlord migrations with
+`composer setup` creates `.env` from `.env.example` if it is missing, installs
+dependencies, generates the application key, runs the landlord migrations with
 `php artisan ots:migrate-landlord`, and installs and builds the front-end assets.
+
+**Use `composer setup`, not a plain `composer install`, on a fresh clone.** The order
+matters: `composer install` ends by running `php artisan package:discover`, which boots the
+application, and the application refuses to boot without `OTS_CENTRAL_DOMAIN` (see below).
+`composer setup` puts `.env` in place first, so the key exists by the time anything boots.
+A plain `composer install` on a clone with no `.env` fails at that last step with a message
+naming the variable to set; the dependencies are already installed by then, so adding the
+value and re-running is enough.
 
 Then set these keys in `skeleton/.env`:
 
 | Key | Local value |
 | --- | --- |
 | `APP_URL` | `http://ots.test` |
+| `OTS_CENTRAL_DOMAIN` | `ots.test` |
 | `DB_HOST` | `127.0.0.1` |
 | `DB_PORT` | `3306` |
 | `DB_DATABASE` | `ots_landlord` |
@@ -97,6 +106,25 @@ Then set these keys in `skeleton/.env`:
 | `DB_PASSWORD` | your local password |
 | `DB_TENANT_HOST` | `127.0.0.1` |
 | `DB_TENANT_PORT` | `3306` |
+
+`OTS_CENTRAL_DOMAIN` is the domain the tenant subdomains sit under. It has no default and
+the application refuses to boot without a usable value: it decides which hosts may hold a
+tenant, so a platform running without it would answer every request with the neutral
+not-found page and look empty rather than misconfigured. See One host rule below.
+
+**Deploying to a server: set `OTS_CENTRAL_DOMAIN` in the real environment before
+`composer install` runs.** Not afterwards, and not only in a `.env` written by a later step
+of the deployment. `composer install` finishes by running `php artisan package:discover`,
+which boots the application and therefore hits the guard, so a deployment that installs
+first and configures second fails at the install step. Put it wherever that host keeps its
+environment — the systemd unit, the PHP-FPM pool, the container's environment, the shell
+profile the deploy runs under — or write `.env` before installing. A real environment
+variable wins over `.env`, because Laravel's loader does not overwrite variables that are
+already set.
+
+The guard is fail-closed on purpose and is not relaxed for console commands. The same
+value is needed by the tenant-iteration helper, the creation command and the queue worker,
+not only by HTTP requests, so a build that cannot see it is a build that must not start.
 
 `DB_TENANT_HOST` and `DB_TENANT_PORT` say where the tenant databases live, and that is
 all the environment gets to say about a tenant. There is no `DB_TENANT_DATABASE`,
@@ -193,23 +221,67 @@ half of this at boot: it refuses to boot if either connection name is missing, i
 connection does not exist, or if the tenant connection carries any of the three
 per-tenant values.
 
+### One host rule
+
+Since task T5 a request is served only if its `Host` header is one of two things:
+
+- **exactly the central host** (`OTS_CENTRAL_DOMAIN`, locally `ots.test`), which holds no
+  tenant and serves the central side; or
+- **a host that resolves to a tenant** (`<subdomain>.ots.test`), which is then made
+  current.
+
+Everything else gets the neutral not-found page, **on every route, in every environment**:
+an unknown subdomain, a reserved one, a malformed one, several labels below the central
+domain (`a.b.ots.test`), a host outside the central domain, and a request with no `Host`
+header. A tenant of any state resolves — `suspended` and `exited` included — because what
+a state permits is enforced by tasks T10 and T11, and a finder that hid a suspended tenant
+would say "this practice does not exist" instead of showing the notice page decision 0008
+requires.
+
+The rule lives in `OpenTibbStack\Core\Tenancy\ResolveTenant`, prepended to the global
+middleware stack, so it is applied before routing, before the session starts and before a
+cookie is queued. `ots.tenant` (`RequireTenant`) is what a tenant-only route group
+declares; it is registered ahead of `StartSession` in the middleware priority list, so a
+refusal there sets no cookie either.
+
+**The one exemption is the exact path `/up`**, Laravel's health endpoint, which answers on
+any host. A load balancer, a deployment script and an uptime check call it, and it has to
+answer before DNS, `OTS_CENTRAL_DOMAIN` or the `tenants` table are necessarily right —
+otherwise a misconfiguration this rule is meant to report looks identical to the whole
+application being down. The exemption is the exact path: `/up/x` and `/upload` are not
+exempt.
+
+**Laravel's trusted-hosts setting is not this rule and cannot be.** It runs as middleware,
+which is after spatie's boot-time tenant determination, and it switches itself off in the
+`local` environment and under the test runner. It is configured from the same central
+domain, but its job here is URL generation and redirects. The control that stops a forged
+host from selecting a tenant is the finder: it reads the `Host` header and never
+`X-Forwarded-Host`, so no trusted-proxy setting can change which tenant a request reaches.
+In production the web server is configured with `server_name ots.test *.ots.test` and
+`proxy_set_header Host $host`, so a host nobody serves never reaches PHP.
+
+The not-found page is one response for every cause — same status, same bytes, same headers
+— and it says nothing: no host, no platform name, no tenant name, no link, and nothing
+loaded from a third party. That is deliberate. An answer that differed by cause would let a
+stranger tell "no such practice" from "that name is reserved" from "wrong host for that
+practice", and from those three the platform's practice list can be enumerated. A request
+that asks for JSON gets the same nothing as JSON. If the **landlord database cannot be
+reached**, the request fails closed with a `503` and a different page: an outage is never
+reported as an address that does not exist.
+
 ### What is not wired yet
 
-After Phase 1 task T2 the package is installed and both sides are named, but **nothing
-makes a tenant current**:
-
-| Config key | State after T2 | Lands in |
+| Config key | State after T5 | Lands in |
 | --- | --- | --- |
-| `tenant_finder` | `null` — no request resolves a tenant | subdomain finder, Phase 1 deliverable 2 |
-| `switch_tenant_tasks` | `[]` — nothing switches | per-resource tasks, deliverable 5 |
-| `tenant_model` | the package's own model | OTS landlord model and `tenants` table, deliverable 1 |
+| `switch_tenant_tasks` | `[]` — nothing switches with the tenant | per-resource tasks, deliverable 5 |
 
-Each one lands with the task that can also prove isolation for it (`AGENTS.md` rules 7 to
-9). Spatie's own `DomainTenantFinder`, `PrefixCacheTask` and `SwitchTenantDatabaseTask`
-are not used: the finder matches a `domain` column against the whole host where OTS
-resolves a subdomain, and the database task sets only the database name, not the
-per-tenant MySQL user. Every key in `config/multitenancy.php` carries a comment saying
-which it is and why.
+A tenant is made current, but the database connection, the cache, the session, the queue
+and the file storage path do not yet follow it. Each lands with the task that can also
+prove isolation for it (`AGENTS.md` rules 7 to 9). Spatie's own `DomainTenantFinder`,
+`PrefixCacheTask` and `SwitchTenantDatabaseTask` are not used: the finder matches a
+`domain` column against the whole host where OTS resolves a subdomain, and the database
+task sets only the database name, not the per-tenant MySQL user. Every key in
+`config/multitenancy.php` carries a comment saying which it is and why.
 
 Tenant-aware queues are on by default (`queues_are_tenant_aware_by_default`), so a job
 dispatched for a tenant carries that tenant and is made current again before it runs.
@@ -227,8 +299,11 @@ early in the request, never from user input (decision 0003). So local developmen
 `ots.test` for the central app plus `*.ots.test` for tenants — for example
 `demo.ots.test` and `clinic-two.ots.test`.
 
-Tenant resolution itself arrives in Phase 1. Until then the only requirement is that the
-hostnames resolve and reach this app, which is what the rest of this section sets up.
+Tenant resolution is live since task T5, so these hostnames now decide what answers at
+all: `ots.test` serves the central side, a subdomain with a tenant row serves that tenant,
+and anything else gets the neutral not-found page (see One host rule above). The rest of
+this section sets up the hostnames themselves, and `OTS_CENTRAL_DOMAIN` in `.env` has to
+name the same domain the web server serves.
 
 ### Windows: hosts file or a local DNS resolver
 

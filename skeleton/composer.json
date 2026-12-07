@@ -65,8 +65,8 @@
             "@php vendor/pestphp/pest/bin/pest"
         ],
         "setup": [
-            "composer install",
             "@php -r \"file_exists('.env') || copy('.env.example', '.env');\"",
+            "composer install",
             "@php artisan key:generate",
             "@php artisan ots:migrate-landlord --force",
             "npm install --ignore-scripts",

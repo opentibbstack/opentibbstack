@@ -2,11 +2,18 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Session\Middleware\StartSession;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use OpenTibbStack\Core\Tenancy\CentralDomain;
+use OpenTibbStack\Core\Tenancy\RequireTenant;
+use OpenTibbStack\Core\Tenancy\ResolveTenant;
+use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 use Pdo\Mysql;
 use Spatie\Multitenancy\Contracts\IsTenant;
+use Spatie\Multitenancy\TenantFinder\TenantFinder;
 
 /*
  * The tenancy configuration set in Phase 1 tasks T2 and T3.
@@ -14,9 +21,10 @@ use Spatie\Multitenancy\Contracts\IsTenant;
  * Two kinds of assertion live here. The first kind pins the values that keep
  * the two sides apart: both connections named, never the default, and the
  * tenant connection a template with no database and no credentials of its own
- * (AGENTS.md rule 5, decision 0003). The second kind pins the values that are
- * deliberately inert after T2 — no tenant finder, no switch-tenant task — so
- * that whoever turns one on has to change a test and read why it was off.
+ * (AGENTS.md rule 5, decision 0003). The second kind pins what is wired and
+ * what is deliberately still inert — the subdomain finder and the host rule are
+ * on after T5, the switch-tenant tasks are not — so that whoever turns one on
+ * has to change a test and read why it was off.
  */
 
 it('names both sides of the tenancy explicitly', function (): void {
@@ -57,8 +65,40 @@ it('takes no tenant credentials from the environment', function (string $variabl
     expect(env($variable))->toBeNull();
 })->with(['DB_TENANT_DATABASE', 'DB_TENANT_USERNAME', 'DB_TENANT_PASSWORD']);
 
-it('resolves no tenant until the subdomain finder lands', function (): void {
-    expect(config('multitenancy.tenant_finder'))->toBeNull();
+it('resolves a tenant from the subdomain through the OTS finder', function (): void {
+    // Spatie's own DomainTenantFinder matches a `domain` column against the
+    // whole host. OTS stores one `subdomain` label and resolves it under the
+    // central domain, from the Host header only (task T5).
+    expect(config('multitenancy.tenant_finder'))->toBe(SubdomainTenantFinder::class)
+        ->and(app(TenantFinder::class))->toBeInstanceOf(SubdomainTenantFinder::class);
+});
+
+it('names the central domain the tenant subdomains sit under', function (): void {
+    // There is no default: TenancyServiceProvider refuses to boot without a
+    // usable value, which TenancyServiceProviderTest proves.
+    expect(config(CentralDomain::CONFIG_KEY))->toBe('ots.test')
+        ->and(app(CentralDomain::class)->domain)->toBe('ots.test');
+});
+
+it('applies the host rule to every route, with one exemption', function (): void {
+    // The host rule lives in one middleware, prepended to the global stack, so
+    // it runs before routing, the session and any cookie. The exemption is the
+    // exact health path.
+    expect(ResolveTenant::HEALTH_PATH)->toBe('up')
+        ->and(app(Kernel::class)->getGlobalMiddleware()[0])->toBe(ResolveTenant::class);
+});
+
+it('registers the tenant route middleware ahead of the session', function (): void {
+    // A refused tenant route must not start a session or set a cookie, and the
+    // priority list is what Laravel sorts a route's middleware by, so the
+    // guarantee is pinned there rather than in each route group.
+    $priority = app(Kernel::class)->getMiddlewarePriority();
+
+    expect(app('router')->getMiddleware())->toHaveKey(RequireTenant::ALIAS)
+        ->and(app('router')->getMiddleware()[RequireTenant::ALIAS])->toBe(RequireTenant::class)
+        ->and($priority)->toContain(RequireTenant::class)
+        ->and(array_search(RequireTenant::class, $priority, true))
+        ->toBeLessThan(array_search(StartSession::class, $priority, true));
 });
 
 it('switches nothing until the switch-tenant tasks land with their isolation tests', function (): void {
