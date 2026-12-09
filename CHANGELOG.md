@@ -16,6 +16,149 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- **Tenant-aware iteration, jobs and schedule** (task T9). The queue becomes the fourth
+  surface that follows a tenant, a queued job that cannot run as its own tenant fails and is
+  recorded, scheduled work can run once per tenant safely, and the stale-tenant defect task
+  T7 recorded is fixed.
+
+  **A tenant lives for one request and no longer.** `ResolveTenant` forgets the current
+  tenant on the central-host branch — a central request holds no tenant, so it now *holds
+  none* rather than merely failing to set one — and in a `terminate()` step, so all four
+  registered switch-tenant tasks run their `forgetCurrent()` when a request ends. Under
+  PHP-FPM, which is how OTS runs (decision 0002), this was unreachable; it mattered for
+  anything serving more than one request per process. The task T7 **tripwire is replaced by
+  three tests of the correct behaviour** — no tenant current after a request, the neutral
+  not-found page on the central host whatever ran before it, and the session still written
+  under the tenant's own prefix — never relaxed (`AGENTS.md` rule 27). Two assertions in the
+  T7 sequence test and three in `SubdomainResolutionTest` asserted the defect in passing and
+  are inverted; one of those three would have passed **vacuously** after the fix
+  (`null?->state` is not `Active`), so it now reads the state inside the request instead.
+
+  One ordering is load-bearing and is a property of where the middleware is registered:
+  `bootstrap/app.php` prepends `ResolveTenant` to the global stack, Laravel terminates route
+  middleware first, and `StartSession` is in the `web` group — so the session is saved under
+  the tenant's prefix before the prefix goes back to central. A test asserts the session key's
+  prefix so moving either middleware fails rather than silently losing every tenant session.
+
+  **The queue carries its tenant in the queue name, not only in the payload.**
+  `AGENTS.md` rule 8 is about the Redis list a job sits on: `OpenTibbStack\Core\Tenancy\TenantQueue`
+  composes `ots-t-<id>`, `ots-t-<id>:<lane>` for an explicit `->onQueue('high')`, and
+  `ots-central` for work that is not a tenant's. The central name is a name rather than an
+  absence for the same reason `TenantCachePrefix` uses `ots:central:` over the empty prefix.
+  `Tests\Isolation\Cases\QueueIsolationCase` joins the isolation matrix, so **`queue` moves
+  from pending to proved** in `Tests\Isolation\IsolationRegistry`, and four of the five
+  surfaces in MASTERPLAN Phase 1 deliverable 5 now follow a tenant. File storage is the fifth
+  (Phase 7).
+
+  **The enforcement is a queue driver, and it never reads the connection's default.**
+  `OpenTibbStack\Core\Queue\OtsRedisQueue` (driver `ots-redis`, with `OtsRedisConnector`)
+  overrides `getQueue()` and `getQueueRedisKey()` rather than `resolveQueue()`, and that
+  choice is the whole of it. Both of those evaluate `enum_value($queue) ?: $this->default`
+  *before* anything else sees the argument, and `$this->default` is baked in when the
+  connection is first resolved — so on a connection resolved before any tenant was current, a
+  plain `dispatch($job)` is indistinguishable from a dispatch that asked for the central queue
+  by name, and the job goes to the central queue silently. That was measured: the test
+  resolves the connection before making a tenant current precisely so an implementation
+  reading `$this->default` fails it. Three rules on the raw argument — nothing asked for means
+  the current tenant's queue; `TenantQueueName::Central` is this class's own decision for a
+  job that opted out; a caller's string is routed, then used unchanged if it is already this
+  tenant's or the central one, **refused** if it is another tenant's, and treated as a lane
+  otherwise. An off-pattern lane is refused rather than dropped, because dropping it would
+  move work to a queue the caller did not name and say nothing.
+
+  `OpenTibbStack\Core\Tenancy\SwitchTenantQueue` is registered as the fourth switch-tenant
+  task and **enforces nothing** — its own docblock, `config/multitenancy.php` and
+  `skeleton/README.md` all say so. It writes the current tenant's queue name into
+  configuration, which is what a plain `queue:work` reads at start and what an operator sees;
+  it cannot be the enforcement because `QueueManager` caches connections and offers no way to
+  purge one. It is registered so the queue appears in the isolation registry alongside the
+  other surfaces, and `tests/Feature/TenancyConfigTest.php` and
+  `tests/Feature/TenantQueueNameTest.php` pin the driver, which is the thing that would
+  actually break isolation if it changed.
+
+  **A job that cannot run as its own tenant fails and is recorded.**
+  `OpenTibbStack\Core\Queue\MakeQueueTenantAware` subclasses spatie's action and overrides one
+  method, `findTenant()`. The vendor implementation calls `$event->job->delete()` **before**
+  throwing, and `Illuminate\Queue\Jobs\Job::fail()` returns early on a deleted job — so a
+  refused job left no `failed_jobs` row, fired no `JobFailed` event and ran no `failed()`
+  callback: a practice's work vanished with one line in a worker log. The override fails the
+  job first, then writes a `tenant.job_refused` audit entry, then throws.
+  `OpenTibbStack\Core\Queue\TenantJobGate` asks four questions and any one of them refuses:
+  is there a tenant in the payload, does that tenant exist, does the queue the job arrived on
+  agree with the payload (**symmetrically** — a tenant-aware job found on `ots-central` is
+  refused too, which is what makes the connector's central-by-default fallback safe), and does
+  the tenant's state permit background work. At dispatch, a tenant-aware job with no tenant
+  current is refused outright: it is not queued centrally, it is not queued at all. A job
+  whose class cannot be resolved is treated as tenant-aware, which fails closed.
+  `isTenantAware()` is deliberately **not** overridden: the parent decides awareness by
+  unserialising the payload, and `unserialize()` is banned in OTS code.
+
+  **New published surface:** `OpenTibbStack\Core\Exceptions\TenantJobRefused` and
+  `OpenTibbStack\Core\Enums\TenantJobRefusalReason` (`no_tenant_at_dispatch`,
+  `no_tenant_in_payload`, `tenant_not_found`, `queue_tenant_mismatch`, `state_not_servable`).
+  The exception carries the tenant id, the reason and the queue name and **nothing else** — no
+  practice name (decision 0015), no payload, no driver message (`AGENTS.md` rules 11 and 12).
+  Both are versioned; changing them needs a proposal.
+
+  **One source of truth for which states permit background work.**
+  `OpenTibbStack\Core\Tenancy\TenantWorkStates` says `active` and `read-only` do, `suspended`
+  and `exited` do not, and both callers take it from there: the queue gate, and
+  `TenantSelection::defaultStates()`, which `MigrateTenantsCommand::defaultStates()` now
+  delegates to. A test pins the three equal, so a state can never permit a scheduled run and
+  refuse a queued job. A `read-only` tenant's job **runs** — refusing the write it then
+  attempts is the read-only write gate, which is task T10's for every write path.
+
+  **The T3a selector is extracted and shared.** `OpenTibbStack\Core\Tenancy\TenantSelection`
+  is `ots:migrate-tenants`'s own selection logic lifted out, with the same refusals and the
+  same words: `--tenant` by id or subdomain only, a value matching nothing refuses the whole
+  run, `--state` validated against `TenantState`, ids sorted, a practice name never matched.
+  It takes the caller's closing sentence as an argument so `ots:migrate-tenants` keeps
+  "Nothing was migrated." `MigrateTenantsSelectionTest` passes unchanged, which was the
+  faithfulness criterion.
+
+  **Per-tenant work has a helper and a command base class.**
+  `OpenTibbStack\Core\Tenancy\TenantIteration` makes each tenant current through spatie's
+  `execute()` — so the make-current, forget and restore-on-throw mechanics are the package's
+  code, not a second implementation — forgets around the whole run as well, records one
+  `TenantIterationResult` per tenant, and carries on past a failure unless asked not to. Ids
+  in, one `find()` per tenant inside the loop, so **no landlord cursor is held open** while
+  the work runs; `eachOf()` is the entry point for a caller that already holds a
+  `TenantCollection`, through spatie's `eachCurrent()`.
+  `OpenTibbStack\Core\Console\RunsForEachTenantCommand` is the command base class: three
+  options, the table, the exit code. It is an abstract class rather than the trait first
+  planned, because a trait nothing in core uses cannot be analysed (PHPStan `trait.unused`)
+  and core ships no per-tenant command yet. Spatie's `Commands\Concerns\TenantAware` is not
+  used: it cannot filter by state, it selects with `->cursor()`, and a `--tenant` value that
+  matched nothing is a warning with a success exit code.
+
+  `routes/console.php` documents how to register such a command on the scheduler and
+  schedules nothing: Phase 1 has no per-tenant scheduled work, and inventing some would be
+  building ahead.
+
+  **The suite's Redis dependency widens to the queue**, and `phpunit.xml` moves
+  `QUEUE_CONNECTION` from `sync` to `redis`: the sync driver has no queue at all, so the
+  isolation case would have had nothing to read. Every queue test fails with one sentence
+  naming what to start when Redis is missing, and is never skipped (`AGENTS.md` rule 27).
+
+  **New in the test suite:** `tests/Feature/TenantQueueNameTest.php`,
+  `tests/Unit/TenantQueueTest.php`, `tests/Feature/TenantJobTenancyTest.php`,
+  `tests/Feature/TenantJobFailsClosedTest.php`, `tests/Feature/TenantIterationTest.php`,
+  `tests/Feature/TenantSelectionTest.php`, `tests/Feature/TenantScheduleTest.php`,
+  `Tests\Isolation\Cases\QueueIsolationCase`, `Tests\Support\QueuesTenantJobs`,
+  `Tests\Support\Jobs\TenantProbeJob`, `Tests\Support\Jobs\CentralProbeJob` and
+  `Tests\Support\Console\ProbeForEachTenantCommand`. Every one of them works on tenant
+  **rows** with no database behind them, so task T9 adds **no** `ots_t_%_testing` database to
+  the test server; the queue is proved against provisioned tenants by the isolation matrix,
+  which built its two tenants already.
+
+  **Two corrections to what earlier tasks wrote down.** The task T7 notes and this changelog
+  said "a job that opts out of tenancy inherits whatever the previous job left current". From
+  the vendor source it does not: `bindOrForgetCurrentTenant()` calls `forgetCurrent()` for
+  such a job, and `it('forgets the tenant for a job that opted out of tenancy')` now measures
+  it rather than repeating the claim. And `failed_jobs` is written by
+  `Illuminate\Queue\Console\WorkCommand`, not by `Job::fail()`, which is why the test harness
+  registers the same listener `queue:work` registers.
+
 - **Redis, and the mandatory tenant-migration lock** (task T8). Cache, sessions and queues
   move onto Redis on the app server (decision 0002), and the platform-wide migration lock
   becomes mandatory.
@@ -79,8 +222,8 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
   test server.
 
   With the cache and the session proved, three of the five surfaces in MASTERPLAN Phase 1
-  deliverable 5 now follow a tenant. The queue stays witnessed as unwired (task T9) and file
-  storage with it (Phase 7).
+  deliverable 5 followed a tenant at the end of this task. The queue stayed witnessed as
+  unwired until task T9 above; file storage still is (Phase 7).
 
 - **A Redis boot guard** (`OpenTibbStack\Core\Tenancy\RedisRequirements`). Outside `local`
   and `testing` the application refuses to boot unless the cache store, the session driver

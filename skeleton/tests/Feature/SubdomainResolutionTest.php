@@ -79,6 +79,12 @@ function t5TenantQueries(Closure $during): array
 beforeEach(function (): void {
     Route::middleware(RequireTenant::ALIAS)->get('/t5/tenant', static fn (): string => Tenant::current()?->subdomain ?? 'none');
 
+    // What the current tenant's state is *while the request is being served*.
+    // Since task T9 the tenant is forgotten when the request ends, so a test
+    // that asked Tenant::current() afterwards would be asking nothing: null
+    // satisfies "not active" without having resolved anything at all.
+    Route::middleware(RequireTenant::ALIAS)->get('/t5/tenant-state', static fn (): string => Tenant::current()?->state->value ?? 'none');
+
     Route::get('/t5/open', static fn (): string => 'open');
 
     t5Tenant('demo');
@@ -88,34 +94,50 @@ beforeEach(function (): void {
 });
 
 it('resolves the tenant named by the subdomain', function (): void {
+    // The route answers with the subdomain of whichever tenant was current while
+    // it ran, so the body is the assertion about resolution. Since task T9 the
+    // tenant is given up when the request ends, which the second expectation
+    // states: before T9 this file asserted the tenant was still current
+    // afterwards, which was the stale-tenant defect asserted in passing.
     $this->get('http://demo.ots.test/t5/tenant')
         ->assertOk()
         ->assertSee('demo');
 
-    expect(Tenant::checkCurrent())->toBeTrue()
-        ->and(Tenant::current()?->subdomain)->toBe('demo');
+    expect(Tenant::checkCurrent())->toBeFalse();
 });
 
 it('resolves each tenant to its own row and never to another', function (string $subdomain): void {
-    $this->get("http://{$subdomain}.ots.test/t5/tenant")
-        ->assertOk()
-        ->assertSee($subdomain);
+    $response = $this->get("http://{$subdomain}.ots.test/t5/tenant");
 
-    expect(Tenant::current()?->subdomain)->toBe($subdomain);
+    $response->assertOk()
+        ->assertSee($subdomain)
+        ->assertDontSee('none');
+
+    // Exactly the one it was asked for: the body is the subdomain and nothing
+    // else, so another tenant's row cannot have answered.
+    expect(trim($response->getContent() === false ? '' : $response->getContent()))->toBe($subdomain)
+        ->and(Tenant::checkCurrent())->toBeFalse();
 })->with(['demo', 'clinic-two']);
 
-it('resolves a tenant whatever its state', function (string $subdomain): void {
+it('resolves a tenant whatever its state', function (string $subdomain, TenantState $state): void {
     // T5 resolves; T10 decides what a state permits. A finder that returned
     // null for a suspended tenant would answer "this practice does not exist"
     // instead of the notice page decision 0008 requires.
-    $this->get("http://{$subdomain}.ots.test/t5/tenant")
+    //
+    // The state is read inside the request and returned in the body. Asking
+    // Tenant::current() after the request would be vacuous since task T9: the
+    // tenant is forgotten, and null satisfies "not active" without having
+    // resolved anything.
+    $this->get("http://{$subdomain}.ots.test/t5/tenant-state")
         ->assertOk()
-        ->assertSee($subdomain);
+        ->assertSee($state->value)
+        ->assertDontSee('none');
 
-    expect(Tenant::current()?->state)->not->toBe(TenantState::Active);
+    expect($state)->not->toBe(TenantState::Active)
+        ->and(Tenant::checkCurrent())->toBeFalse();
 })->with([
-    'suspended' => 'paused',
-    'exited' => 'gone',
+    'suspended' => ['paused', TenantState::Suspended],
+    'exited' => ['gone', TenantState::Exited],
 ]);
 
 it('lowercases the host before it splits the label off', function (): void {

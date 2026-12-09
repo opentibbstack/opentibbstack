@@ -7,14 +7,18 @@ use Illuminate\Session\Middleware\StartSession;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Console\MigrationLock;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use OpenTibbStack\Core\Queue\MakeQueueTenantAware;
+use OpenTibbStack\Core\Queue\OtsRedisQueue;
 use OpenTibbStack\Core\Tenancy\CentralDomain;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\ResolveTenant;
 use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
 use OpenTibbStack\Core\Tenancy\SwitchTenantCache;
 use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
+use OpenTibbStack\Core\Tenancy\SwitchTenantQueue;
 use OpenTibbStack\Core\Tenancy\SwitchTenantSession;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
+use OpenTibbStack\Core\Tenancy\TenantQueue;
 use Pdo\Mysql;
 use Spatie\Multitenancy\Contracts\IsTenant;
 use Spatie\Multitenancy\Tasks\PrefixCacheTask;
@@ -116,19 +120,53 @@ it('registers the tenant route middleware ahead of the session', function (): vo
         ->toBeLessThan(array_search(StartSession::class, $priority, true));
 });
 
-it('switches the database connection, the cache and the session with the tenant, and nothing else yet', function (): void {
-    // Three tasks after task T8: the database connection, the cache and the
-    // session. The session has one of its own rather than riding the cache
+it('switches the database connection, the cache, the session and the queue with the tenant, and nothing else yet', function (): void {
+    // Four tasks after task T9: the database connection, the cache, the session
+    // and the queue. The session has one of its own rather than riding the cache
     // because its handler holds a copy of the cache store, not the store (see
-    // SwitchTenantSession). The queue and the file storage path each land with
-    // the task that can also prove isolation for them (task T9, and Phase 7 for
-    // storage), so a vendor task that covered one of them without that proof is
-    // deliberately absent. Whoever turns the next one on has to change this test
-    // and read why.
+    // SwitchTenantSession). The file storage path lands with the task that can
+    // also prove isolation for it (Phase 7), so a vendor task that covered it
+    // without that proof is deliberately absent. Whoever turns the next one on
+    // has to change this test and read why.
     expect(config('multitenancy.switch_tenant_tasks'))
-        ->toBe([SwitchTenantDatabase::class, SwitchTenantCache::class, SwitchTenantSession::class])
-        ->and(app(TasksCollection::class)->all())->toHaveCount(3)
+        ->toBe([
+            SwitchTenantDatabase::class,
+            SwitchTenantCache::class,
+            SwitchTenantSession::class,
+            SwitchTenantQueue::class,
+        ])
+        ->and(app(TasksCollection::class)->all())->toHaveCount(4)
         ->and(app(TasksCollection::class)->first())->toBeInstanceOf(SwitchTenantDatabase::class);
+});
+
+it('scopes the queue through the OTS driver, which is what actually enforces it', function (): void {
+    // SwitchTenantQueue above only writes configuration — what a plain
+    // `queue:work` reads at start. It cannot be the enforcement: QueueManager
+    // caches its connections and offers no way to purge one, so a value written
+    // after a connection was resolved would be ignored by that connection. The
+    // driver is the enforcement, and it is pinned here because swapping it back
+    // to Laravel's own `redis` driver would leave every practice's jobs on one
+    // list while the switch-tenant task still looked present.
+    expect(config('queue.connections.redis.driver'))->toBe(OtsRedisQueue::DRIVER)
+        ->and(OtsRedisQueue::DRIVER)->toBe('ots-redis')
+        // And the configured queue name is the central one, so anything that
+        // did reach the connection's baked-in default fails centrally rather
+        // than onto a tenant.
+        ->and(config('queue.connections.redis.queue'))->toBe(TenantQueue::CENTRAL)
+        ->and(TenantQueue::CENTRAL)->toBe('ots-central');
+});
+
+it('registers the OTS action for job tenancy, not the package default', function (): void {
+    // The package's own action deletes a refused job before throwing, and
+    // Job::fail() is a no-op on a deleted job — so a refused job would leave no
+    // failed_jobs row, fire no JobFailed event and run no failed() callback.
+    expect(config('multitenancy.actions.make_queue_tenant_aware_action'))
+        ->toBe(MakeQueueTenantAware::class)
+        ->and(config('multitenancy.queues_are_tenant_aware_by_default'))->toBeTrue()
+        // Both override lists stay empty: every entry in them is an isolation
+        // exception that has to be argued for in review.
+        ->and(config('multitenancy.tenant_aware_jobs'))->toBe([])
+        ->and(config('multitenancy.not_tenant_aware_jobs'))->toBe([]);
 });
 
 it('keeps the cache, the session and the queue off the shared database drivers', function (): void {

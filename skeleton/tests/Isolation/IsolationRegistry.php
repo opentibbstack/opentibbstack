@@ -6,8 +6,10 @@ namespace Tests\Isolation;
 
 use OpenTibbStack\Core\Tenancy\SwitchTenantCache;
 use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
+use OpenTibbStack\Core\Tenancy\SwitchTenantQueue;
 use OpenTibbStack\Core\Tenancy\SwitchTenantSession;
 use Tests\Isolation\Cases\CacheIsolationCase;
+use Tests\Isolation\Cases\QueueIsolationCase;
 use Tests\Isolation\Cases\SessionIsolationCase;
 use Tests\Isolation\Cases\TenantRowsIsolationCase;
 
@@ -51,6 +53,17 @@ final class IsolationRegistry
      * declared pending: registering the task is what wires the surface, so the
      * two statements would contradict each other.
      *
+     * One entry is not the thing that wires its surface, and it is listed here
+     * anyway. `SwitchTenantQueue` writes the current tenant's queue name into
+     * configuration, which is what a plain `queue:work` reads at start, and it
+     * enforces nothing; the queue is scoped by the `ots-redis` driver
+     * (`OpenTibbStack\Core\Queue\OtsRedisQueue`), because a value baked into a
+     * queue connection when it was first resolved cannot follow a tenant. The
+     * task is registered and mapped here so the queue appears where a reviewer
+     * looks for the five surfaces, and `tests/Feature/TenancyConfigTest.php`
+     * pins the driver, which is the thing that would actually break isolation if
+     * it changed.
+     *
      * @return array<class-string, IsolationSurface>
      */
     public static function switchTenantTaskSurfaces(): array
@@ -59,6 +72,7 @@ final class IsolationRegistry
             SwitchTenantDatabase::class => IsolationSurface::Database,
             SwitchTenantCache::class => IsolationSurface::Cache,
             SwitchTenantSession::class => IsolationSurface::Session,
+            SwitchTenantQueue::class => IsolationSurface::Queue,
         ];
     }
 
@@ -121,6 +135,7 @@ final class IsolationRegistry
             new TenantRowsIsolationCase,
             new CacheIsolationCase,
             new SessionIsolationCase,
+            new QueueIsolationCase,
         ];
     }
 
@@ -139,17 +154,6 @@ final class IsolationRegistry
     public static function pending(): array
     {
         return [
-            new PendingSurface(
-                surface: IsolationSurface::Queue,
-                reason: 'the queue connection is shared and a job payload carries no tenant-scoped queue name; job '
-                    .'tenancy itself is spatie\'s and is proved in task T9',
-                landsIn: 'Phase 1 task T9 (tenant-aware jobs and schedule) on the Redis queue from task T8',
-                witnessExpression: "no switch_tenant_tasks class matching /Queue/ AND config('queue.default') is a "
-                    ."shared connection AND config('queue.connections.tenant') is null",
-                stillUnwired: static fn (): bool => self::noSwitchTaskMatching('Queue')
-                    && self::sharedStore('queue.default', ['sync', 'database', 'redis', 'beanstalkd', 'sqs'])
-                    && config('queue.connections.tenant') === null,
-            ),
             new PendingSurface(
                 surface: IsolationSurface::Files,
                 reason: 'file storage has one shared disk and no per-tenant path',

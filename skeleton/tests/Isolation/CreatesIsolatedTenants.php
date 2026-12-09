@@ -12,6 +12,7 @@ use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantNames;
 use RuntimeException;
 use Tests\Isolation\Cases\CacheIsolationCase;
+use Tests\Isolation\Cases\QueueIsolationCase;
 use Tests\Isolation\Cases\SessionIsolationCase;
 use Tests\Isolation\Cases\TenantRowsIsolationCase;
 use Tests\Support\CreatesTenantsForReal;
@@ -165,6 +166,7 @@ trait CreatesIsolatedTenants
     {
         $cache = new CacheIsolationCase;
         $session = new SessionIsolationCase;
+        $queue = new QueueIsolationCase;
 
         foreach ($this->isolationTenants as $tenant) {
             try {
@@ -172,6 +174,7 @@ trait CreatesIsolatedTenants
 
                 $cache->forget();
                 $session->forget();
+                $queue->forget();
             } catch (Throwable) {
                 // Reported by the test, not here.
             }

@@ -13,9 +13,11 @@ namespace OpenTibbStack\Core\Tenancy;
 use Illuminate\Cache\CacheManager;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Contracts\Redis\Factory as RedisFactory;
 use Illuminate\Database\Connectors\ConnectionFactory;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Migrations\Migrator;
+use Illuminate\Queue\QueueManager;
 use Illuminate\Session\SessionManager;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Console\LandlordMigrations;
@@ -26,6 +28,8 @@ use OpenTibbStack\Core\Database\TenantAccountHost;
 use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
 use OpenTibbStack\Core\Database\TenantObjectInventory;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use OpenTibbStack\Core\Queue\OtsRedisConnector;
+use OpenTibbStack\Core\Queue\OtsRedisQueue;
 use RuntimeException;
 use Spatie\Multitenancy\Contracts\IsTenant;
 
@@ -292,6 +296,32 @@ final class TenancyServiceProvider extends ServiceProvider
         // whether or not a tenant is already current by now. See
         // TenantConnection::refuseWhileBlank().
         $this->app->make(TenantConnection::class)->refuseWhileBlank();
+
+        $this->registerQueueDriver();
+    }
+
+    /**
+     * The `ots-redis` queue driver (task T9).
+     *
+     * `config/queue.php` names this driver rather than `redis`, so every queue
+     * name the application composes goes through
+     * `OpenTibbStack\Core\Queue\OtsRedisQueue` and carries its tenant
+     * (`AGENTS.md` rule 8). Registering a driver rather than replacing the
+     * `redis` one leaves Laravel's own connector in place and makes the swap
+     * visible in configuration, where `skeleton/tests/Feature/TenancyConfigTest.php`
+     * pins it.
+     *
+     * At boot rather than in register(), because the connector needs the Redis
+     * factory, and because `QueueManager` resolves a connector only when a
+     * connection is first used — so this is in place long before anything
+     * queues.
+     */
+    private function registerQueueDriver(): void
+    {
+        $this->app->make(QueueManager::class)->addConnector(
+            OtsRedisQueue::DRIVER,
+            fn (): OtsRedisConnector => new OtsRedisConnector($this->app->make(RedisFactory::class)),
+        );
     }
 
     /**
