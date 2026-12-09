@@ -24,9 +24,11 @@ use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\ChecksSubdomain;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\ProvisioningConnection;
+use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Database\TenantAccountHost;
 use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
 use OpenTibbStack\Core\Database\TenantObjectInventory;
+use OpenTibbStack\Core\Database\TestTenantDatabaseTeardown;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Queue\OtsRedisConnector;
 use OpenTibbStack\Core\Queue\OtsRedisQueue;
@@ -250,6 +252,21 @@ final class TenancyServiceProvider extends ServiceProvider
                 static fn (): DatabaseManager => $app->make(DatabaseManager::class),
                 $app->make(ProvisioningConnection::class),
                 $app->make(TenantAccountHost::class),
+                $app->environment(),
+            ),
+        );
+
+        // The teardown counterpart of the provisioner, for the test harness
+        // only (task T9b). It refuses outside the testing environment and
+        // refuses any name but a throwaway tenant database's, so binding it
+        // everywhere costs nothing: in production it is a class that can only
+        // throw.
+        $this->app->singleton(
+            TestTenantDatabaseTeardown::class,
+            static fn (Application $app): TestTenantDatabaseTeardown => new TestTenantDatabaseTeardown(
+                static fn (): DatabaseManager => $app->make(DatabaseManager::class),
+                $app->make(ProvisioningConnection::class),
+                $app->make(StatementPolicy::class),
                 $app->environment(),
             ),
         );

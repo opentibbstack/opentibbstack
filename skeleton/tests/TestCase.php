@@ -6,11 +6,32 @@ namespace Tests;
 
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use RuntimeException;
+use Tests\Support\DropsTestTenantDatabases;
 use Tests\Support\ForgetsTestRedisKeys;
+use Tests\Support\TracksCreatedTestTenantDatabases;
 
 abstract class TestCase extends BaseTestCase
 {
+    use DropsTestTenantDatabases;
     use ForgetsTestRedisKeys;
+    use TracksCreatedTestTenantDatabases;
+
+    /**
+     * Watch for throwaway tenant databases this test creates (Phase 1 task
+     * T9b).
+     *
+     * After `parent::setUp()`, so the application and its database manager
+     * exist, and before any test body runs. Every database a test creates is
+     * then recorded from the statement that created it, whatever chose its id —
+     * which is what the allocation record alone could not do for a second
+     * tenant created in one test.
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->trackCreatedTestTenantDatabases();
+    }
 
     /**
      * Leave the test Redis as the test found it (Phase 1 task T8).
@@ -26,6 +47,14 @@ abstract class TestCase extends BaseTestCase
     protected function tearDown(): void
     {
         $this->forgetTestRedisKeys();
+
+        // The net under the real-tenant harness (Phase 1 task T9b). A test that
+        // threw before its own afterEach body finished, or a test file that
+        // creates a tenant and never cleans up, would otherwise leave an empty
+        // ots_t_<id>_testing database behind. Only names this process created
+        // or allocated are dropped, and only before parent::tearDown() destroys the
+        // application this needs to resolve the teardown service.
+        $this->dropTestTenantDatabases();
 
         parent::tearDown();
     }

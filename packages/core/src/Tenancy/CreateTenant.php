@@ -70,10 +70,11 @@ use Throwable;
  *
  * The row stays `suspended` and is never deleted, the rollback removes what it
  * can — the account, and any tables a half-finished migration left — and the
- * **database is left in place, empty**. Nothing anywhere may drop it:
+ * **database is left in place, empty**. No code path here may drop it:
  * `DROP DATABASE` is refused on every guarded connection under every bypass
- * purpose (task T-A1), and no code path deletes a tenant database (decision
- * 0008). The orphan detector (task T6a) reports what is left.
+ * purpose but the test harness's throwaway-database teardown (task T-A1, task
+ * T9b), and no code path deletes a tenant database (decision 0008). The orphan
+ * detector (task T6a) reports what is left.
  *
  * Because the row survives, so does its subdomain: subdomains are never
  * reissued, and the unique index is what enforces that. A failed creation from

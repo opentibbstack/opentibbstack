@@ -18,14 +18,17 @@ use OpenTibbStack\Core\Enums\BypassPurpose;
  *
  * There is one named constructor per purpose and no public general one, so a
  * caller cannot assemble a purpose of its own. That is friction, not security:
- * the real guard is that only two classes in the repository may name this type
+ * the real guard is that only three classes in the repository may name this type
  * at all, which skeleton/tests/Architecture/BypassAllowlistTest.php asserts by
- * scanning the source. Whoever adds a third has to change that test, which puts
+ * scanning the source. Whoever adds a fourth has to change that test, which puts
  * the question in front of a reviewer.
  *
  * A key is never an off-switch. UPDATE, DELETE, REPLACE and TRUNCATE on a
  * protected table stay refused under every purpose, and so do multi-statement
- * strings, upserts, dynamic SQL and dropping a database. See StatementPolicy.
+ * strings, upserts, dynamic SQL and dropping a schema. Dropping a database is
+ * refused under every purpose but TestTenantDatabaseTeardown, and under that
+ * one only in the testing environment, for one statement shape naming one
+ * database name pattern. See StatementPolicy.
  */
 final readonly class BypassKey
 {
@@ -48,5 +51,16 @@ final readonly class BypassKey
     public static function forTestDatabaseRefresh(): self
     {
         return new self(BypassPurpose::TestDatabaseRefresh);
+    }
+
+    /**
+     * For OpenTibbStack\Core\Database\TestTenantDatabaseTeardown, which drops a
+     * throwaway tenant database a test created (task T9b). The only purpose
+     * under which `DROP DATABASE` is not refused, and then only in the testing
+     * environment, for one statement shape naming one name pattern.
+     */
+    public static function forTestTenantDatabaseTeardown(): self
+    {
+        return new self(BypassPurpose::TestTenantDatabaseTeardown);
     }
 }

@@ -59,12 +59,16 @@
         <env name="DB_CONNECTION" value="landlord"/>
         <env name="DB_DATABASE" value="ots_testing"/>
         <env name="DB_URL" value=""/>
-        <!-- Nothing can drop a tenant database (task T-A1), so a test that
-             creates a tenant for real leaves its database behind. This suffix
-             is appended to the database and MySQL account of every tenant a
-             test creates, so every guard in the suite recognises them as
-             throwaway and so they are easy to list and remove by hand (see
-             skeleton/README.md). Honoured in the testing environment only. -->
+        <!-- This suffix is appended to the database and MySQL account of every
+             tenant a test creates, so every guard in the suite recognises them
+             as throwaway. It is also what authorises the one statement allowed
+             to drop one: task T9b lets the test harness run a single
+             DROP DATABASE IF EXISTS against a name matching ots_t_<digits>_testing,
+             in the testing environment only (BypassPurpose::TestTenantDatabaseTeardown).
+             A run killed before its teardown still leaves a database behind;
+             scripts/clean-test-databases.ps1 removes those by hand and
+             ots:tenant-orphans reports them. Honoured in the testing
+             environment only. -->
         <env name="OTS_TENANT_DATABASE_SUFFIX" value="_testing"/>
         <env name="MAIL_MAILER" value="array"/>
         <!-- Redis, from Phase 1 task T9. The queue is a tenant-scoped surface

@@ -37,17 +37,21 @@ use RuntimeException;
  * And on every guarded connection, whether or not a protected table is named:
  *
  *  - no DROP DATABASE and no DROP SCHEMA, because neither names the tables it
- *    destroys, so no per-table rule can see them coming;
+ *    destroys, so no per-table rule can see them coming. The one exception is
+ *    the test harness dropping a throwaway tenant database it created: see
+ *    permitsTestTenantDatabaseDrop() for the four conditions, all of which
+ *    have to hold;
  *  - no PREPARE, EXECUTE, DEALLOCATE PREPARE or CALL, because dynamic SQL and
  *    stored programs hide their tables in a string this class never reads.
  *    Laravel uses PDO prepared statements, which need none of them.
  *
- * Two jobs cannot work under those rules and are not attacks: migrating the
- * table into existence, and dropping it between tests. Each runs inside
- * bypass() with a key that names its purpose and permits that purpose's verbs
- * and no others. A bypass is never an off-switch: UPDATE, DELETE, REPLACE and
- * TRUNCATE on a protected table are refused under every purpose, as are
- * multi-statement strings, upserts, dynamic SQL and dropping a database.
+ * Three jobs cannot work under those rules and are not attacks: migrating the
+ * table into existence, dropping it between tests, and dropping a throwaway
+ * tenant database a test created. Each runs inside bypass() with a key that
+ * names its purpose and permits that purpose's verbs and no others. A bypass is
+ * never an off-switch: UPDATE, DELETE, REPLACE and TRUNCATE on a protected
+ * table are refused under every purpose, as are multi-statement strings,
+ * upserts, dynamic SQL and dropping a schema.
  *
  * Reading the statement is StatementText's job; attaching this to the
  * connections is StatementGuard's. This class only decides, which is what
@@ -86,6 +90,27 @@ final class StatementPolicy
         StatementVerb::Deallocate,
         StatementVerb::Call,
     ];
+
+    /**
+     * The one `DROP DATABASE` statement this class lets through, and only under
+     * BypassPurpose::TestTenantDatabaseTeardown in the testing environment.
+     *
+     * A whole-statement match, not a substring, against the raw statement with
+     * nothing trimmed: `\A` and `\z` with the `D` modifier, so a trailing
+     * newline is refused where a plain `$` would have accepted one, and so is
+     * any other leading or trailing whitespace. One space between each word,
+     * exactly one backtick-quoted name, and that name's shape is the suffix the
+     * suite uses to recognise its own throwaway databases. Nothing else about
+     * the statement is negotiable: no `DROP SCHEMA`, no second name, no second
+     * statement, no trailing clause.
+     *
+     * This is the second of two walls. The first is in
+     * OpenTibbStack\Core\Database\TestTenantDatabaseTeardown, which validates
+     * the name before any SQL exists. Both have to agree on the backticks,
+     * which a test asserts by sending the statement that class builds through
+     * this class.
+     */
+    private const TEST_TENANT_DATABASE_DROP = '~\ADROP DATABASE IF EXISTS `ots_t_\d{1,40}_testing`\z~D';
 
     /**
      * The four verbs no bypass purpose can ever permit on a protected table,
@@ -274,7 +299,7 @@ final class StatementPolicy
         $text = StatementText::of($sql);
         $verb = $text->verb();
 
-        $this->guardTheConnection($connection, $text, $verb);
+        $this->guardTheConnection($connection, $sql, $text, $verb);
 
         $rule = $this->ruleFor($text);
 
@@ -291,9 +316,17 @@ final class StatementPolicy
      *
      * @throws StatementRefused
      */
-    private function guardTheConnection(string $connection, StatementText $text, StatementVerb $verb): void
-    {
-        if ($text->containsPhrase('DROP DATABASE') || $text->containsPhrase('DROP SCHEMA')) {
+    private function guardTheConnection(
+        string $connection,
+        string $sql,
+        StatementText $text,
+        StatementVerb $verb,
+    ): void {
+        if ($text->containsPhrase('DROP SCHEMA')) {
+            throw StatementRefused::dropsADatabase($connection, $verb, $text->sanitized());
+        }
+
+        if ($text->containsPhrase('DROP DATABASE') && ! $this->permitsTestTenantDatabaseDrop($sql, $text)) {
             throw StatementRefused::dropsADatabase($connection, $verb, $text->sanitized());
         }
 
@@ -362,6 +395,52 @@ final class StatementPolicy
         if ($text->hasStatementSeparator()) {
             throw StatementRefused::multipleStatements($connection, $rule->table, $verb, $text->sanitized());
         }
+    }
+
+    /**
+     * Whether this is the one `DROP DATABASE` the policy lets through: the test
+     * harness dropping a throwaway tenant database it created (task T9b,
+     * accepted proposal 0002).
+     *
+     * Four conditions, all of them:
+     *
+     *  1. the call stack is inside a bypass whose purpose is
+     *     TestTenantDatabaseTeardown — no other purpose, and not outside a
+     *     bypass;
+     *  2. the application environment is exactly `testing`, read through the
+     *     same closure the rest of this class uses. Outside testing the
+     *     permission does not exist at all;
+     *  3. the statement carries no second statement;
+     *  4. the whole statement is the one shape
+     *     {@see self::TEST_TENANT_DATABASE_DROP} describes, so the `_testing`
+     *     suffix the suite uses to recognise its own playground is the thing
+     *     that authorises the drop.
+     *
+     * A production tenant database has no `_testing` suffix, so it is
+     * unreachable here whatever the purpose or the environment.
+     *
+     * The raw statement is matched, byte for byte, with nothing trimmed: the
+     * only code that may send it builds it with one space between each word and
+     * no whitespace around it, so leading or trailing whitespace means the
+     * statement came from somewhere else. `\A` and `\z` with the `D` modifier
+     * are what refuse it — and with it a trailing newline, which a plain `$`
+     * would have accepted.
+     */
+    private function permitsTestTenantDatabaseDrop(string $sql, StatementText $text): bool
+    {
+        if ($this->purpose !== BypassPurpose::TestTenantDatabaseTeardown) {
+            return false;
+        }
+
+        if (($this->environment)() !== 'testing') {
+            return false;
+        }
+
+        if ($text->hasStatementSeparator()) {
+            return false;
+        }
+
+        return preg_match(self::TEST_TENANT_DATABASE_DROP, $sql) === 1;
     }
 
     /**

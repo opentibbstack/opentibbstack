@@ -121,6 +121,10 @@ final class StatementRefused extends RuntimeException
     /**
      * DROP DATABASE and DROP SCHEMA name no table, so no per-table rule can
      * see them coming.
+     *
+     * One DROP DATABASE is not refused: the test harness dropping a throwaway
+     * tenant database it created, under its own purpose, in the testing
+     * environment, for one statement shape (task T9b). See StatementPolicy.
      */
     public static function dropsADatabase(
         string $connection,

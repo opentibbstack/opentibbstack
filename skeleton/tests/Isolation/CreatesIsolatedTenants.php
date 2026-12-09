@@ -16,6 +16,7 @@ use Tests\Isolation\Cases\QueueIsolationCase;
 use Tests\Isolation\Cases\SessionIsolationCase;
 use Tests\Isolation\Cases\TenantRowsIsolationCase;
 use Tests\Support\CreatesTenantsForReal;
+use Tests\Support\TestTenantDatabases;
 use Throwable;
 
 /**
@@ -55,12 +56,14 @@ use Throwable;
  *
  * ## What it leaves behind
  *
- * The same as every other real-tenant test: tables and MySQL accounts are
- * dropped, empty databases are not, because `DROP DATABASE` is refused on every
- * guarded connection under every bypass purpose (task T-A1) and no code path
- * deletes a tenant database (decision 0008). `skeleton/README.md` carries the
- * SQL to list and drop them, and `ots:tenant-orphans` (task T6a) reports them
- * as `database_without_row`.
+ * The same as every other real-tenant test: nothing, once teardown has run.
+ * Tables, MySQL accounts and the databases themselves are all dropped (task
+ * T9b); the databases go through the one narrow purpose that permits
+ * `DROP DATABASE` for a `ots_t_<digits>_testing` name in the testing
+ * environment. No code path outside the test harness deletes a tenant database
+ * (decision 0008). A run killed before its teardown still leaves one behind:
+ * `skeleton/README.md` carries the SQL to list and drop those, and
+ * `ots:tenant-orphans` (task T6a) reports them as `database_without_row`.
  */
 trait CreatesIsolatedTenants
 {
@@ -273,6 +276,12 @@ trait CreatesIsolatedTenants
     private function pointNextTenantIdAt(int $id): void
     {
         $this->nextTenantId = $id;
+
+        // Remembered before the tenant exists, for the reason given in
+        // Tests\Support\CreatesTenantsForReal::prepareRealTenantCreation():
+        // a half-made tenant still leaves a database behind, and teardown drops
+        // only the names this process allocated.
+        TestTenantDatabases::remember($this->expectedDatabase($id));
 
         DB::connection(LandlordMigrations::CONNECTION)
             ->statement('ALTER TABLE tenants AUTO_INCREMENT = '.$id);

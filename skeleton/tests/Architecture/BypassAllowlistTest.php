@@ -13,11 +13,14 @@ declare(strict_types=1);
  * A protected table accepts a plain SELECT and a plain INSERT and nothing else.
  * StatementPolicy::bypass() widens that, for one named purpose, to that
  * purpose's verbs — never to UPDATE, DELETE, REPLACE or TRUNCATE, and never to
- * a second statement, an upsert, dynamic SQL or dropping a database. Two jobs
- * need it: migrating a protected table into existence, and dropping it between
- * tests.
+ * a second statement, an upsert, dynamic SQL or dropping a schema. Three jobs
+ * need it: migrating a protected table into existence, dropping it between
+ * tests, and dropping a throwaway tenant database a test created — the last of
+ * which is the one purpose that permits `DROP DATABASE`, in the testing
+ * environment only, for one statement shape naming one database name pattern
+ * (task T9b).
  *
- * The allow-list is this file. Whoever adds a third caller has to change it,
+ * The allow-list is this file. Whoever adds a fourth caller has to change it,
  * which puts the question in front of a reviewer rather than leaving the
  * widening to be noticed later. The check runs both ways: a file that names a
  * key and is not listed fails, and a listed file that no longer names one fails
@@ -42,9 +45,10 @@ $allowed = [
     'packages/core/src/Database/StatementPolicy.php' => 'the policy that takes one',
     'packages/core/src/Enums/BypassPurpose.php' => 'the purposes a key can carry',
 
-    // The two callers.
+    // The three callers.
     'packages/core/src/Console/LandlordMigrations.php' => 'runs the landlord migrations',
     'skeleton/tests/Support/RefreshesLandlordDatabase.php' => 'rebuilds a test database',
+    'packages/core/src/Database/TestTenantDatabaseTeardown.php' => 'drops a throwaway tenant database',
 
     // The tests of the mechanism, which have to hold a key to prove what one
     // does and does not permit.
