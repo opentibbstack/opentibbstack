@@ -42,10 +42,11 @@ use RuntimeException;
  *
  * ## The testing suffix
  *
- * Nothing can drop a tenant database: `DROP DATABASE` is refused on every
- * guarded connection under every bypass purpose (task T-A1). A test that
- * provisions for real therefore leaves its database behind, and the suite's
- * guards all recognise a throwaway database by the `_testing` suffix. So in the
+ * No application code can drop a tenant database: `DROP DATABASE` is refused on
+ * every guarded connection under every bypass purpose but one, the test
+ * harness's teardown of a throwaway database, which is authorised by this very
+ * suffix (task T-A1, task T9b). The suite's guards all recognise a throwaway
+ * database by the `_testing` suffix, and so does that teardown. So in the
  * **testing environment only**, `ots.tenant_database_suffix` is appended to both
  * names and must end in `_testing`. In every other environment the configured
  * value is ignored entirely and the shape is exactly `ots_t_<id>`, whatever the

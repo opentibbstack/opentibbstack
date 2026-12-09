@@ -4,11 +4,13 @@
     behind on a development machine.
 
 .DESCRIPTION
-    Nothing in OTS can drop a tenant database: DROP DATABASE is refused on every guarded
-    connection under every bypass purpose (Phase 1 task T-A1), and no code path deletes a
-    tenant database (decision 0008). So a test that creates a tenant for real drops its
-    tables and its MySQL account afterwards and leaves an empty database behind. One full
-    suite run leaves tens of them. They cost nothing but they accumulate.
+    Since Phase 1 task T9b the test suite drops the tenant databases it creates itself, so
+    a run that completes leaves none behind. This script is for the ones that escape that:
+    databases from a run killed hard — Ctrl-C, a fatal error, a lost connection — and from
+    any run older than T9b. No application code may drop a tenant database otherwise:
+    DROP DATABASE is refused on every guarded connection under every bypass purpose but the
+    harness's own teardown (task T-A1), and no code path deletes a tenant database
+    (decision 0008).
 
     This script is for a developer machine only. It is not part of the application, it is
     never run by CI, and no application code calls it.

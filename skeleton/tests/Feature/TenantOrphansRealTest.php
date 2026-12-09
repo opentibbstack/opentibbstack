@@ -20,10 +20,11 @@ use Tests\Support\RefreshesLandlordDatabase;
  * `ots:tenant-orphans` against real tenant databases and real MySQL accounts
  * (Phase 1 task T6a).
  *
- * Two tests, one tenant each, so a full check leaves **two** empty
- * `ots_t_<id>_testing` databases behind — the same thing every real-tenant test
- * in this suite leaves, because nothing can drop a tenant database (task
- * T-A1). Everything that does not need a real database is in
+ * Two tests, one tenant each, and both databases are dropped at teardown since
+ * task T9b — including the first test's, whose tenant row it deletes on
+ * purpose, because teardown drops the names the test process allocated rather
+ * than the names still in the `tenants` table. Everything that does not need a
+ * real database is in
  * `tests/Feature/TenantOrphansCommandTest.php` (no database at all) and
  * `tests/Unit/TenantOrphanReportTest.php` (no application at all).
  *
@@ -39,10 +40,12 @@ use Tests\Support\RefreshesLandlordDatabase;
  * ## What it cleans up
  *
  * `CreatesTenantsForReal` drops the tables and the account of every tenant
- * **still in the `tenants` table** after each test. The first test here deletes
- * its row on purpose, so it drops that account itself before it finishes;
- * otherwise it would leave a live MySQL account behind on a development
- * machine, which is exactly the leftover this command exists to report.
+ * **still in the `tenants` table** after each test, and the databases this test
+ * process allocated whether or not their rows survive. The first test here
+ * deletes its row on purpose, so it drops that account itself before it
+ * finishes; otherwise it would leave a live MySQL account behind on a
+ * development machine, which is exactly the leftover this command exists to
+ * report.
  */
 
 uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);

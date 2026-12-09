@@ -519,10 +519,10 @@ shared one. The coverage test asserts the witness, so the entry is a measured st
 rather than a comment. The day the surface is wired the witness goes false, the suite fails,
 and the message names the surface and says to register an isolation case.
 
-**What it leaves behind** is the same as every other real-tenant test: tables and MySQL
-accounts dropped, empty databases left, because `DROP DATABASE` is refused everywhere (task
-T-A1). See **Tenants created by the test suite** below for the SQL that lists and removes
-them.
+**What it leaves behind** is the same as every other real-tenant test: nothing, once
+teardown has run. Tables, MySQL accounts and the databases themselves are all dropped (task
+T9b). A run killed before its teardown still leaves an empty database behind; see **Tenants
+created by the test suite** below for the SQL that lists and removes those.
 
 **What the suite does to Redis.** Everything the tests write is under the `ots-testing:`
 prefix that `phpunit.xml` sets, which is distinct from any prefix a developer's own platform
@@ -561,18 +561,26 @@ every test in `tests/Feature/CreateTenantTest.php`,
 `tests/Feature/CreateTenantFailureTest.php` and
 `tests/Feature/CreateTenantCommandTest.php`.
 
-Nothing in OTS can drop a tenant database (`DROP DATABASE` is refused everywhere, task
-T-A1), and the provisioner refuses a database that already exists, because a database that
-is already there is either another tenant's data or an orphan. So the harness cannot reuse
-names, and it does not try to: it pushes the `tenants` auto-increment to a fresh random
-base in every test, and `OTS_TENANT_DATABASE_SUFFIX=_testing` in `phpunit.xml` makes every
-name it creates end in `_testing`. That suffix is honoured in the `testing` environment
-only; anywhere else a tenant database is named exactly `ots_t_<id>`.
+The provisioner refuses a database that already exists, because a database that is already
+there is either another tenant's data or an orphan. So the harness cannot reuse names, and
+it does not try to: it pushes the `tenants` auto-increment to a fresh random base in every
+test, and `OTS_TENANT_DATABASE_SUFFIX=_testing` in `phpunit.xml` makes every name it
+creates end in `_testing`. That suffix is honoured in the `testing` environment only;
+anywhere else a tenant database is named exactly `ots_t_<id>`.
 
-After each test it drops every table it created and every MySQL account it created. What it
-leaves behind is **empty databases**, one per tenant created, named
-`ots_t_<id>_testing`. They cost nothing but they accumulate on a development machine.
-Listing and removing them is a manual job:
+After each test it drops every table, every MySQL account and every database it created
+(task T9b). The database drop is the one `DROP DATABASE` the statement policy permits:
+`BypassPurpose::TestTenantDatabaseTeardown`, in the `testing` environment only, one
+statement at a time, and only for a name of the form `ots_t_<digits>_testing` — so a
+production tenant database, which carries no `_testing` suffix, is unreachable. Only the
+names the running test process allocated are dropped; nothing sweeps the server by pattern,
+so a second suite run's live databases are never in the drop set. Run the suite once at a
+time all the same: two concurrent runs share the landlord test database and already destroy
+each other's work.
+
+A run killed hard — Ctrl-C, a fatal error, a lost connection — can still leave an empty
+`ots_t_<id>_testing` database behind, and so can an older run from before task T9b. Listing
+and removing those is a manual job:
 
 ```sql
 SELECT schema_name FROM information_schema.schemata
@@ -582,10 +590,10 @@ WHERE schema_name LIKE 'ots\_t\_%\_testing';
 DROP DATABASE `ots_t_123456789_testing`;
 ```
 
-A full suite run leaves **44** of them, from the 22 tests that build two tenants each: the
-isolation matrix, the isolation HTTP sequence and the tenant-switch tests. The tenant
-creation tests add more, and `tests/Feature/TenantOrphansRealTest.php` adds **two**,
-measured — one per test, and the rest of the orphan-detector tests create none.
+A full suite run that completes leaves none of them behind (task T9b). The figures this
+section used to carry — 44 from the tests that build two tenants each, plus the tenant
+creation tests and two from `tests/Feature/TenantOrphansRealTest.php` — describe how many
+databases a run *creates*, not how many it leaves.
 
 ### Clearing them with the script
 
@@ -792,10 +800,11 @@ migration left, and `tenant.creation_failed` records the step and what was clean
 
 Two consequences are worth knowing before the first real tenant:
 
-- **The empty database is left behind.** Nothing in OTS may drop a tenant database:
-  `DROP DATABASE` is refused on every guarded connection under every bypass purpose (task
-  T-A1), and no code path deletes a tenant database (decision 0008). `ots:tenant-orphans`
-  reports what is left (see **Orphan detection** below).
+- **The empty database is left behind.** No application code may drop a tenant database:
+  `DROP DATABASE` is refused on every guarded connection under every bypass purpose but the
+  test harness's teardown of a throwaway `_testing` database (task T-A1, task T9b), and no
+  code path deletes a tenant database (decision 0008). `ots:tenant-orphans` reports what is
+  left (see **Orphan detection** below).
 - **A failed creation spends its subdomain.** The row survives, the unique index holds, and
   subdomains are never reissued — so the next attempt needs a different subdomain. The error
   message says so. There is no resume path.

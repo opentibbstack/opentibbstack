@@ -34,8 +34,9 @@ use Throwable;
  * `suspended` and is never deleted, the rollback removes the account and any
  * half-migrated tables if it can, and **the database is left in place, empty**,
  * because `DROP DATABASE` is refused on every guarded connection under every
- * bypass purpose (task T-A1) and no code path deletes a tenant database
- * (decision 0008). This command is how an operator sees that.
+ * bypass purpose but the test harness's throwaway-database teardown (task
+ * T-A1, task T9b) and no code path deletes a tenant database (decision 0008).
+ * This command is how an operator sees that.
  *
  * ## It repairs nothing, and that is not a limitation
  *

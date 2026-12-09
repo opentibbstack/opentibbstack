@@ -64,4 +64,4 @@ Small and bounded, and it is worth saying exactly where the boundary is.
 
 ## Decision
 
-For Max. Nothing is built from this proposal until this section is filled in (`AGENTS.md` section 7). Task T9 wrote the text and no code: there is no new `BypassPurpose` case, no `StatementPolicy` change and no teardown change in it.
+Accepted: option D. Decided by Max on 2026-12-09. Built in Phase 1 task T9b: BypassPurpose::TestTenantDatabaseTeardown permits one DROP DATABASE IF EXISTS on a backtick-quoted name matching ots_t_<digits>_testing, only in the testing environment, and StatementPolicy re-checks the whole statement. DROP SCHEMA and every other purpose stay refused.

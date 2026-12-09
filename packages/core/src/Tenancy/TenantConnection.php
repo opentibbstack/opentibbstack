@@ -84,10 +84,11 @@ use RuntimeException;
  *    exists. Provisioning runs on the landlord connection or on a connection of
  *    its own.
  *  - **T6 cannot run `DROP DATABASE` on any guarded connection.** The statement
- *    policy refuses it everywhere, under every bypass purpose, because no
- *    per-table rule can see which tables a dropped database destroys (task
- *    T-A1). So the rollback path for a half-created tenant cannot simply drop
- *    what it made, and needs its own design.
+ *    policy refuses it everywhere, under every bypass purpose but the test
+ *    harness's throwaway-database teardown, because no per-table rule can see
+ *    which tables a dropped database destroys (task T-A1, task T9b). So the
+ *    rollback path for a half-created tenant cannot simply drop what it made,
+ *    and needs its own design.
  *
  * Nothing in OTS holds on to a `Connection` instance, and nothing should:
  * Eloquent resolves its connection by name for every query, so a purge is

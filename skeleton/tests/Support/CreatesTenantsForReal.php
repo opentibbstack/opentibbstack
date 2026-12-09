@@ -19,24 +19,27 @@ use RuntimeException;
  *
  * ## Why every test run uses fresh names
  *
- * Nothing in OTS can drop a tenant database: `DROP DATABASE` is refused on every
- * guarded connection under every bypass purpose, because no per-table rule can
- * see which tables a dropped database destroys (task T-A1). So a test that
- * creates a tenant for real cannot undo that half of its work.
+ * The provisioner refuses a database that already exists — a database that is
+ * already there is either another tenant's data or an orphan — so a second run
+ * against the same name would fail for a reason that has nothing to do with the
+ * code under test. This harness therefore pushes the `tenants` auto-increment
+ * to a fresh random base in every test, so every created tenant gets a database
+ * and an account nothing has used before.
  *
- * Reusing a name would then be worse than leaking one. The provisioner refuses
- * a database that already exists — a database that is already there is either
- * another tenant's data or an orphan — so a second run against the same name
- * would fail for a reason that has nothing to do with the code under test. This
- * harness therefore pushes the `tenants` auto-increment to a fresh random base
- * in every test, so every created tenant gets a database and an account nothing
- * has used before.
+ * ## What it cleans up
  *
- * What it does clean up is everything it can: the tables inside each database
- * and every MySQL account. What it leaves behind is empty databases named
- * `ots_t_<id>_testing`. `skeleton/README.md` carries the SQL to list and drop
- * them, and `ots:tenant-orphans` (task T6a) reports them as
- * `database_without_row`.
+ * Everything it created: the tables inside each database, every MySQL account,
+ * and, from task T9b, the databases themselves. The drop runs through
+ * `OpenTibbStack\Core\Database\TestTenantDatabaseTeardown`, which refuses
+ * outside the testing environment and refuses any name that is not
+ * `ots_t_<digits>_testing`; the names it is given are the ones this process
+ * allocated, held by {@see TestTenantDatabases}. Nothing sweeps the server by
+ * pattern, so a concurrent run's live databases are not in the drop set.
+ *
+ * A run killed before its teardown still leaves a database behind.
+ * `skeleton/README.md` carries the SQL to list and drop those by hand,
+ * `scripts/clean-test-databases.ps1` does it on Windows, and
+ * `ots:tenant-orphans` (task T6a) reports them as `database_without_row`.
  *
  * ## What it needs
  *
@@ -47,6 +50,8 @@ use RuntimeException;
  */
 trait CreatesTenantsForReal
 {
+    use DropsTestTenantDatabases;
+
     /**
      * The id the next tenant created in this test will get, and therefore the
      * database and account names it will be given.
@@ -59,6 +64,13 @@ trait CreatesTenantsForReal
 
         $this->nextTenantId = random_int(1_000_000, 999_999_999);
 
+        // Remembered before the tenant exists, because a creation that fails
+        // after CREATE DATABASE still leaves a database behind, and because the
+        // row carrying this name may be deleted by the test itself (see
+        // tests/Feature/TenantOrphansRealTest.php). The drop is IF EXISTS, so
+        // an id that never became a database costs nothing.
+        TestTenantDatabases::remember($this->expectedDatabase());
+
         // One ALTER per test, so two tests never ask MySQL for the same
         // database name. `tenants` is not a protected table, so this needs no
         // statement policy bypass.
@@ -67,8 +79,15 @@ trait CreatesTenantsForReal
     }
 
     /**
-     * Drop every table and every MySQL account this test created, and leave the
-     * empty databases behind.
+     * Drop every table, every MySQL account and every database this test
+     * created.
+     *
+     * The databases are dropped last, and from the names this process
+     * allocated rather than from the `tenants` rows: a test is free to delete a
+     * row whose database still exists, and one does
+     * (tests/Feature/TenantOrphansRealTest.php, which deletes the row to make
+     * an orphan). See {@see TestTenantDatabases} for why the drop set is never
+     * "everything matching the pattern".
      */
     protected function cleanUpRealTenants(): void
     {
@@ -83,6 +102,8 @@ trait CreatesTenantsForReal
 
             $this->provisioning()->statement("DROP USER IF EXISTS '{$account}'@'%'");
         }
+
+        $this->dropTestTenantDatabases();
     }
 
     /**
@@ -192,6 +213,10 @@ trait CreatesTenantsForReal
         $this->provisioning()->statement(
             "CREATE DATABASE IF NOT EXISTS `{$database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
         );
+
+        // Created here rather than by the provisioner, so teardown would not
+        // know about it otherwise: there may be no tenant row for this name.
+        TestTenantDatabases::remember($database);
     }
 
     /**

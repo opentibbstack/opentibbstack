@@ -11,6 +11,7 @@ declare(strict_types=1);
 use OpenTibbStack\Core\Database\BypassKey;
 use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Database\StatementRule;
+use OpenTibbStack\Core\Enums\BypassPurpose;
 use OpenTibbStack\Core\Enums\StatementVerb;
 use OpenTibbStack\Core\Exceptions\StatementRefused;
 
@@ -221,6 +222,134 @@ it('gives the test harness the one verb it needs and nothing else', function ():
     };
 
     expect($alter)->toThrow(StatementRefused::class);
+});
+
+// --- Dropping a throwaway tenant database (task T9b) ------------------------
+
+/*
+ * The one `DROP DATABASE` the policy lets through. Four conditions have to
+ * hold: the purpose, the testing environment, no second statement, and the
+ * whole statement being the one shape. These cases are the specification of
+ * that shape; the statement the test harness actually sends is proved to match
+ * it against a real connection in
+ * skeleton/tests/Feature/TestTenantDatabaseTeardownTest.php.
+ */
+
+it('lets the test harness drop a throwaway tenant database', function (string $sql): void {
+    $policy = auditPolicy();
+
+    $policy->bypass(BypassKey::forTestTenantDatabaseTeardown(), static function () use ($policy, $sql): void {
+        $policy->guard('provisioning', $sql);
+    });
+})->with([
+    'the statement the harness sends' => ['DROP DATABASE IF EXISTS `ots_t_1_testing`'],
+    'a nine-digit id' => ['DROP DATABASE IF EXISTS `ots_t_999999999_testing`'],
+])->throwsNoExceptions();
+
+it('refuses to drop a database when the purpose is not the teardown purpose', function (?BypassKey $key): void {
+    $policy = auditPolicy();
+    $sql = 'DROP DATABASE IF EXISTS `ots_t_1_testing`';
+
+    if ($key === null) {
+        $policy->guard('provisioning', $sql);
+
+        return;
+    }
+
+    $policy->bypass($key, static function () use ($policy, $sql): void {
+        $policy->guard('provisioning', $sql);
+    });
+})->with([
+    'no bypass at all' => [null],
+    'landlord migrations' => [BypassKey::forLandlordMigrations()],
+    'test database refresh' => [BypassKey::forTestDatabaseRefresh()],
+])->throws(StatementRefused::class);
+
+it('refuses to drop a database outside the testing environment', function (string $environment): void {
+    // The environment check is first, so this is refused whatever the name is.
+    $policy = auditPolicy($environment);
+
+    $policy->bypass(BypassKey::forTestTenantDatabaseTeardown(), static function () use ($policy): void {
+        $policy->guard('provisioning', 'DROP DATABASE IF EXISTS `ots_t_1_testing`');
+    });
+})->with(['local', 'staging', 'production'])->throws(StatementRefused::class);
+
+it('refuses every statement shape but the one, even under the teardown purpose', function (string $sql): void {
+    $policy = auditPolicy();
+
+    $policy->bypass(BypassKey::forTestTenantDatabaseTeardown(), static function () use ($policy, $sql): void {
+        $policy->guard('provisioning', $sql);
+    });
+})->with([
+    // Names that are not a throwaway tenant database.
+    'the landlord database' => ['DROP DATABASE IF EXISTS `ots_landlord`'],
+    'the landlord test database' => ['DROP DATABASE IF EXISTS `ots_testing`'],
+    'a production tenant database' => ['DROP DATABASE IF EXISTS `ots_t_1`'],
+    'a non-numeric id' => ['DROP DATABASE IF EXISTS `ots_t_abc_testing`'],
+    'a suffixed name' => ['DROP DATABASE IF EXISTS `ots_t_1_testing_x`'],
+    'a prefixed name' => ['DROP DATABASE IF EXISTS `x_ots_t_1_testing`'],
+    'no id at all' => ['DROP DATABASE IF EXISTS `ots_t__testing`'],
+    'the mysql database' => ['DROP DATABASE IF EXISTS `mysql`'],
+    // A trailing newline inside the identifier. A `$` anchor would accept this;
+    // `\z` with the D modifier does not.
+    'a newline inside the name' => ["DROP DATABASE IF EXISTS `ots_t_1_testing\n`"],
+    // Nothing is trimmed, so whitespace around the statement means the
+    // statement was not built by the one class allowed to send it.
+    'a trailing newline' => ["DROP DATABASE IF EXISTS `ots_t_1_testing`\n"],
+    'indented' => ['  DROP DATABASE IF EXISTS `ots_t_1_testing`'],
+    'a trailing space' => ['DROP DATABASE IF EXISTS `ots_t_1_testing` '],
+    'double-spaced' => ['DROP  DATABASE IF EXISTS `ots_t_1_testing`'],
+    // Statement shapes.
+    'a second statement' => ['DROP DATABASE IF EXISTS `ots_t_1_testing`; DROP DATABASE `ots_landlord`'],
+    'a second statement on the next line' => ["DROP DATABASE IF EXISTS `ots_t_1_testing`;\nselect 1"],
+    'two names' => ['DROP DATABASE IF EXISTS `ots_t_1_testing`, `ots_landlord`'],
+    'no IF EXISTS' => ['DROP DATABASE `ots_t_1_testing`'],
+    'unquoted' => ['DROP DATABASE IF EXISTS ots_t_1_testing'],
+    'single-quoted' => ["DROP DATABASE IF EXISTS 'ots_t_1_testing'"],
+    'lowercase' => ['drop database if exists `ots_t_1_testing`'],
+    'reflowed' => ["DROP\n  DATABASE IF EXISTS `ots_t_1_testing`"],
+    'with a comment' => ['DROP DATABASE IF EXISTS `ots_t_1_testing` -- tidy up'],
+    'with a trailing clause' => ['DROP DATABASE IF EXISTS `ots_t_1_testing` cascade'],
+    'through an executable comment' => ['DROP /*!40101 DATABASE */ IF EXISTS `ots_t_1_testing`'],
+    // A schema is a database by another name, and stays refused under every
+    // purpose.
+    'drop schema' => ['DROP SCHEMA IF EXISTS `ots_t_1_testing`'],
+])->throws(StatementRefused::class);
+
+it('gives the teardown purpose no verbs on a protected table at all', function (): void {
+    // The statement it exists for names no table, so it widens nothing here —
+    // not even DROP, which would make the audit table droppable while the
+    // window is open.
+    expect(BypassPurpose::TestTenantDatabaseTeardown->allowedVerbs())->toBe([]);
+});
+
+it('still refuses a write to a protected table under the teardown purpose', function (string $sql): void {
+    $policy = auditPolicy();
+
+    $policy->bypass(BypassKey::forTestTenantDatabaseTeardown(), static function () use ($policy, $sql): void {
+        $policy->guard('landlord', $sql);
+    });
+})->with([
+    'update' => ['update `landlord_audit` set `action` = ?'],
+    'delete' => ['delete from `landlord_audit` where `id` < ?'],
+    'truncate' => ['truncate table `landlord_audit`'],
+    // DROP is the purpose's one verb, but it is the verb for a database, not a
+    // licence to drop the audit table.
+    'drop the audit table' => ['drop table `landlord_audit`'],
+])->throws(StatementRefused::class);
+
+it('leaves the drop refused again once the teardown bypass has ended', function (): void {
+    $policy = auditPolicy();
+
+    $policy->bypass(BypassKey::forTestTenantDatabaseTeardown(), static function () use ($policy): void {
+        $policy->guard('provisioning', 'DROP DATABASE IF EXISTS `ots_t_1_testing`');
+    });
+
+    $afterwards = static function () use ($policy): void {
+        $policy->guard('provisioning', 'DROP DATABASE IF EXISTS `ots_t_1_testing`');
+    };
+
+    expect($afterwards)->toThrow(StatementRefused::class);
 });
 
 it('puts the policy back after a bypass, including when the operation throws', function (): void {

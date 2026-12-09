@@ -242,10 +242,11 @@ class TenantDatabaseProvisioner
      * tenant.
      *
      * The database itself stays. `DROP DATABASE` is refused on every guarded
-     * connection under every bypass purpose, because no per-table rule can see
-     * which tables a dropped database destroys (task T-A1), so a failed
-     * creation leaves an empty database behind and the orphan detector (task
-     * T6a) reports it.
+     * connection under every bypass purpose but the test harness's teardown of
+     * a throwaway `_testing` database (task T9b), because no per-table rule can
+     * see which tables a dropped database destroys (task T-A1), so a failed
+     * creation in a real deployment leaves an empty database behind and the
+     * orphan detector (task T6a) reports it.
      *
      * Runs on the provisioning connection rather than as the tenant's own
      * account, so it does not depend on a tenant being current or on the
@@ -315,9 +316,9 @@ class TenantDatabaseProvisioner
 
         if ($this->environment === 'testing' && ! str_ends_with($value, '_testing')) {
             // The same guard the landlord and tenant test harnesses carry. A
-            // test run provisions for real, and nothing can drop a database
-            // again, so a database a test creates has to be recognisable as
-            // throwaway.
+            // test run provisions for real, and the suffix is what authorises
+            // the teardown that drops the database again (task T9b), so a
+            // database a test creates has to be recognisable as throwaway.
             throw new RuntimeException(sprintf(
                 'Refusing to provision %s [%s] in the testing environment: it does not end in _testing. Set '
                 .'[%s] so a test\'s database and account are recognisable as throwaway.',
