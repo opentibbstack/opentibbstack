@@ -67,10 +67,13 @@
              skeleton/README.md). Honoured in the testing environment only. -->
         <env name="OTS_TENANT_DATABASE_SUFFIX" value="_testing"/>
         <env name="MAIL_MAILER" value="array"/>
-        <!-- The queue stays inline: a job's tenancy and its queue name are task
-             T9's, with the isolation case that proves them, and a worker is not
-             something this suite starts. -->
-        <env name="QUEUE_CONNECTION" value="sync"/>
+        <!-- Redis, from Phase 1 task T9. The queue is a tenant-scoped surface
+             (AGENTS.md rule 8): a job's queue name carries its tenant, so the
+             isolation case has a real Redis key to read and the sync driver,
+             which has no queue at all, would prove nothing. Every queue test
+             fails with one sentence naming what to start when Redis is missing,
+             and is never skipped (Tests\Support\RequiresRedis). -->
+        <env name="QUEUE_CONNECTION" value="redis"/>
         <!-- Redis, and on the same connection the cache store uses, because
              Laravel sets the session's connection on the store they share. -->
         <env name="SESSION_DRIVER" value="redis"/>

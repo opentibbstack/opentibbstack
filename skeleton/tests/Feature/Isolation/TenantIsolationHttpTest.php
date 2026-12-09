@@ -2,12 +2,21 @@
 
 declare(strict_types=1);
 
+use Illuminate\Cache\RedisStore;
+use Illuminate\Session\CacheBasedSessionHandler;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Session;
+use OpenTibbStack\Core\Exceptions\TenantDatabaseUnusable;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
+use OpenTibbStack\Core\Tenancy\TenantCachePrefix;
+use OpenTibbStack\Core\Tenancy\TenantConnection;
 use Tests\Isolation\Cases\TenantRowsIsolationCase;
 use Tests\Isolation\CreatesIsolatedTenants;
 use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\TestRedisKeyspace;
 
 /*
  * Tenant isolation over real requests (Phase 1 task T7).
@@ -32,6 +41,45 @@ uses(RefreshesLandlordDatabase::class, CreatesIsolatedTenants::class);
  * request that holds no tenant gets the neutral not-found page.
  */
 const T7_MARKERS_PATH = '/t7/markers';
+
+/**
+ * The path the session probe route answers on, in the `web` group so a session
+ * actually starts (task T9).
+ */
+const T9_SESSION_PATH = '/t9/session';
+
+/**
+ * The session key the probe writes. One name, no tenant in it.
+ */
+const T9_SESSION_KEY = 'ots-t9-session-probe';
+
+/**
+ * Every key in the test keyspace that starts with one prefix.
+ *
+ * Reads only, and only under the suite's own prefix — the pattern goes through
+ * the client, which applies the configured prefix to it as it does to any key,
+ * so this cannot list a key written by a developer's own platform.
+ *
+ * @return list<string>
+ */
+function redisKeysStartingWith(string $prefix): array
+{
+    $keys = Redis::connection('cache')->command('keys', ['*']);
+
+    if (! is_array($keys)) {
+        return [];
+    }
+
+    $matching = [];
+
+    foreach ($keys as $key) {
+        if (is_string($key) && str_starts_with($key, $prefix)) {
+            $matching[] = $key;
+        }
+    }
+
+    return $matching;
+}
 
 beforeEach(function (): void {
     $this->createIsolatedTenants();
@@ -65,15 +113,19 @@ it('serves each tenant host only its own rows, across a sequence of requests', f
         ->assertSee($markerA)
         ->assertDontSee($markerB);
 
-    expect(Tenant::current()?->getKey())->toBe($tenantA->getKey());
+    // Task T9: the tenant is given up when its request ends, so there is no
+    // tenant current between requests. Before T9 these two lines asserted the
+    // previous tenant was still current, which recorded the defect in passing.
+    expect(Tenant::checkCurrent())->toBeFalse();
 
-    // 2. The central host, with nothing reset in between. It holds no tenant
-    //    and switches nothing (ResolveTenant lets a central host through
-    //    untouched), so the only question is what the tenant-only route does
-    //    there. See the test below for what this reveals.
+    // 2. The central host, with nothing reset in between. It holds no tenant,
+    //    and since task T9 it forgets any tenant left current, so the
+    //    tenant-only route there gets the neutral not-found page.
     $central = $this->get('http://ots.test'.T7_MARKERS_PATH);
 
-    $central->assertDontSee($markerB);
+    $central->assertNotFound()
+        ->assertDontSee($markerA)
+        ->assertDontSee($markerB);
 
     // 3. Tenant B's host. The same route, the same path, no reset: if anything
     //    of tenant A's connection had survived, this is where it would show.
@@ -82,7 +134,7 @@ it('serves each tenant host only its own rows, across a sequence of requests', f
         ->assertSee($markerB)
         ->assertDontSee($markerA);
 
-    expect(Tenant::current()?->getKey())->toBe($tenantB->getKey());
+    expect(Tenant::checkCurrent())->toBeFalse();
 
     // 4. Back to tenant A, to prove the first answer was not luck of ordering.
     $this->get("http://{$subdomainA}.ots.test".T7_MARKERS_PATH)
@@ -91,66 +143,101 @@ it('serves each tenant host only its own rows, across a sequence of requests', f
         ->assertDontSee($markerB);
 });
 
-it('TRIPWIRE, known defect: a tenant stays current after its request has ended, until task T9', function (): void {
-    // ## This test records a defect. Do not "fix" it by weakening it.
-    //
-    // It is a tripwire, not a specification. It asserts the behaviour as
-    // measured in task T7, so that the behaviour cannot change unnoticed, and it
-    // is expected to be **replaced** — not relaxed, not deleted — by a test of
-    // the correct behaviour when task T9 fixes the request lifecycle. A change
-    // that makes this test fail is very likely the fix landing; the answer is
-    // then to delete this test and assert the correct behaviour below in its
-    // place (AGENTS.md rule 27: a check is replaced by a stronger one, never
-    // dropped or softened).
-    //
-    // ## The defect
-    //
-    // Nothing forgets the current tenant when a request ends: ResolveTenant has
-    // no terminate hook, and spatie forgets the tenant on Octane's
-    // RequestTerminated event, which this skeleton does not install. So within
-    // one PHP process the tenant of the last request is still current, and a
-    // tenant-only route reached afterwards on the central host — which holds no
-    // tenant and switches nothing — is served with the previous tenant's data.
-    //
-    // Under PHP-FPM, which is how OTS runs (decision 0002), each request gets a
-    // fresh process and this cannot be reached. It matters for anything that
-    // serves more than one request per process: Octane, and any long-lived
-    // worker. A queue worker is a separate case: a tenant-aware job makes its
-    // own tenant current before it runs, but a job that opted out of tenancy
-    // would inherit whatever the previous job left current.
-    //
-    // ## What the correct behaviour will be
-    //
-    // The current tenant is given up when the request that resolved it ends, so
-    // that no later request, job or command in the same process inherits it.
-    // Then: a request on the central host finds no current tenant whatever ran
-    // before it, the tenant-only route there answers with the neutral not-found
-    // page, and Tenant::checkCurrent() is false once a tenant request has
-    // terminated. The replacement test asserts exactly that, and this one goes.
-    //
-    // Scheduled for task T9. Carried forward in CHANGELOG and in the MASTERPLAN
-    // open items.
+/*
+ * The three tests below replace the task T7 tripwire that recorded the
+ * stale-tenant defect — "a tenant stays current after its request has ended" —
+ * which task T9 fixed. They are the stronger check that replaced it, never a
+ * relaxation of it (AGENTS.md rule 27).
+ *
+ * The defect was that nothing gave the current tenant up: `ResolveTenant` had no
+ * terminate step, and spatie forgets the tenant on Octane's `RequestTerminated`
+ * event, which this skeleton does not install. Within one PHP process the tenant
+ * of the last request was therefore still current, and a tenant-only route
+ * reached afterwards on the central host — which held no tenant and switched
+ * nothing — was served with the previous tenant's data.
+ *
+ * `ResolveTenant` now forgets on the central-host branch and in a `terminate()`
+ * step, so what these assert is the correct behaviour: no tenant current once a
+ * request has ended, every switched surface back on the central side, and the
+ * neutral not-found page on the central host whatever ran before it.
+ */
+
+it('leaves no tenant current once a tenant request has ended', function (): void {
     [$tenantA] = $this->isolationTenants;
 
     $subdomainA = (string) $tenantA->getAttribute('subdomain');
 
     $this->get("http://{$subdomainA}.ots.test".T7_MARKERS_PATH)->assertOk();
 
-    expect(Tenant::checkCurrent())->toBeTrue()
-        ->and(Tenant::current()?->getKey())->toBe($tenantA->getKey());
+    // Not only the container binding: every registered switch-tenant task has to
+    // have run its forgetCurrent(), or the process still reaches that tenant's
+    // data through a surface nobody looked at.
+    expect(Tenant::checkCurrent())->toBeFalse()
+        ->and(Tenant::current())->toBeNull();
 
-    // The central host, with a tenant left current from the request before: the
-    // tenant-only route answers instead of the neutral page, with tenant A's
-    // marker in it.
+    // The database connection goes back to its blank template, which refuses.
+    expect(fn (): mixed => DB::connection(TenantConnection::NAME)->select('select 1'))
+        ->toThrow(TenantDatabaseUnusable::class);
+
+    // The cache and the session go back to the central prefix, not to the empty
+    // string and not to the tenant's own.
+    $cacheStore = app('cache')->store()->getStore();
+    $sessionHandler = Session::driver()->getHandler();
+
+    expect($cacheStore)->toBeInstanceOf(RedisStore::class)
+        ->and($cacheStore->getPrefix())->toBe(TenantCachePrefix::CENTRAL)
+        ->and($sessionHandler)->toBeInstanceOf(CacheBasedSessionHandler::class);
+});
+
+it('serves the central host the neutral not-found page after a tenant request', function (): void {
+    // The exact scenario the T7 tripwire recorded as broken: tenant A's host,
+    // then the tenant-only route on the central host with nothing reset.
+    [$tenantA] = $this->isolationTenants;
+
+    $subdomainA = (string) $tenantA->getAttribute('subdomain');
+
+    $this->get("http://{$subdomainA}.ots.test".T7_MARKERS_PATH)->assertOk();
+
     $this->get('http://ots.test'.T7_MARKERS_PATH)
+        ->assertNotFound()
+        ->assertDontSee($this->markerFor($tenantA));
+});
+
+it('writes a tenant request\'s session under that tenant\'s prefix, not the central one', function (): void {
+    // The ordering guard for ResolveTenant::terminate(). StartSession reaches a
+    // request through the `web` group, so it is route middleware and terminates
+    // before any global middleware: the session is written under the tenant's
+    // own prefix, and only then does the prefix go back to central. If that ever
+    // reverses, every tenant session lands in the central key space, and this
+    // test is what says so.
+    //
+    // Asserted on the Redis keys rather than through a second request, because
+    // the key is the thing the ordering decides and a cookie round trip would
+    // add a second reason for the test to fail.
+    [$tenantA] = $this->isolationTenants;
+
+    $subdomainA = (string) $tenantA->getAttribute('subdomain');
+    $marker = $this->markerFor($tenantA);
+
+    Route::middleware(['web', RequireTenant::ALIAS])
+        ->get(T9_SESSION_PATH, static function () use ($marker): string {
+            session()->put(T9_SESSION_KEY, $marker);
+
+            return 'stored';
+        });
+
+    $this->get("http://{$subdomainA}.ots.test".T9_SESSION_PATH)
         ->assertOk()
-        ->assertSee($this->markerFor($tenantA));
+        ->assertSee('stored');
 
-    // And once the tenant is forgotten, the same request on the same host gets
-    // the neutral not-found page, which is what a fresh process serves.
-    Tenant::forgetCurrent();
+    $tenantPrefix = TestRedisKeyspace::prefix().TenantCachePrefix::forTenant($tenantA);
+    $centralPrefix = TestRedisKeyspace::prefix().TenantCachePrefix::CENTRAL;
 
-    $this->get('http://ots.test'.T7_MARKERS_PATH)->assertNotFound();
+    $underTenant = redisKeysStartingWith($tenantPrefix);
+    $underCentral = redisKeysStartingWith($centralPrefix);
+
+    expect($underTenant)->not->toBeEmpty()
+        ->and($underCentral)->toBeEmpty();
 });
 
 it('refuses the tenant route on a host that holds no tenant', function (): void {

@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use OpenTibbStack\Core\Queue\OtsRedisQueue;
+use OpenTibbStack\Core\Tenancy\TenantQueue;
+
 return [
 
     /*
@@ -21,11 +24,13 @@ return [
      * and the jobs table would sit in the landlord database where another
      * practice's request reaches it (AGENTS.md rule 8).
      *
-     * A job dispatched while a tenant is current already carries that tenant
-     * and makes it current again before it runs — that is spatie's, configured
-     * in config/multitenancy.php. What a job does *not* yet have is a
-     * tenant-scoped queue name, and no switch-tenant task moves the queue:
-     * task T9 owns both, with the isolation case that proves them.
+     * A job dispatched while a tenant is current carries that tenant and makes
+     * it current again before it runs — that is spatie's, configured in
+     * config/multitenancy.php — and since task T9 it also sits on that tenant's
+     * own queue: `ots-t-<id>`, or `ots-t-<id>:<lane>` for an explicit
+     * `->onQueue('high')`. Central work goes on `ots-central`. So two practices'
+     * jobs are two Redis lists (AGENTS.md rule 8), and a worker pointed at one
+     * cannot see the other.
      */
     'default' => env('QUEUE_CONNECTION', 'redis'),
 
@@ -78,10 +83,27 @@ return [
             'after_commit' => false,
         ],
 
+        /*
+         * The OTS Redis queue (task T9). The driver is `ots-redis`, not
+         * `redis`: OpenTibbStack\Core\Queue\OtsRedisQueue composes every queue
+         * name from the current tenant, so a job cannot be pushed onto, or
+         * popped from, a queue belonging to another practice. Laravel's own
+         * `redis` driver is left registered and simply unused; the swap is
+         * pinned by skeleton/tests/Feature/TenancyConfigTest.php.
+         *
+         * `queue` is **not** configurable, and that is deliberate. It is what a
+         * plain `php artisan queue:work` with no `--queue` reads at start, and
+         * OpenTibbStack\Core\Tenancy\SwitchTenantQueue keeps it in step with the
+         * current tenant for that reader alone. Nothing enforces isolation
+         * through it — the queue class never reads the connection's default —
+         * so an operator who needs a worker on one tenant passes
+         * `--queue=ots-t-<id>` rather than changing a configuration value. See
+         * skeleton/README.md, "Queues and tenants".
+         */
         'redis' => [
-            'driver' => 'redis',
+            'driver' => OtsRedisQueue::DRIVER,
             'connection' => env('REDIS_QUEUE_CONNECTION', 'default'),
-            'queue' => env('REDIS_QUEUE', 'default'),
+            'queue' => TenantQueue::CENTRAL,
             'retry_after' => (int) env('REDIS_QUEUE_RETRY_AFTER', 90),
             'block_for' => null,
             'after_commit' => false,

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use OpenTibbStack\Core\Tenancy\SwitchTenantCache;
 use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
+use OpenTibbStack\Core\Tenancy\SwitchTenantQueue;
 use OpenTibbStack\Core\Tenancy\SwitchTenantSession;
 use Tests\Isolation\IsolationRegistry;
 use Tests\Isolation\IsolationSurface;
@@ -148,10 +149,16 @@ it('registers exactly the switch-tenant tasks the registry accounts for', functi
 
     expect($unmapped)->toBe([])
         ->and($missing)->toBe([])
-        // Today: three tasks, the database connection (task T5b) and the cache
-        // and the session (task T8).
+        // Today: four tasks, the database connection (task T5b), the cache and
+        // the session (task T8), and the queue (task T9). File storage is the
+        // fifth and lands in Phase 7.
         ->and(array_keys(IsolationRegistry::switchTenantTaskSurfaces()))
-        ->toBe([SwitchTenantDatabase::class, SwitchTenantCache::class, SwitchTenantSession::class]);
+        ->toBe([
+            SwitchTenantDatabase::class,
+            SwitchTenantCache::class,
+            SwitchTenantSession::class,
+            SwitchTenantQueue::class,
+        ]);
 });
 
 it('fails the pin when an unknown switch-tenant task is registered', function (): void {
@@ -159,7 +166,12 @@ it('fails the pin when an unknown switch-tenant task is registered', function ()
     // waiting for the next task to be registered for real. Deliberately a name
     // none of the witnesses match, so the only thing that can catch it is the
     // pin.
-    $registered = [SwitchTenantDatabase::class, SwitchTenantCache::class, SwitchTenantSession::class];
+    $registered = [
+        SwitchTenantDatabase::class,
+        SwitchTenantCache::class,
+        SwitchTenantSession::class,
+        SwitchTenantQueue::class,
+    ];
     $withExtra = [...$registered, 'App\\Tenancy\\MoveStuff'];
 
     expect(IsolationRegistry::unmappedSwitchTasks($withExtra))->toBe(['App\\Tenancy\\MoveStuff'])

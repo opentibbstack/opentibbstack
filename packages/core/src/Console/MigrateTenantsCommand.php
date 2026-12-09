@@ -13,13 +13,13 @@ namespace OpenTibbStack\Core\Console;
 use Illuminate\Cache\Lock;
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Exceptions\TenantDatabaseUnusable;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenantMigrations;
+use OpenTibbStack\Core\Tenancy\TenantSelection;
 use Spatie\Multitenancy\Contracts\IsTenant;
 use Throwable;
 
@@ -194,14 +194,19 @@ final class MigrateTenantsCommand extends Command
     protected $description = 'Run the tenant migrations in each tenant\'s own database';
 
     /**
-     * The states a tenant is migrated in when nothing is asked for. See the
-     * class docblock for why these two and not the other two.
+     * The states a tenant is migrated in when nothing is asked for.
+     *
+     * Delegated to `TenantSelection` since task T9, which takes it from
+     * `TenantWorkStates` — the one place that says which states permit
+     * background work, shared with the queue gate so a scheduled run and a
+     * queued job can never disagree about a state. Kept here because the tests,
+     * `skeleton/README.md` and this command's own docblock name it.
      *
      * @return list<TenantState>
      */
     public static function defaultStates(): array
     {
-        return [TenantState::Active, TenantState::ReadOnly];
+        return TenantSelection::defaultStates();
     }
 
     public function handle(
@@ -492,105 +497,36 @@ final class MigrateTenantsCommand extends Command
     /**
      * The ids of the tenants this run covers, in id order.
      *
-     * Ids rather than models, and read in one query: a cursor held open across
-     * a migration run would keep a landlord connection busy for as long as the
-     * slowest tenant takes. Tenants number in the hundreds (decision 0015), so
-     * loading each one on its own afterwards costs nothing worth optimising.
+     * The selection itself is `OpenTibbStack\Core\Tenancy\TenantSelection`
+     * (task T9), which is this command's own task T3a logic lifted out so that
+     * every per-tenant command shares one selector. This method is what the
+     * class docblock meant by "when T9 lands it replaces `selectedTenantIds()`
+     * and the loop body stays as it is": it now does the printing and nothing
+     * else, and the words are the same words.
      *
      * @return list<int>|null Null when the selection was refused, in which case
      *                        the reason has already been printed.
      */
     private function selectedTenantIds(Tenant $prototype): ?array
     {
-        $named = $this->namedTenants();
+        $result = app(TenantSelection::class)->select(
+            $prototype,
+            $this->namedTenants(),
+            $this->stateValues(),
+            'Nothing was migrated.',
+        );
 
-        if ($named !== []) {
-            return $this->idsForNamedTenants($prototype, $named);
-        }
+        if ($result['refusal'] !== null) {
+            $this->components->error($result['refusal']);
 
-        $states = $this->selectedStates();
-
-        if ($states === null) {
             return null;
         }
 
-        /** @var list<int> $ids */
-        $ids = $prototype->newQuery()
-            ->where(static function (Builder $query) use ($states): void {
-                foreach ($states as $index => $state) {
-                    $index === 0
-                        ? $query->where('state', $state->value)
-                        : $query->orWhere('state', $state->value);
-                }
-            })
-            ->pluck('id')
-            ->all();
-
-        // Sorted here rather than in SQL. Ids are the primary key, so this is
-        // the same order either way, and the landlord query stays to the
-        // builder methods the architecture checks allow.
-        sort($ids);
-
-        $this->components->info(sprintf(
-            'Selected %d tenant(s) in state(s): %s.',
-            count($ids),
-            implode(', ', array_map(static fn (TenantState $state): string => $state->value, $states)),
-        ));
-
-        return $ids;
-    }
-
-    /**
-     * Resolve each `--tenant` value to one tenant id, by id or by subdomain.
-     *
-     * A value that matches nothing refuses the whole run rather than being
-     * skipped quietly: an operator who named a tenant meant that tenant, and a
-     * typo in a subdomain must not look like a successful run.
-     *
-     * @param  list<string>  $named
-     * @return list<int>|null Null when a value matched no tenant.
-     */
-    private function idsForNamedTenants(Tenant $prototype, array $named): ?array
-    {
-        $ids = [];
-
-        foreach ($named as $value) {
-            $tenant = $prototype->newQuery()
-                ->where(static function (Builder $query) use ($value): void {
-                    $query->where('subdomain', $value);
-
-                    // Only when the value could be an id at all. A subdomain is
-                    // never all digits — SubdomainRules requires a letter first
-                    // — so the two fields cannot both match one value.
-                    if (ctype_digit($value)) {
-                        $query->orWhere('id', (int) $value);
-                    }
-                })
-                ->first();
-
-            if (! $tenant instanceof Tenant) {
-                $this->components->error(sprintf(
-                    'No tenant matches [%s]. A tenant is named by its id or its subdomain, and by nothing else '
-                    .'(decision 0015). Nothing was migrated.',
-                    $value,
-                ));
-
-                return null;
-            }
-
-            if (! in_array($tenant->id, $ids, true)) {
-                $ids[] = $tenant->id;
-            }
+        if ($result['info'] !== null) {
+            $this->components->info($result['info']);
         }
 
-        sort($ids);
-
-        $this->components->info(sprintf(
-            'Selected %d named tenant(s), whatever their state.',
-            count($ids),
-        ));
-
-        return $ids;
+        return $result['ids'];
     }
 
     /**
@@ -612,42 +548,22 @@ final class MigrateTenantsCommand extends Command
     }
 
     /**
-     * The states this run covers.
+     * The `--state` values, as strings.
      *
-     * @return list<TenantState>|null Null when a value is not one of the four
-     *                                states.
+     * A value that is not a string at all is passed through as its type name, so
+     * the selector refuses it and names it rather than this method dropping it
+     * and widening the run to the defaults.
+     *
+     * @return list<string>
      */
-    private function selectedStates(): ?array
+    private function stateValues(): array
     {
-        $values = $this->option('state');
+        $values = [];
 
-        if ($values === []) {
-            return self::defaultStates();
+        foreach ($this->option('state') as $value) {
+            $values[] = is_string($value) ? $value : get_debug_type($value);
         }
 
-        $states = [];
-
-        foreach ($values as $value) {
-            $state = is_string($value) ? TenantState::tryFrom($value) : null;
-
-            if ($state === null) {
-                $this->components->error(sprintf(
-                    'There is no tenant state [%s]. The states are: %s (decision 0008). Nothing was migrated.',
-                    is_string($value) ? $value : get_debug_type($value),
-                    implode(', ', array_map(
-                        static fn (TenantState $known): string => $known->value,
-                        TenantState::cases(),
-                    )),
-                ));
-
-                return null;
-            }
-
-            if (! in_array($state, $states, true)) {
-                $states[] = $state;
-            }
-        }
-
-        return $states;
+        return $values;
     }
 }

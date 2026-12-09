@@ -510,8 +510,8 @@ either refused or sees nothing. A tenant model also goes in
 `IsolationRegistry::coveredTenantModels()`, and a model found under
 `…\Models\Tenant\` that is not listed there fails the suite.
 
-**Surfaces that are not wired yet are listed, never skipped.** The queue and file storage do
-not follow a tenant today, and decisions 0005 and 0006 name a per-tenant encryption key and
+**Surfaces that are not wired yet are listed, never skipped.** File storage does not follow a
+tenant today, and decisions 0005 and 0006 name a per-tenant encryption key and
 a per-tenant search index that arrive in Phase 3. Each is a
 `Tests\Isolation\PendingSurface` carrying a **witness**: an expression that must hold while
 the surface is unwired — no switch-tenant task for it, and the configured store still the
@@ -730,6 +730,33 @@ waives the path, so a tenant whose row cannot produce a connection returns `500`
 for that host. Point health checks at the central host, `ots.test/up`, which holds no
 tenant and switches nothing.
 
+### A tenant lives for one request and no longer
+
+Task T7 measured a defect and recorded it rather than fixing it: nothing gave the current
+tenant up when a request ended, so in a process that serves more than one request the next
+one inherited it, and a tenant-only route reached afterwards on the central host was served
+with the previous tenant's data. Task T9 closed it, in two places in `ResolveTenant`:
+
+- **the central host forgets.** A central request holds no tenant, so it now *holds none*
+  rather than merely failing to set one;
+- **`terminate()` forgets when the request ends**, so all four registered switch-tenant tasks
+  run their `forgetCurrent()`: the connection goes back to its blank template, and the cache,
+  session and queue go back to the central names.
+
+Under PHP-FPM, which is how OTS runs (decision 0002), every request already got a fresh
+process, so this fixed nothing that was reachable in production — and everything that would
+have been the moment a worker or Octane served a request.
+
+One ordering is load-bearing and is a property of *where the middleware is registered* rather
+than of the class. `bootstrap/app.php` prepends `ResolveTenant` to the **global** stack.
+Laravel terminates route middleware before global middleware, and `StartSession` reaches a
+request through the `web` group, so the session is written under the tenant's own prefix and
+only then does the prefix go back to central. Moving `ResolveTenant` into the `web` group, or
+`StartSession` into the global stack, would reverse that and write every tenant session into
+the central key space —
+`tests/Feature/Isolation/TenantIsolationHttpTest.php` asserts the tenant prefix on the
+session key so that change fails a test rather than going unnoticed.
+
 ### Creating a tenant
 
 ```sh
@@ -868,25 +895,135 @@ code path in OTS does (decision 0008). On a development machine use
 `scripts/clean-test-databases.ps1` (see **Clearing them with the script** above); on a real
 platform it is a human job with a proposal behind it.
 
+### Queues and tenants
+
+A job's queue name carries its tenant (task T9). `AGENTS.md` rule 8 says queues are
+tenant-scoped, and that is about the Redis list a job sits on, not only the tenant id inside
+its payload:
+
+| Work | Queue |
+| --- | --- |
+| dispatched while tenant 7 is current | `ots-t-7` |
+| the same, with `->onQueue('high')` | `ots-t-7:high` |
+| a job implementing `NotTenantAware` | `ots-central` |
+| dispatched with no tenant current, not tenant-aware | `ots-central` |
+| a tenant-aware job with no tenant current | **refused**, `TenantJobRefused` |
+
+So two practices' jobs are two Redis lists, and `ots-t-7` is not a prefix of `ots-t-70`.
+
+**Central code must opt out of tenancy.** `queues_are_tenant_aware_by_default` is on, so a
+job that says nothing is tenant-aware, and dispatching one with no tenant current is refused
+rather than quietly queued centrally. Anything central — a platform-admin job, queued mail
+from the central sign-in, a queued listener on a central event — says so:
+
+```php
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Spatie\Multitenancy\Jobs\NotTenantAware;
+
+// Central work: no tenant is current when this is dispatched, and the default is
+// tenant-aware, so without NotTenantAware the dispatch is refused with
+// TenantJobRefused. It goes to the central queue, `ots-central`.
+final class SendPlatformAdminDigest implements ShouldQueue, NotTenantAware
+{
+    // ...
+}
+```
+
+`config/multitenancy.php`'s `not_tenant_aware_jobs` is the escape hatch for a job inside a
+dependency that cannot implement the interface. It is empty, and every entry in it is an
+isolation exception to be argued for in review.
+
+**A plain `queue:work` is central-only.** With no `--queue` it reads
+`queue.connections.redis.queue`, which is `ots-central` whenever no tenant is current — so it
+processes central jobs and **never** a tenant's. A tenant's queue needs the name:
+
+```bash
+php artisan queue:work --queue=ots-t-7
+php artisan queue:work --queue=ots-t-7:high,ots-t-7
+```
+
+How workers are started across many tenants is an open item in `MASTERPLAN.md`: Laravel's
+Redis queue polls a comma-separated `--queue=` list in order, so hundreds of practices mean
+either hundreds of worker processes or a long list polled per job. Phase 1 starts no worker,
+so nothing is blocked today.
+
+`OpenTibbStack\Core\Tenancy\SwitchTenantQueue` is what keeps that configuration value in step
+with the current tenant, and it **enforces nothing** — it exists for `queue:work` and for an
+operator reading configuration. What actually keeps one practice's jobs off another's list is
+the `ots-redis` driver, `OpenTibbStack\Core\Queue\OtsRedisQueue`, which composes every queue
+name at the moment it is used and never reads the connection's baked-in default. It has to
+work that way: `QueueManager` caches its connections and cannot purge one, so a value written
+into configuration after a connection was resolved would be ignored by that connection.
+
+**A job that cannot run as its own tenant fails and is recorded.** The gate in front of every
+tenant-aware job asks four questions — is there a tenant in the payload, does that tenant
+exist, does the queue the job arrived on agree with the payload, does the tenant's state
+permit background work — and any one of them refuses the job. A refusal marks the job failed
+(so it reaches `failed_jobs` and fires `JobFailed`), writes a `tenant.job_refused` audit entry
+naming the reason, and throws. Nothing runs as the central side and nothing runs as another
+tenant. `suspended` and `exited` do not permit background work, which is MASTERPLAN's "In
+`suspended`, login, API and scheduled jobs are all refused"; `active` and `read-only` do.
+
+**A job's arguments are record ids, never personal or clinical data.** `queue.failed.database`
+resolves to the landlord connection, so a failed job's payload is stored in the central
+database, which every tenant's request-serving credential can read (`AGENTS.md` rules 8 and
+11). A job therefore takes an id and reads the record on the tenant connection once it is
+running. Where `failed_jobs` itself should live is an open item in `MASTERPLAN.md` for the
+first phase that queues work over patient records.
+
+### Running work for every tenant
+
+A command that works on tenant data extends
+`OpenTibbStack\Core\Console\RunsForEachTenantCommand`:
+
+```php
+protected $signature = 'ots:example
+    {--tenant=* : One tenant, by id or subdomain. Repeatable. Selects that tenant whatever its state}
+    {--state=* : Run on these states instead of the default}
+    {--stop-on-failure : Stop at the first tenant that fails instead of continuing}';
+
+public function handle(): int
+{
+    return $this->runForEachTenant(function (Tenant $tenant): void {
+        // Runs with $tenant current.
+    });
+}
+```
+
+Each tenant is made current in turn and forgotten afterwards **even when the work throws**;
+one tenant's failure is reported and does not stop the others; the run exits non-zero if any
+tenant failed; and no landlord cursor is held open while the work runs. By default it covers
+the states that permit background work — `active` and `read-only` — which is the same list the
+queue gate enforces, from `OpenTibbStack\Core\Tenancy\TenantWorkStates`, so a scheduled run
+and a queued job can never disagree about a state. `--tenant` selects a tenant whatever its
+state, and a `--tenant` value that matches nothing refuses the whole run.
+
+Selection is `OpenTibbStack\Core\Tenancy\TenantSelection`, which is `ots:migrate-tenants`'s own
+task T3a logic extracted, so there is one answer to "which tenants" on the platform.
+Iteration is `OpenTibbStack\Core\Tenancy\TenantIteration`. Both are core internals today;
+publishing them so a module can obey `AGENTS.md` rule 7 is a Phase 6 open item.
+
+`routes/console.php` carries the example of registering such a command on the scheduler, and
+schedules nothing: Phase 1 has no per-tenant scheduled work.
+
 ### What is not wired yet
 
-| Config key | State after T5b | Lands in |
+| Config key | State after T9 | Lands in |
 | --- | --- | --- |
-| `switch_tenant_tasks` | one task: the database connection | cache and queue in T8 and T9, sessions with them, file storage in Phase 7 |
+| `switch_tenant_tasks` | four tasks: the database connection, the cache, the session, the queue | file storage in Phase 7 |
 
-The cache, the session, the queue and the file storage path do not yet follow a tenant.
-Each lands with the task that can also prove isolation for it (`AGENTS.md` rules 7 to 9),
-and until then each is a pending surface in the isolation harness with a witness asserting
-that it really is unwired — so wiring one without an isolation test fails the suite (see
-**The tenant isolation harness** above).
+The file storage path does not yet follow a tenant. It lands with the task that can also
+prove isolation for it (`AGENTS.md` rules 7 to 9), and until then it is a pending surface in
+the isolation harness with a witness asserting that it really is unwired — so wiring it
+without an isolation test fails the suite (see **The tenant isolation harness** above). The
+per-tenant encryption key and the in-memory search index are pending surfaces too, and arrive
+in Phase 3.
+
 Spatie's own `DomainTenantFinder`, `PrefixCacheTask`, `SwitchTenantDatabaseTask` and
 `SwitchRouteCacheTask` are not used: the finder matches a `domain` column against the whole
 host where OTS resolves a subdomain, and the database task sets only the database name, not
 the per-tenant MySQL user. Every key in `config/multitenancy.php` carries a comment saying
 which it is and why.
-
-Tenant-aware queues are on by default (`queues_are_tenant_aware_by_default`), so a job
-dispatched for a tenant carries that tenant and is made current again before it runs.
 
 All tenancy code lives under `OpenTibbStack\Core\Tenancy`, which is the one namespace
 exempt from the `ots.landlordTenantMix` architecture rule (decision 0014 section 5): it

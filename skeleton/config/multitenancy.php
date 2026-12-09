@@ -8,12 +8,13 @@ use Illuminate\Mail\SendQueuedMailable;
 use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Queue\CallQueuedClosure;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use OpenTibbStack\Core\Queue\MakeQueueTenantAware;
 use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
 use OpenTibbStack\Core\Tenancy\SwitchTenantCache;
 use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
+use OpenTibbStack\Core\Tenancy\SwitchTenantQueue;
 use OpenTibbStack\Core\Tenancy\SwitchTenantSession;
 use Spatie\Multitenancy\Actions\ForgetCurrentTenantAction;
-use Spatie\Multitenancy\Actions\MakeQueueTenantAwareAction;
 use Spatie\Multitenancy\Actions\MakeTenantCurrentAction;
 use Spatie\Multitenancy\Actions\MigrateTenantAction;
 use Spatie\Multitenancy\Jobs\NotTenantAware;
@@ -86,14 +87,23 @@ return [
     /*
      * What happens when a tenant is made current.
      *
-     * Three tasks after Phase 1 task T8: the database connection follows the
-     * tenant, and so do the cache and the session. The two tenant-scoped
-     * resources in AGENTS.md rule 8 that are left — the queue and the file
-     * storage path — each get their own OTS task here, and each ships with the
-     * test that proves tenant A cannot reach tenant B through it (Phase 1
-     * deliverable 5, task T9 for the queue, Phase 7 for storage). A borrowed
-     * vendor task that covered one of them without that proof would look like
-     * tenancy while leaking across tenants.
+     * Four tasks after Phase 1 task T9: the database connection follows the
+     * tenant, and so do the cache, the session and the queue. The one
+     * tenant-scoped resource in AGENTS.md rule 8 that is left — the file storage
+     * path — gets its own OTS task here in Phase 7, with the test that proves
+     * tenant A cannot reach tenant B through it. A borrowed vendor task that
+     * covered one of them without that proof would look like tenancy while
+     * leaking across tenants.
+     *
+     * SwitchTenantQueue is the odd one out and its own docblock says so at
+     * length: it writes the current tenant's queue name into configuration,
+     * which is what a plain `queue:work` reads at start, and it **enforces
+     * nothing**. What keeps one practice's jobs off another's list is the
+     * `ots-redis` queue driver in config/queue.php, because a value baked into a
+     * queue connection when it was first resolved cannot follow a tenant —
+     * QueueManager caches connections and cannot purge one. The task is
+     * registered here anyway so the queue appears in the isolation registry
+     * alongside the other surfaces.
      *
      * The session has a task of its own, and the reason is worth recording. Task
      * T8 expected it to follow the cache, since Laravel builds the Redis session
@@ -138,6 +148,7 @@ return [
         SwitchTenantDatabase::class,
         SwitchTenantCache::class,
         SwitchTenantSession::class,
+        SwitchTenantQueue::class,
     ],
 
     /*
@@ -201,7 +212,21 @@ return [
     'actions' => [
         'make_tenant_current_action' => MakeTenantCurrentAction::class,
         'forget_current_tenant_action' => ForgetCurrentTenantAction::class,
-        'make_queue_tenant_aware_action' => MakeQueueTenantAwareAction::class,
+
+        /*
+         * The OTS subclass (task T9). It inherits everything about carrying a
+         * tenant with a job and overrides one method, findTenant(), so that a
+         * job which cannot run as its own tenant is **failed and recorded**
+         * rather than deleted. The package's own implementation calls
+         * $job->delete() before throwing, and Job::fail() is a no-op on a
+         * deleted job, so a refused job leaves no failed_jobs row, fires no
+         * JobFailed event and runs no failed() callback. The override also adds
+         * the two checks the package does not have: the queue the job arrived on
+         * must agree with the tenant in its payload, and the tenant's state must
+         * permit background work.
+         */
+        'make_queue_tenant_aware_action' => MakeQueueTenantAware::class,
+
         'migrate_tenant' => MigrateTenantAction::class,
     ],
 
