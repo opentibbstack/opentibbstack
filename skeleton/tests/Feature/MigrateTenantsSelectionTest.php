@@ -11,6 +11,7 @@ use OpenTibbStack\Core\Exceptions\TenantDatabaseUnusable;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenantMigrations;
+use OpenTibbStack\Core\Tenancy\TenantWriteGate;
 use Tests\Support\RefreshesLandlordDatabase;
 
 /*
@@ -126,7 +127,7 @@ final class T3aSpyTenantMigrations extends TenantMigrations
  */
 function t3aSpy(): T3aSpyTenantMigrations
 {
-    $spy = new T3aSpyTenantMigrations(app(Migrator::class), app());
+    $spy = new T3aSpyTenantMigrations(app(Migrator::class), app(), app(TenantWriteGate::class));
 
     app()->instance(TenantMigrations::class, $spy);
 

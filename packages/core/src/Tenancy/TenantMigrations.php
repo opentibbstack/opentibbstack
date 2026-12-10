@@ -58,6 +58,31 @@ use Symfony\Component\Console\Output\NullOutput;
  * table of Phase 4 will need one, under the same pattern `LandlordMigrations`
  * uses.
  *
+ * ## The one thing that does need a window (task T10)
+ *
+ * A tenant whose state refuses writes refuses schema changes with everything
+ * else, and two ordinary jobs run inside exactly such a tenant: `CreateTenant`
+ * migrates a tenant while its row is still `suspended`, and `ots:migrate-tenants`
+ * covers `read-only` tenants by default. So {@see runFor()} runs inside
+ * {@see TenantWriteGate::during()}, and this class is the only code in the
+ * repository that may open that window —
+ * `skeleton/tests/Architecture/TenantMaintenanceAllowlistTest.php` fails if a
+ * second caller appears.
+ *
+ * **What the window means.** It lets a reviewed tenant migration create, alter,
+ * rename or drop schema inside a tenant whose state refuses every other write —
+ * a suspended tenant being created, or a read-only tenant being brought up to
+ * date. It is platform maintenance on a practice's database while that practice
+ * cannot write to it, so what runs inside it is only as safe as the migration
+ * being run. It is not an off-switch: inside it the gate still refuses UPDATE,
+ * every verb a migration does not need, a multi-statement string, an INSERT
+ * whose target is any table but the migrator's own, and every DELETE but the
+ * plain single-table form against that table — a multi-table DELETE names its
+ * targets before `FROM`, so it is refused whatever `FROM` says. The window adds
+ * nothing at all for an active tenant, which the gate never restricts.
+ *
+ * {@see assertReachable()} takes no window and needs none: it reads.
+ *
  * Internal (decision 0014 section 3), and not sealed: the failure tests
  * substitute this step through the container to prove the rollback path for a
  * migration that fails, while Phase 1 ships no migration that could fail. There
@@ -79,6 +104,7 @@ class TenantMigrations
     public function __construct(
         private readonly Migrator $migrator,
         private readonly Application $app,
+        private readonly TenantWriteGate $gate,
     ) {}
 
     /**
@@ -153,15 +179,18 @@ class TenantMigrations
 
         try {
             /** @var list<string> $ran */
-            $ran = $migrator->usingConnection(
-                TenantConnection::NAME,
-                static function () use ($migrator, $path, $options): array {
-                    if (! $migrator->repositoryExists()) {
-                        $migrator->getRepository()->createRepository();
-                    }
+            $ran = $this->gate->during(
+                TenantMaintenanceKey::forTenantSchema(),
+                static fn (): mixed => $migrator->usingConnection(
+                    TenantConnection::NAME,
+                    static function () use ($migrator, $path, $options): array {
+                        if (! $migrator->repositoryExists()) {
+                            $migrator->getRepository()->createRepository();
+                        }
 
-                    return $migrator->run([$path], $options);
-                },
+                        return $migrator->run([$path], $options);
+                    },
+                ),
             );
 
             return $ran;

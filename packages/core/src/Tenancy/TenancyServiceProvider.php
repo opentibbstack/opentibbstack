@@ -12,6 +12,7 @@ namespace OpenTibbStack\Core\Tenancy;
 
 use Illuminate\Cache\CacheManager;
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Redis\Factory as RedisFactory;
 use Illuminate\Database\Connectors\ConnectionFactory;
@@ -24,6 +25,7 @@ use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\ChecksSubdomain;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\ProvisioningConnection;
+use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Database\TenantAccountHost;
 use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
@@ -34,6 +36,8 @@ use OpenTibbStack\Core\Queue\OtsRedisConnector;
 use OpenTibbStack\Core\Queue\OtsRedisQueue;
 use RuntimeException;
 use Spatie\Multitenancy\Contracts\IsTenant;
+use Spatie\Multitenancy\Events\ForgotCurrentTenantEvent;
+use Spatie\Multitenancy\Events\MadeTenantCurrentEvent;
 
 /**
  * The tenancy layer of the framework core.
@@ -159,6 +163,30 @@ final class TenancyServiceProvider extends ServiceProvider
             ),
         );
 
+        // The read-only write gate (task T10). A singleton because it holds two
+        // pieces of per-process state — whether the schema maintenance window is
+        // open, and whether this unit of work has already written its audit
+        // entry — and a second instance would hold neither. The audit log and the
+        // migrator's table name are reached lazily: the gate is built the first
+        // time a statement reaches a tenant connection, and that is also the
+        // first time either is needed.
+        $this->app->singleton(
+            TenantWriteGate::class,
+            static fn (Application $app): TenantWriteGate => new TenantWriteGate(
+                $app->make(WritesAudit::class),
+                static function () use ($app): string {
+                    $table = $app->make(Repository::class)->get('database.migrations.table');
+
+                    // Laravel accepts either a table name or an array under
+                    // `database.migrations`, and a repository that has not been
+                    // configured returns null. The migrator's own default is
+                    // `migrations`, so a value that is not a usable name falls
+                    // back to the same one the migrator would have used.
+                    return is_string($table) && $table !== '' ? $table : 'migrations';
+                },
+            ),
+        );
+
         $this->app->singleton(ChecksSubdomain::class, static fn (): ChecksSubdomain => new SubdomainRules);
 
         $this->app->singleton(
@@ -276,6 +304,7 @@ final class TenancyServiceProvider extends ServiceProvider
             static fn (Application $app): TenantMigrations => new TenantMigrations(
                 $app->make(Migrator::class),
                 $app,
+                $app->make(TenantWriteGate::class),
             ),
         );
 
@@ -315,6 +344,39 @@ final class TenancyServiceProvider extends ServiceProvider
         $this->app->make(TenantConnection::class)->refuseWhileBlank();
 
         $this->registerQueueDriver();
+        $this->registerWriteGate();
+    }
+
+    /**
+     * Put the read-only write gate in front of every statement (task T10).
+     *
+     * It is registered as a second inspector on the guard the core provider
+     * already attached to every connection, rather than attaching a second
+     * callback of its own: one attachment, one WeakMap, one visible order. The
+     * guard reads its inspector list when a statement runs, so registering here
+     * — after the core provider has already swept the connections resolved
+     * during boot — still covers those connections.
+     *
+     * The two listeners are the audit bound. A unit of work begins when a tenant
+     * is made current and ends when one is forgotten, so those are the two
+     * moments the gate may write its next `tenant.write_refused` entry. Spatie
+     * fires both events from `IsTenant::makeCurrent()` and `forgetCurrent()`,
+     * which every path goes through: a request, a queued job and one tenant's
+     * turn in a per-tenant command.
+     */
+    private function registerWriteGate(): void
+    {
+        $app = $this->app;
+
+        $this->app->make(StatementGuard::class)->inspectWith($this->app->make(TenantWriteGate::class));
+
+        $events = $this->app->make(Dispatcher::class);
+
+        foreach ([MadeTenantCurrentEvent::class, ForgotCurrentTenantEvent::class] as $event) {
+            $events->listen($event, static function () use ($app): void {
+                $app->make(TenantWriteGate::class)->forgetRecordedRefusal();
+            });
+        }
     }
 
     /**

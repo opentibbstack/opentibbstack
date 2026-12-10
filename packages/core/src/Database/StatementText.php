@@ -214,6 +214,102 @@ final class StatementText
     }
 
     /**
+     * Does this keyword appear as a word at depth zero?
+     *
+     * The depth-aware counterpart of {@see containsWord()}. A `JOIN` inside a
+     * subquery belongs to that subquery; a `JOIN` at depth zero belongs to the
+     * statement itself, and for a DELETE that is the difference between the
+     * single-table form and the multi-table one.
+     */
+    public function containsWordAtTopLevel(string $word): bool
+    {
+        $needle = strtoupper($word);
+
+        foreach ($this->tokens as $token) {
+            if ($token['kind'] === 'word' && $token['depth'] === 0 && strtoupper($token['text']) === $needle) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Everything the statement says at depth zero before this keyword, as
+     * uppercased text, or null when the keyword is not there at depth zero.
+     *
+     * Punctuation is left out; every other token kind is in, so a bare word, a
+     * backtick-quoted identifier and a literal all appear. That is what makes
+     * this usable as "nothing but these keywords sits between the verb and the
+     * keyword": a target smuggled in as `` `probe` `` is a quoted token and is
+     * reported, where a word-only reading would miss it.
+     *
+     * Used by the tenant write gate (task T10) to recognise MySQL's multi-table
+     * DELETE, whose targets sit **before** `FROM`:
+     * `DELETE probe FROM migrations JOIN probe ON ...` deletes from `probe`
+     * while the identifier after `FROM` is `migrations`.
+     *
+     * @return list<string>|null
+     */
+    public function tokensBefore(string $keyword): ?array
+    {
+        $needle = strtoupper($keyword);
+        $before = [];
+
+        foreach ($this->tokens as $token) {
+            if ($token['depth'] !== 0) {
+                continue;
+            }
+
+            if ($token['kind'] === 'word' && strtoupper($token['text']) === $needle) {
+                return $before;
+            }
+
+            if ($token['kind'] !== 'punct') {
+                $before[] = strtoupper($token['text']);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The first identifier after this keyword, lowercased, or null when the
+     * keyword is not there or nothing follows it.
+     *
+     * The table a statement writes to, without parsing the statement: the
+     * identifier after `INTO` for an INSERT and after `FROM` for a DELETE. Only
+     * depth zero counts, so the `FROM` of a subquery is not mistaken for the
+     * statement's own, and quoted identifiers count as well as bare words, so
+     * `` `migrations` `` and `migrations` are one answer.
+     *
+     * Used by the tenant write gate (task T10) to permit an INSERT or a DELETE
+     * on the migrator's own table inside the schema maintenance window, and
+     * nothing else there.
+     */
+    public function identifierAfter(string $keyword): ?string
+    {
+        $needle = strtoupper($keyword);
+        $seen = false;
+
+        foreach ($this->tokens as $token) {
+            if ($token['depth'] !== 0) {
+                continue;
+            }
+
+            if ($seen && ($token['kind'] === 'word' || $token['kind'] === 'quoted')) {
+                return strtolower($token['text']);
+            }
+
+            if ($token['kind'] === 'word' && strtoupper($token['text']) === $needle) {
+                $seen = true;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Does the string hold more than one statement?
      *
      * A trailing semicolon is one statement with a full stop. A semicolon with

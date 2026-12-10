@@ -13,11 +13,11 @@ namespace OpenTibbStack\Core\Tenancy;
 use OpenTibbStack\Core\Enums\TenantState;
 
 /**
- * Whether background work may run for a tenant in a given state (Phase 1
- * deliverables 6 and 7, task T9).
+ * What a tenant's state permits: background work (task T9) and writes (task
+ * T10). Phase 1 deliverables 6 and 7.
  *
- * This is the **one** place that answers that question. Two callers need it and
- * they must never disagree:
+ * This is the **one** place that answers either question. Two callers need the
+ * first and they must never disagree:
  *
  *  - {@see TenantSelection}, which picks the tenants a scheduled or operator run
  *    covers, takes its default states from here;
@@ -47,6 +47,27 @@ use OpenTibbStack\Core\Enums\TenantState;
  *  - `exited`: refused. No access except the platform admin's exit tools
  *    (decision 0008).
  *
+ * ## Which states permit a write (task T10)
+ *
+ * `active`, and nothing else. Decision 0008's rule for coders — "`read-only` is
+ * enforced on the server for every write path, not only in the UI" — is enforced
+ * by {@see TenantWriteGate}, which asks {@see permitsWrites()} about every
+ * statement on the tenant connection.
+ *
+ * The two questions have different answers on purpose, and read-only is where
+ * they differ: background work still runs for a read-only practice, because the
+ * work that keeps its records readable has to keep running, and the write that
+ * work then attempts is what gets refused. `suspended` and `exited` refuse both.
+ *
+ * Why `suspended` refuses writes as well, when a suspended tenant is already
+ * unreachable from a request and from the queue: a path that forgets the check
+ * must still be refused. `--tenant` on a per-tenant command selects a tenant
+ * whatever its state (see {@see TenantSelection}), a job dispatched before a
+ * suspension runs after it, and Phase 5 adds procedural pages. The one write a
+ * non-active tenant still needs — its schema migration, which is also how a
+ * tenant is created while its row is still `suspended` — goes through the
+ * maintenance window in `TenantWriteGate` and through nothing else.
+ *
  * ## Why not a method on the enum
  *
  * `TenantState` carries no behaviour on purpose — its own docblock says so,
@@ -71,6 +92,38 @@ final class TenantWorkStates
             TenantState::Active, TenantState::ReadOnly => true,
             TenantState::Suspended, TenantState::Exited => false,
         };
+    }
+
+    /**
+     * Whether a tenant in this state may be written to at all (task T10).
+     *
+     * Asked about every statement on the tenant connection, so it answers for
+     * every write path at once rather than once per path.
+     */
+    public static function permitsWrites(TenantState $state): bool
+    {
+        return match ($state) {
+            TenantState::Active => true,
+            TenantState::ReadOnly, TenantState::Suspended, TenantState::Exited => false,
+        };
+    }
+
+    /**
+     * Every state that permits a write, in the order `TenantState` declares
+     * them.
+     *
+     * Derived from {@see permitsWrites()} for the same reason {@see permitted()}
+     * is derived from {@see permitsBackgroundWork()}: a fifth state added to the
+     * enum has to be classified here before this returns anything about it.
+     *
+     * @return list<TenantState>
+     */
+    public static function writable(): array
+    {
+        return array_values(array_filter(
+            TenantState::cases(),
+            static fn (TenantState $state): bool => self::permitsWrites($state),
+        ));
     }
 
     /**

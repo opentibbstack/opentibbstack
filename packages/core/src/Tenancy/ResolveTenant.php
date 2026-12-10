@@ -12,6 +12,7 @@ namespace OpenTibbStack\Core\Tenancy;
 
 use Closure;
 use Illuminate\Http\Request;
+use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -29,6 +30,16 @@ use Symfony\Component\HttpFoundation\Response;
  * several labels below the central domain, a host outside the central domain,
  * no Host header at all — gets the neutral not-found page, on every path, in
  * every environment.
+ *
+ * ## And a tenant's state decides whether its own host is served (task T10)
+ *
+ * A host that resolves to a tenant is served only if that tenant's state serves
+ * requests. `suspended` gets the notice page decision 0008 requires and `exited`
+ * gets the neutral not-found page; neither reaches a route, a session or a
+ * login. See {@see refusalForState()} for what each state answers and why. The
+ * writes a `read-only` tenant refuses are the other half of the same decision
+ * and live in {@see TenantWriteGate}, on the connection, because a request is
+ * only one of the ways a write arrives.
  *
  * ## Why the gate is here and not on the tenant routes
  *
@@ -141,11 +152,63 @@ final class ResolveTenant
             return $this->notFound->response($request);
         }
 
+        if (! $tenant instanceof Tenant) {
+            // Unreachable: `TenancyServiceProvider::boot()` refuses to boot with
+            // a `multitenancy.tenant_model` that is not this model or a subclass
+            // of it. A finder that returned something else could not be asked
+            // for a state, so the request is refused rather than served by a
+            // tenant nobody can classify.
+            return $this->notFound->response($request);
+        }
+
+        $refusal = $this->refusalForState($request, $tenant);
+
+        if ($refusal !== null) {
+            // Nothing is made current and anything that was is given up: a state
+            // that serves no request serves it with no tenant attached, so no
+            // connection, no cache prefix and no session prefix ever point at
+            // that practice during this request.
+            Tenant::forgetCurrent();
+
+            return $refusal;
+        }
+
         if (! $tenant->isCurrent()) {
             $tenant->makeCurrent();
         }
 
         return $next($request);
+    }
+
+    /**
+     * The answer a tenant's state gives this request, or null when the state
+     * serves it (decision 0008, Phase 1 deliverable 7, task T10).
+     *
+     * This is the request half of the four states, and it is here — in the global
+     * host gate, before routing, before `StartSession`, before CSRF — for the
+     * same reason the host rule is: a state that refuses a request must refuse
+     * every path on every route, including the login screen of Phase 2 and the
+     * API of Phase 6, without either having to declare anything. A check on a
+     * route group would be a check a later route can be added outside of.
+     *
+     *  - `active` and `read-only` are served. A practice in read-only reads its
+     *    records normally; the writes are refused by {@see TenantWriteGate},
+     *    which is a different half of the same decision.
+     *  - `suspended` gets the notice page decision 0008 asks for: 503, no
+     *    practice name.
+     *  - `exited` gets the neutral not-found page, byte for byte the same one an
+     *    unknown subdomain gets. Decision 0008 leaves exited to "no access except
+     *    the platform admin's exit tools"; a practice that has left the platform
+     *    therefore stops confirming that it was ever on it, and the exit tools
+     *    are not HTTP.
+     */
+    private function refusalForState(Request $request, Tenant $tenant): ?Response
+    {
+        return match ($tenant->state) {
+            TenantState::Active, TenantState::ReadOnly => null,
+            TenantState::Suspended => $this->notFound->suspended($request),
+            TenantState::Exited => $this->notFound->response($request),
+        };
     }
 
     /**

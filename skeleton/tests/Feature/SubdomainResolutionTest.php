@@ -122,23 +122,40 @@ it('resolves each tenant to its own row and never to another', function (string 
 it('resolves a tenant whatever its state', function (string $subdomain, TenantState $state): void {
     // T5 resolves; T10 decides what a state permits. A finder that returned
     // null for a suspended tenant would answer "this practice does not exist"
-    // instead of the notice page decision 0008 requires.
-    //
-    // The state is read inside the request and returned in the body. Asking
-    // Tenant::current() after the request would be vacuous since task T9: the
-    // tenant is forgotten, and null satisfies "not active" without having
-    // resolved anything.
-    $this->get("http://{$subdomain}.ots.test/t5/tenant-state")
-        ->assertOk()
-        ->assertSee($state->value)
-        ->assertDontSee('none');
+    // instead of the notice page decision 0008 requires, so the finder is asked
+    // directly here — task T10 made the middleware refuse both of these states,
+    // so a request can no longer be the thing that proves resolution.
+    $request = Request::create("http://{$subdomain}.ots.test/t5/tenant-state");
 
-    expect($state)->not->toBe(TenantState::Active)
+    $resolved = app(SubdomainTenantFinder::class)->findForRequest($request);
+
+    expect($resolved)->toBeInstanceOf(Tenant::class)
+        ->and($resolved?->subdomain)->toBe($subdomain)
+        ->and($resolved?->state)->toBe($state)
+        ->and($state)->not->toBe(TenantState::Active)
         ->and(Tenant::checkCurrent())->toBeFalse();
 })->with([
     'suspended' => ['paused', TenantState::Suspended],
     'exited' => ['gone', TenantState::Exited],
 ]);
+
+it('refuses a request to a tenant whose state serves none, and serves a read-only one', function (): void {
+    // The request half of task T10, stated here as well because this file is
+    // where the host rule is pinned: the states that serve no request are
+    // refused by the same global gate that refuses an unknown host, before
+    // routing and before any session. tests/Feature/TenantStateMatrixTest.php
+    // carries the whole matrix and the body of each page.
+    $this->get('http://paused.ots.test/t5/tenant-state')->assertStatus(503);
+    $this->get('http://gone.ots.test/t5/tenant-state')->assertNotFound();
+
+    t5Tenant('slowed', TenantState::ReadOnly);
+
+    $this->get('http://slowed.ots.test/t5/tenant-state')
+        ->assertOk()
+        ->assertSee(TenantState::ReadOnly->value);
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+});
 
 it('lowercases the host before it splits the label off', function (): void {
     $this->get('http://DEMO.OTS.TEST/t5/tenant')->assertOk()->assertSee('demo');

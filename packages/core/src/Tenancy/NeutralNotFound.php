@@ -64,6 +64,27 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
  * within one shape, not across shapes: HTML and JSON differ from each other on
  * purpose, and both say the same nothing.
  *
+ * ## The third page: a suspended practice (task T10)
+ *
+ * Decision 0008 describes `suspended` as "offline with a notice page", so
+ * {@see suspended()} is that page. It is here rather than in a class of its own
+ * because it has to be the same kind of page as the other two: no view, no
+ * theme, no third-party asset, one renderer, and renderable when the application
+ * is unhealthy.
+ *
+ * It says nothing a stranger could use. **No practice name** (decision 0015), no
+ * platform name, no link, no support address, and not the word "suspended"
+ * either — a practice that has stopped paying does not need that on a public
+ * page, and a reader who needs to know is told by the people who suspended it.
+ *
+ * It is a 503, not a 404: the practice exists and may come back, and
+ * `Retry-After` makes a crawler and an uptime check back off. The cost is that
+ * the status tells a stranger this subdomain resolves to something, which the
+ * neutral 404 deliberately does not — an oracle 0008 accepts by asking for a
+ * notice page at all. `exited` therefore keeps the neutral 404 rather than
+ * getting a page of its own: a practice that has left the platform stops
+ * confirming it was ever on it.
+ *
  * ## No session, no cookie
  *
  * This response is returned from the global ResolveTenant middleware, before
@@ -133,11 +154,45 @@ final class NeutralNotFound
         HTML;
 
     /**
+     * The notice page for a suspended practice (decision 0008, task T10).
+     *
+     * Same shape as the other two, and it names nothing: not the practice, not
+     * the platform, not the reason. "This service is not available" is the whole
+     * statement.
+     */
+    private const string SUSPENDED_HTML = <<<'HTML'
+        <!doctype html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="robots" content="noindex, nofollow">
+        <title>Not available</title>
+        <style>
+        html{background:#f4f4f5;color:#27272a;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+        body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1.5rem}
+        main{max-width:30rem;text-align:center}
+        h1{font-size:1.5rem;font-weight:600;margin:0 0 .5rem}
+        p{margin:0;color:#52525b}
+        </style>
+        </head>
+        <body>
+        <main>
+        <h1>Not available</h1>
+        <p>This service is not available. Please contact the practice directly.</p>
+        </main>
+        </body>
+        </html>
+        HTML;
+
+    /**
      * The not-found message for a JSON request. One sentence, no cause.
      */
     private const string NOT_FOUND_MESSAGE = 'Not found.';
 
     private const string UNAVAILABLE_MESSAGE = 'Temporarily unavailable.';
+
+    private const string SUSPENDED_MESSAGE = 'Not available.';
 
     /**
      * The neutral not-found, whatever the cause.
@@ -174,8 +229,30 @@ final class NeutralNotFound
     }
 
     /**
-     * One renderer for both pages, so that neither can drift into carrying a
-     * header the other does not.
+     * The notice page a suspended practice's host answers with (decision 0008,
+     * task T10).
+     *
+     * A 503 with `Retry-After`, for the reasons in the class docblock. Returned
+     * from the host gate before routing, so a suspended practice starts no
+     * session, sets no cookie, reaches no route and runs no login.
+     */
+    public function suspended(Request $request): SymfonyResponse
+    {
+        $response = $this->render(
+            $request,
+            SymfonyResponse::HTTP_SERVICE_UNAVAILABLE,
+            self::SUSPENDED_HTML,
+            self::SUSPENDED_MESSAGE,
+        );
+
+        $response->headers->set('Retry-After', '3600');
+
+        return $response;
+    }
+
+    /**
+     * One renderer for all three pages, so that none can drift into carrying a
+     * header the others do not.
      */
     private function render(Request $request, int $status, string $html, string $message): SymfonyResponse
     {

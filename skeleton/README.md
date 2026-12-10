@@ -1015,6 +1015,71 @@ publishing them so a module can obey `AGENTS.md` rule 7 is a Phase 6 open item.
 `routes/console.php` carries the example of registering such a command on the scheduler, and
 schedules nothing: Phase 1 has no per-tenant scheduled work.
 
+### Tenant states, and what each one permits
+
+Four states (decision 0008): `active`, `read-only`, `suspended`, `exited`. Data is kept in
+every one of them, and no code path deletes a tenant database.
+
+| | web and API read | web and API write | login | queued job | scheduled or per-tenant run | raw statement |
+| --- | --- | --- | --- | --- | --- | --- |
+| `active` | served | served | reaches the handler | runs | selected | permitted |
+| `read-only` | served | **403**, nothing written | reaches the handler | runs, its writes refused | selected | **refused** |
+| `suspended` | **503** notice page | 503 | never reaches the handler | **refused before it starts** | not selected | refused |
+| `exited` | **404** neutral page | 404 | never reaches the handler | refused before it starts | not selected | refused |
+
+Two pieces of code enforce that, and neither is something a route, an action, a job or a
+command has to ask for:
+
+- **The request half** is `OpenTibbStack\Core\Tenancy\ResolveTenant`, the same global host
+  gate that refuses an unknown host. It answers before routing, before the session starts and
+  before CSRF, so a suspended practice never reaches a route and never gets a session or a
+  cookie. The notice page names nothing: no practice name (decision 0015), no platform name,
+  no link.
+- **The write half** is `OpenTibbStack\Core\Tenancy\TenantWriteGate`, which sits on
+  `Connection::beforeExecuting` for the `tenant` connection. Every Eloquent save, query-builder
+  write, schema change and raw statement passes it, from any path at all — **a write path that
+  never heard of the gate is still refused**, which is what decision 0008's "enforced on the
+  server for every write path" asks for. A refused write throws
+  `OpenTibbStack\Core\Exceptions\TenantWriteRefused`; `bootstrap/app.php` renders it as a 403,
+  HTML or JSON.
+
+Which states permit what comes from `OpenTibbStack\Core\Tenancy\TenantWorkStates` and from
+nowhere else: `permitsBackgroundWork()` for the queue gate and the scheduled selector,
+`permitsWrites()` for the write gate. There is no second list of states anywhere.
+
+**What a read-only practice can still write**, because none of it is tenant data: its session,
+its cache entries, its queued job payloads and the migration lock (all in Redis, all
+tenant-prefixed); the central audit log; its own tenant row, so a platform admin can move it
+out of read-only again; and a `failed_jobs` row, which is how a refused write becomes visible.
+
+**One audit entry per unit of work.** A refused write writes one `tenant.write_refused` entry
+per request, per job, or per tenant's turn in a per-tenant command — not one per attempt, so a
+client hammering a read-only practice cannot flood the landlord audit table. Every refusal is
+still logged.
+
+**The one write a non-active tenant still accepts** is its own schema migration, through a
+maintenance window that only `OpenTibbStack\Core\Tenancy\TenantMigrations` may open
+(`tests/Architecture/TenantMaintenanceAllowlistTest.php` fails if a second caller appears).
+The window exists because two ordinary jobs run inside such a tenant: `CreateTenant` migrates
+a tenant while its row is still `suspended`, and `ots:migrate-tenants` covers `read-only`
+tenants by default.
+
+The window lets a reviewed tenant migration create, alter, rename or drop schema inside a
+tenant whose state refuses every other write. It is platform maintenance on a practice's
+database while that practice cannot write to it, so **what runs inside it is only as safe as
+the migration being run**. It is not an off-switch: inside it the gate still refuses UPDATE,
+every verb a migration does not need, a multi-statement string, an INSERT whose target is any
+table but the migrator's own, and every DELETE but the plain single-table form against that
+table (`DELETE [LOW_PRIORITY|QUICK|IGNORE] FROM migrations …` — a multi-table DELETE names its
+targets *before* `FROM`, so it is refused whatever `FROM` says). It adds nothing at all for an
+active tenant, which the gate never restricts. So a migration that backfills data with an UPDATE succeeds on an active
+tenant and is refused on a read-only one; run it before the state changes, or ask a platform
+admin to move the tenant back.
+
+Phase 1 ships no login screen and no API, so what the table above proves for those two columns
+is that the global gate answers before any handler is entered. The real login refusal lands
+with the sign-in screen in Phase 2 and the real API refusal with API v1 in Phase 6.
+
 ### What is not wired yet
 
 | Config key | State after T9 | Lands in |

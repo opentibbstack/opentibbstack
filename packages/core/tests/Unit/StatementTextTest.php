@@ -164,6 +164,63 @@ it('reads a word as preceded by another only when it really is', function (): vo
         ->and($statement->containsWord('UPDATE', 'ON'))->toBeTrue();
 });
 
+it('reads the identifier after a keyword, at depth zero only', function (string $sql, string $keyword, ?string $identifier): void {
+    // What the tenant write gate asks (task T10) to decide whether an INSERT or
+    // a DELETE inside the schema maintenance window names the migrator's own
+    // table. A subquery's own FROM is at depth one and must not answer for the
+    // statement.
+    expect(StatementText::of($sql)->identifierAfter($keyword))->toBe($identifier);
+})->with([
+    'insert into a bare name' => ['insert into migrations (migration) values (?)', 'INTO', 'migrations'],
+    'insert into a quoted name' => ['insert into `migrations` (`batch`) values (?)', 'INTO', 'migrations'],
+    'insert mixed case' => ['INSERT INTO Migrations (migration) VALUES (?)', 'into', 'migrations'],
+    'delete from' => ['delete from `migrations` where `migration` = ?', 'FROM', 'migrations'],
+    'delete with a subquery' => [
+        'delete from `migrations` where `batch` in (select max(`batch`) from `other`)',
+        'FROM',
+        'migrations',
+    ],
+    'insert selecting from elsewhere' => ['insert into `probe` select * from `migrations`', 'INTO', 'probe'],
+    'keyword absent' => ['select 1', 'INTO', null],
+    'nothing after the keyword' => ['delete from', 'FROM', null],
+    'keyword only inside a subquery' => ['select (select 1 from `other`) as n', 'FROM', null],
+]);
+
+it('reports everything said at depth zero before a keyword', function (string $sql, ?array $before): void {
+    // What the tenant write gate asks (task T10) to tell MySQL's single-table
+    // DELETE from its multi-table form, whose targets sit before FROM. Quoted
+    // identifiers and literals are reported as well as bare words, so a target
+    // smuggled in as `probe` cannot hide from a word-only reading.
+    expect(StatementText::of($sql)->tokensBefore('FROM'))->toBe($before);
+})->with([
+    'plain delete' => ['delete from `migrations` where `migration` = ?', ['DELETE']],
+    'with a modifier' => ['DELETE LOW_PRIORITY QUICK FROM `migrations`', ['DELETE', 'LOW_PRIORITY', 'QUICK']],
+    'multi-table, bare target' => ['DELETE probe FROM migrations JOIN probe ON ?', ['DELETE', 'PROBE']],
+    'multi-table, quoted target' => ['DELETE `probe` FROM migrations', ['DELETE', 'PROBE']],
+    'multi-table, aliased' => ['DELETE p FROM migrations m JOIN probe p ON ?', ['DELETE', 'P']],
+    // Punctuation is left out, so the `*` of a select list is not reported. A
+    // comma in a DELETE target list is left out the same way, and the target
+    // names either side of it are not.
+    'select' => ['select * from `migrations`', ['SELECT']],
+    'multi-table, two targets' => ['DELETE t1, t2 FROM migrations', ['DELETE', 'T1', 'T2']],
+    'keyword only inside a subquery' => ['select (select ? from `other`) as n', null],
+    'keyword absent' => ['delete `migrations`', null],
+]);
+
+it('finds a keyword at depth zero only', function (string $sql, string $word, bool $found): void {
+    expect(StatementText::of($sql)->containsWordAtTopLevel($word))->toBe($found);
+})->with([
+    'join at depth zero' => ['DELETE FROM migrations USING migrations JOIN probe ON ?', 'JOIN', true],
+    'using at depth zero' => ['DELETE FROM migrations USING probe', 'USING', true],
+    'join inside a subquery' => [
+        'delete from `migrations` where `batch` in (select `b` from `x` join `y` on ?)',
+        'JOIN',
+        false,
+    ],
+    'absent' => ['delete from `migrations` where `migration` = ?', 'JOIN', false],
+    'inside a quoted identifier' => ['select `join` from `migrations`', 'JOIN', false],
+]);
+
 it('replaces every literal in the statement it hands back', function (): void {
     $sanitized = StatementText::of(
         "insert into landlord_audit (actor, note) values ('Sibongile Dlamini', 42)",

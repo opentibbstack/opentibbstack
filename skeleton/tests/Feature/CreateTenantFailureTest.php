@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantMigrations;
+use OpenTibbStack\Core\Tenancy\TenantWriteGate;
 use Tests\Support\CreatesTenantsForReal;
 use Tests\Support\RefreshesLandlordDatabase;
 
@@ -252,7 +253,7 @@ it('drops the account it made when the grant fails', function (): void {
 });
 
 it('drops the account and empties the database when the migrations fail', function (): void {
-    $migrations = new T6FailingTenantMigrations(app(Migrator::class), app());
+    $migrations = new T6FailingTenantMigrations(app(Migrator::class), app(), app(TenantWriteGate::class));
 
     expect(fn (): Tenant => creationWith(migrations: $migrations)->create('Unmigrated Practice', 'unmigrated'))
         ->toThrow(TenantCreationFailed::class, 'at the [migrations] step');

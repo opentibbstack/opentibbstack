@@ -33,9 +33,17 @@ trait UsesFixtureTenantMigrations
     private ?string $originalDatabasePath = null;
 
     /**
-     * Make the fixture folder the application's database path.
+     * Make a fixture folder the application's database path.
+     *
+     * @param  string|null  $path  A fixture folder laid out like `database/`.
+     *                             Defaults to the T3a one. Task T10 passes one
+     *                             of {@see T10MigrationFixtures}' folders, so a
+     *                             migration that writes data rather than schema
+     *                             can be run against a tenant in a chosen state
+     *                             without that migration being in every other
+     *                             test's way.
      */
-    protected function useFixtureTenantMigrations(): void
+    protected function useFixtureTenantMigrations(?string $path = null): void
     {
         /** @var Application $app */
         $app = app();
@@ -46,7 +54,7 @@ trait UsesFixtureTenantMigrations
 
         $this->originalDatabasePath = $app->databasePath();
 
-        $app->useDatabasePath(TenantMigrationFixture::databasePath($app));
+        $app->useDatabasePath($path ?? TenantMigrationFixture::databasePath($app));
     }
 
     /**
