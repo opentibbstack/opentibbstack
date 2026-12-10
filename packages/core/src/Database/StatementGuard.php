@@ -14,6 +14,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Support\Facades\Log;
 use OpenTibbStack\Core\Exceptions\StatementRefused;
+use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
 use WeakMap;
 
 /**
@@ -44,6 +45,20 @@ use WeakMap;
  * Reconnecting does not need a second attachment. Connection::reconnect()
  * replaces the PDO instance on the same Connection object, and the callbacks
  * live on the object.
+ *
+ * ## Two inspectors, one callback (task T10)
+ *
+ * StatementPolicy is no longer the only thing in front of a statement. The
+ * tenant write gate refuses a write to a tenant whose state does not permit one
+ * (decision 0008), and it needs to see exactly the same statements, on exactly
+ * the same connections, at exactly the same moment. So it is registered as a
+ * second {@see InspectsStatements} and runs inside this one callback rather than
+ * registering a second `beforeExecuting` of its own: one attachment to remember,
+ * one WeakMap, one sweep, one place where the order is visible.
+ *
+ * The policy keeps running first and keeps being called directly rather than
+ * through the interface. Nothing about the append-only rule depends on an
+ * inspector list that a later change could reorder or forget to populate.
  */
 final class StatementGuard
 {
@@ -52,9 +67,30 @@ final class StatementGuard
      */
     private WeakMap $attached;
 
+    /**
+     * Inspectors that run after the policy, in registration order.
+     *
+     * @var list<InspectsStatements>
+     */
+    private array $inspectors = [];
+
     public function __construct(private readonly StatementPolicy $policy)
     {
         $this->attached = new WeakMap;
+    }
+
+    /**
+     * Add an inspector to every connection, including the ones already
+     * attached.
+     *
+     * The inspector list is read inside the callback rather than captured by
+     * it, so an inspector registered after a connection was attached still sees
+     * that connection's statements. That matters because the tenancy provider
+     * boots after the core provider has already swept the resolved connections.
+     */
+    public function inspectWith(InspectsStatements $inspector): void
+    {
+        $this->inspectors[] = $inspector;
     }
 
     public function attach(Connection $connection): void
@@ -66,14 +102,17 @@ final class StatementGuard
         $this->attached[$connection] = true;
 
         $policy = $this->policy;
+        $guard = $this;
 
         $connection->beforeExecuting(
             /**
              * @param  array<array-key, mixed>  $bindings
              */
-            static function (string $query, array $bindings, Connection $connection) use ($policy): void {
+            static function (string $query, array $bindings, Connection $connection) use ($policy, $guard): void {
+                $name = (string) $connection->getName();
+
                 try {
-                    $policy->guard((string) $connection->getName(), $query);
+                    $policy->guard($name, $query);
                 } catch (StatementRefused $refusal) {
                     // A refused statement is a tamper attempt or a bug, and
                     // either way somebody has to be able to find out that it
@@ -89,8 +128,40 @@ final class StatementGuard
 
                     throw $refusal;
                 }
+
+                try {
+                    $guard->inspect($name, $query);
+                } catch (TenantWriteRefused $refusal) {
+                    // Logged for the same reason, and with the same restraint:
+                    // the tenant's id and the verb, never the statement and
+                    // never the practice name (rule 11, decision 0015). The
+                    // audit entry is the gate's own, written once per unit of
+                    // work; this line is written per refusal.
+                    Log::warning('Write refused by the OTS tenant write gate.', [
+                        'connection' => $refusal->connection,
+                        'tenant_id' => $refusal->tenantId,
+                        'state' => $refusal->state?->value,
+                        'verb' => $refusal->verb->value,
+                    ]);
+
+                    throw $refusal;
+                }
             },
         );
+    }
+
+    /**
+     * Run every registered inspector over one statement.
+     *
+     * Public because the attached callback is static — it holds no connection
+     * and no policy of its own, so it cannot keep a connection alive — and a
+     * static closure cannot reach a private method.
+     */
+    public function inspect(string $connection, string $sql): void
+    {
+        foreach ($this->inspectors as $inspector) {
+            $inspector->inspect($connection, $sql);
+        }
     }
 
     /**

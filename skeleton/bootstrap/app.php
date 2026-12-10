@@ -8,12 +8,14 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
+use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
 use OpenTibbStack\Core\Tenancy\CentralDomain;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\ResolveTenant;
 use Spatie\Multitenancy\Exceptions\NoCurrentTenant;
 use Symfony\Component\HttpFoundation\Exception\SuspiciousOperationException;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 /*
 |--------------------------------------------------------------------------
@@ -87,4 +89,18 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->render(
             fn (TenantLookupUnavailable $e, Request $request) => app(NeutralNotFound::class)->unavailable($request),
         );
+
+        // A write refused because the practice is read-only (decision 0008,
+        // task T10). A 403 and not a 404: the address exists and the request was
+        // well formed; what was refused is the change. The message is the
+        // exception's own, which names the state and the tenant id and never the
+        // practice name (decision 0015) or the statement (AGENTS.md rule 11).
+        //
+        // The status is set here, in the application, rather than on the
+        // exception: a core exception that carried an HTTP status would decide
+        // the shape of an answer for every surface, including a console command
+        // and a queued job, where there is none.
+        $exceptions->render(fn (TenantWriteRefused $e, Request $request) => $request->expectsJson()
+            ? response()->json(['message' => $e->getMessage()], SymfonyResponse::HTTP_FORBIDDEN)
+            : response()->view('errors.read-only', ['message' => $e->getMessage()], SymfonyResponse::HTTP_FORBIDDEN));
     })->create();
