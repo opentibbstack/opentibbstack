@@ -32,7 +32,9 @@ namespace OpenTibbStack\Core\Tenancy;
  *
  * A key is never an off-switch. Inside the window the gate still refuses UPDATE,
  * every verb it does not name, a multi-statement string, an INSERT whose target
- * is any table but the migrator's own, and every DELETE but the plain
+ * is any table but the migrator's own — a schema-qualified `migrations.x` is
+ * read as `migrations.x` and is therefore a different table (task T11) — and
+ * every DELETE but the plain
  * single-table form against that table — a multi-table DELETE names its targets
  * before `FROM` and is refused whatever `FROM` says. The statement policy still
  * runs in front of the gate, so the audit log stays append-only. See

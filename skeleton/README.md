@@ -1080,6 +1080,95 @@ Phase 1 ships no login screen and no API, so what the table above proves for tho
 is that the global gate answers before any handler is entered. The real login refusal lands
 with the sign-in screen in Phase 2 and the real API refusal with API v1 in Phase 6.
 
+### Changing a tenant's state
+
+One command, and a reason is required (decision 0008: "state changes need a reason and are
+audited centrally"):
+
+```powershell
+# Named by id or by subdomain. The reason is prompted for when you leave --reason off.
+php artisan ots:set-tenant-state northside read-only
+
+# For automation. Note that --reason is written to your shell history and is
+# visible in the process list while the command runs, so the prompt is preferred.
+php artisan ots:set-tenant-state 42 suspended --reason="non-payment, ticket OTS-17"
+```
+
+`--force` skips the production confirmation prompt and nothing else — the same option, with
+the same meaning, that `ots:migrate-tenants` and `ots:migrate-landlord` have. It is not a way
+round the reason and not a way round the schema check below.
+
+**Which moves exist.** Decision 0008 names three: `active` → `read-only`, then `read-only` →
+`suspended` (the non-payment path, read-only first so a practice is never cut off from patient
+records without warning), and `read-only` → `exited` (the exit path, after the archive
+handover). The three moves back — `read-only` → `active`, `suspended` → `read-only` and
+`suspended` → `active` — are a **task T11 build choice**, not something decision 0008 says, and
+a MASTERPLAN open item hands ratification to Max before the Phase 5 platform-admin screens.
+Every move out of `exited` is refused: decision 0008 gives an exited practice no access except
+the exit tools and describes no re-entry.
+
+| | → active | → read-only | → suspended | → exited |
+| --- | --- | --- | --- | --- |
+| `active` | — | yes (0008) | no | no |
+| `read-only` | yes (T11) | — | yes (0008) | yes (0008) |
+| `suspended` | yes (T11), migrates | yes (T11), migrates | — | no |
+| `exited` | no | no | no | — |
+
+That table **fixes the order the states are passed through**: `suspended` and `exited` are
+reached from `read-only` and from nowhere else. It does **not** limit how quickly an operator
+passes through that order — two runs of the command take a practice from `active` to
+`suspended` in seconds, and nothing here prevents that. `OpenTibbStack\Core\Tenancy\TenantStateTransitions`
+is the one place the table lives.
+
+**A resumed tenant is migrated before anything is admitted for it.** `ots:migrate-tenants`
+covers active and read-only tenants by default, so a tenant that has been suspended can be
+behind on schema when it comes back. The command therefore runs that tenant's pending
+migrations **while its row still holds the state it is leaving**, through the T10 maintenance
+window, and writes the new state last. Writing the state is the only thing that admits work:
+a request is admitted by `ResolveTenant` after `SubdomainTenantFinder` reads the row, a job by
+`TenantJobGate` after `MakeQueueTenantAware` loads it per job, and a scheduled turn by
+`TenantSelection`. None of the three caches the row, so there is no interval in which the state
+serves work and the schema is behind.
+
+The rule for which moves migrate is one derived predicate and no list of states: the tenant is
+leaving a state that admits no work for one that does. So `suspended → read-only` and
+`suspended → active` migrate, and `active → read-only` does not — that tenant is still serving
+requests, and running DDL on a live practice's database as a side effect of restricting its
+writes is not something an operator asked for.
+
+**The lock.** Every state change holds `ots:lock:migrate-tenants`, the same platform-wide key
+`ots:migrate-tenants` holds, so a resume and a migration run are never inside one tenant
+database at once. There is no flag to run without it. One tenant is one unit of work and the
+lock is refreshed *between* units, never during one, so a tenant migration slower than the
+whole lock TTL loses the lock while it is still running: ownership is re-checked after the
+migration and before the state is written, and a run that can no longer prove it was alone
+leaves the state alone and exits non-zero. A platform with a very slow tenant migration raises
+`OTS_MIGRATION_LOCK_TTL` before deploying it — for a resume exactly as for
+`ots:migrate-tenants`.
+
+**When it fails, the state is what it was.** The state and its audit entry are written in one
+landlord transaction, so there is no partial change. A tenant that cannot be reached, a
+migration that failed, a lost lock, a row that went, or a state something else changed
+meanwhile all leave the old state in place and exit non-zero. Nothing is repaired: no database
+is created, no account is created, no grant is issued. What a failed migration had already done
+to that one tenant database is still there — MySQL does not roll back schema changes — and the
+command says so.
+
+**What is audited.** `tenant.state_changed`, inside the same transaction as the change. A move
+that migrates also writes `tenant.state_change_started` and commits it *before* the migration,
+because the schema change is in a tenant database and the entry is in the landlord database —
+two connections, two transactions, so no single transaction can carry both. A refusal that got
+as far as attempting something writes `tenant.state_change_failed`. A refusal that attempted
+nothing — the two states are not a transition, or another run holds the lock — writes nothing,
+because nothing happened to record. Every entry carries the tenant id, the old state, the new
+state and the operator's reason in the encrypted `reason` column, and none of them carries the
+practice name (decision 0015).
+
+**The reason is never printed back,** and the prompt happens before the lock is taken. A reason
+can hold anything a human types, so it is stored encrypted and does not go to a terminal or
+into an exception message; and a lock held while a terminal waits for a person is a lock that
+blocks every other app server for as long as that person takes.
+
 ### What is not wired yet
 
 | Config key | State after T9 | Lands in |
@@ -1253,6 +1342,7 @@ Run all of these from `skeleton/`.
 | `php artisan ots:migrate-tenants` | run the tenant migrations in every tenant's own database (see Tenant migrations above) |
 | `php artisan ots:create-tenant <subdomain>` | create a tenant: database, MySQL user, schema and row (see Creating a tenant above) |
 | `php artisan ots:tenant-orphans` | report what a failed or interrupted tenant creation left behind. Repairs nothing (see Orphan detection above) |
+| `php artisan ots:set-tenant-state <tenant> <state>` | move one tenant to another lifecycle state, with a reason, audited centrally (see Changing a tenant's state above) |
 | `php artisan …` | any Artisan command |
 
 `composer check` is the gate. Run it before reporting any task as done, and paste its real

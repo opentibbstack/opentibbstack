@@ -324,6 +324,19 @@ final class TenancyServiceProvider extends ServiceProvider
                 static fn (): Tenant => $app->make(IsTenant::class),
             ),
         );
+
+        // The state-change action (task T11). Bound explicitly rather than left
+        // to auto-wiring for the same reason everything else here is: the
+        // dependencies of the code that moves a practice between lifecycle
+        // states are worth reading in one place.
+        $this->app->singleton(
+            ChangeTenantState::class,
+            static fn (Application $app): ChangeTenantState => new ChangeTenantState(
+                $app->make(WritesAudit::class),
+                $app->make(TenantMigrations::class),
+                $app->make(DatabaseManager::class),
+            ),
+        );
     }
 
     public function boot(Repository $config): void
