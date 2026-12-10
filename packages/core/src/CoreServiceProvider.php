@@ -28,6 +28,7 @@ use OpenTibbStack\Core\Console\MigrateLandlordCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
 use OpenTibbStack\Core\Console\MigrateTenantsCommand;
+use OpenTibbStack\Core\Console\SetTenantStateCommand;
 use OpenTibbStack\Core\Console\TenantOrphansCommand;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
@@ -155,6 +156,7 @@ final class CoreServiceProvider extends ServiceProvider
             MigrateTenantsCommand::class,
             MakeMigrationCommand::class,
             TenantOrphansCommand::class,
+            SetTenantStateCommand::class,
         ]);
 
         // Laravel's own database commands are replaced rather than hidden, so

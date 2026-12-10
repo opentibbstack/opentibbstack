@@ -72,6 +72,15 @@ use Spatie\Multitenancy\TenantFinder\TenantFinder;
  * (T6) and by every state change (T11), so it is that task's decision to make,
  * not this one's and not T8's.
  *
+ * Task T11's answer is **no cache**, and it is recorded here because this is
+ * where the question was left. The ordering guarantee T11 needs is that a tenant
+ * resumed from `suspended` has its schema brought up to date before a request is
+ * admitted for it, and that holds because the state is written last and this
+ * reads the row. A cache would make the propagation of a state change depend on
+ * invalidation working, so "the practice is live again" and "the practice is
+ * suspended" would both be one missed invalidation away from being wrong. One
+ * indexed read on a unique column is not the cost that buys that risk.
+ *
  * **It does not log a failure.** `www.`, `autodiscover.` and a steady stream of
  * scanner hosts arrive on any public wildcard domain, so a line per miss is a
  * log flood written from an untrusted string. Neither the raw host nor the

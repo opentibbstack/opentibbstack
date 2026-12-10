@@ -274,14 +274,36 @@ final class StatementText
     }
 
     /**
-     * The first identifier after this keyword, lowercased, or null when the
-     * keyword is not there or nothing follows it.
+     * The first identifier after this keyword, lowercased and **including every
+     * qualifier it carries**, or null when the keyword is not there or nothing
+     * follows it.
      *
      * The table a statement writes to, without parsing the statement: the
      * identifier after `INTO` for an INSERT and after `FROM` for a DELETE. Only
      * depth zero counts, so the `FROM` of a subquery is not mistaken for the
      * statement's own, and quoted identifiers count as well as bare words, so
      * `` `migrations` `` and `migrations` are one answer.
+     *
+     * ## Why a qualifier is reported rather than dropped (task T11)
+     *
+     * MySQL lets a statement name a table in another schema — `db.table` — and
+     * this used to report the first identifier only, so `migrations.some_table`
+     * came back as `migrations`. The tenant write gate compares that answer with
+     * the migrator's own table name, so an INSERT or a DELETE aimed at
+     * `migrations.some_table` satisfied a check meant for `migrations` and wrote
+     * to a different table in a different schema inside the maintenance window.
+     *
+     * The whole qualified name is therefore reported, joined by dots:
+     * `migrations.some_table`. A caller comparing against an unqualified table
+     * name stops matching, which is the fail-closed direction, and the answer
+     * still says what the statement said rather than hiding it — this class
+     * decides nothing. A dot with no identifier after it is reported with its
+     * trailing dot for the same reason: a trailing dot must not read as the bare
+     * name.
+     *
+     * A table genuinely called `migrations.probe`, written as one quoted
+     * identifier, reports the same string as the qualified pair. That is
+     * correct for every caller there is: neither is the migrator's own table.
      *
      * Used by the tenant write gate (task T10) to permit an INSERT or a DELETE
      * on the migrator's own table inside the schema maintenance window, and
@@ -290,15 +312,20 @@ final class StatementText
     public function identifierAfter(string $keyword): ?string
     {
         $needle = strtoupper($keyword);
+
+        // Only depth zero matters here, and the qualifier walk below needs to
+        // look at the token *after* the one it is on, so the depth filter runs
+        // first and the walk indexes into the result.
+        $tokens = array_values(array_filter(
+            $this->tokens,
+            static fn (array $token): bool => $token['depth'] === 0,
+        ));
+
         $seen = false;
 
-        foreach ($this->tokens as $token) {
-            if ($token['depth'] !== 0) {
-                continue;
-            }
-
+        foreach ($tokens as $index => $token) {
             if ($seen && ($token['kind'] === 'word' || $token['kind'] === 'quoted')) {
-                return strtolower($token['text']);
+                return self::qualifiedNameAt($tokens, $index);
             }
 
             if ($token['kind'] === 'word' && strtoupper($token['text']) === $needle) {
@@ -343,6 +370,42 @@ final class StatementText
             static fn (array $token): string => $token['kind'] === 'quoted' ? '`'.$token['text'].'`' : $token['text'],
             $this->tokens,
         ));
+    }
+
+    /**
+     * One identifier at $index, lowercased, with every `.`-joined qualifier
+     * that follows it.
+     *
+     * Walks forward while the next token is a dot and the one after it is an
+     * identifier, so `migrations`, `.`, `some_table` becomes
+     * `migrations.some_table`. Whitespace is already gone — it is never a token
+     * — so `migrations . some_table` reads the same. A dot that is not followed
+     * by an identifier is kept, because a trailing dot must not read as the bare
+     * name.
+     *
+     * @param  list<Token>  $tokens  Depth-zero tokens, in order.
+     */
+    private static function qualifiedNameAt(array $tokens, int $index): string
+    {
+        $name = strtolower($tokens[$index]['text']);
+        $position = $index + 1;
+
+        while (true) {
+            $dot = $tokens[$position] ?? null;
+
+            if ($dot === null || $dot['kind'] !== 'punct' || $dot['text'] !== '.') {
+                return $name;
+            }
+
+            $next = $tokens[$position + 1] ?? null;
+
+            if ($next === null || ($next['kind'] !== 'word' && $next['kind'] !== 'quoted')) {
+                return $name.'.';
+            }
+
+            $name .= '.'.strtolower($next['text']);
+            $position += 2;
+        }
     }
 
     /**

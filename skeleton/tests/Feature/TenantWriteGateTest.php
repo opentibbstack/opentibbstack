@@ -289,6 +289,45 @@ it('refuses a multi-table DELETE inside the window, whatever FROM names', functi
         ->and(t10Recorded($tenant, T10MigrationFixtures::RAW))->toBeTrue();
 });
 
+it('refuses a schema-qualified target inside the window, for INSERT and for DELETE', function (): void {
+    // The hole this closes (task T11): the window reads the identifier after
+    // INTO and after FROM and compares it with the migrator's own table, and
+    // that read used to stop at the first identifier — so `migrations.probe`
+    // came back as `migrations` and satisfied a check meant for `migrations`,
+    // while the statement wrote to a different table in a different schema.
+    //
+    // The identifier is now reported with its qualifier, so none of these is
+    // the migrator's own table. They are refused by the gate before MySQL sees
+    // them, which is why the tables they name need not exist.
+    $tenant = t10PlainTenantIn(TenantState::ReadOnly, 'qualified-readonly');
+
+    $refused = [
+        'qualified INSERT' => 'insert into migrations.probe (`migration`, `batch`) values (\'x\', 1)',
+        'qualified INSERT, both halves quoted' => 'insert into `migrations`.`probe` (`migration`) values (\'x\')',
+        'one quoted identifier containing a dot' => 'insert into `migrations.probe` (`migration`) values (\'x\')',
+        'qualified INSERT with the table as the schema' => 'insert into probe.migrations (`migration`) values (\'x\')',
+        'qualified DELETE' => 'delete from migrations.probe where `migration` = \'x\'',
+        'qualified DELETE, both halves quoted' => 'delete from `migrations`.`probe` where `migration` = \'x\'',
+    ];
+
+    foreach ($refused as $statement) {
+        T10MigrationFixtures::$statement = $statement;
+
+        expect(fn (): array => t10Migrate($tenant, T10MigrationFixtures::RAW))
+            ->toThrow(TenantWriteRefused::class)
+            // A refused migration is not recorded, so the next form runs as
+            // pending again rather than being skipped.
+            ->and(t10Recorded($tenant, T10MigrationFixtures::RAW))->toBeFalse();
+    }
+
+    // And the unqualified forms the migrator itself uses are still permitted,
+    // so the fix refuses the qualified name and nothing else.
+    T10MigrationFixtures::$statement = "delete from `migrations` where `migration` = 'ots-t11-absent'";
+
+    expect(t10Migrate($tenant, T10MigrationFixtures::RAW))->toHaveCount(1)
+        ->and(t10Recorded($tenant, T10MigrationFixtures::RAW))->toBeTrue();
+});
+
 it('writes one audit entry per unit of work, however many writes are refused', function (): void {
     $tenant = t10TenantIn(TenantState::ReadOnly);
 

@@ -69,7 +69,9 @@ use Throwable;
  *  5. Everything else — unless the call stack is inside the schema maintenance
  *     window, which permits a reviewed migration's own statements: CREATE,
  *     ALTER, DROP and RENAME; an INSERT whose target, the identifier after
- *     `INTO`, is the migrator's own table; a DELETE **only** in its plain
+ *     `INTO`, is the migrator's own table — read with any schema qualifier it
+ *     carries, so `migrations.some_table` is a different table and is refused;
+ *     a DELETE **only** in its plain
  *     single-table form against that table, `DELETE [LOW_PRIORITY|QUICK|IGNORE]
  *     FROM <migrations>`, with no target list before `FROM` and no `USING` or
  *     `JOIN` at depth zero — because a multi-table DELETE names its targets
@@ -393,6 +395,12 @@ final class TenantWriteGate implements InspectsStatements
      * An INSERT says its target once, after `INTO`, so the identifier there is
      * the whole answer. A form with no `INTO` at depth zero reports no target
      * and is refused, which is the safe direction.
+     *
+     * The identifier is reported with any schema qualifier it carries (task
+     * T11), so `migrations.some_table` is `migrations.some_table` and not
+     * `migrations`. A qualified name is therefore never the migrator's own
+     * table, which is what it should be: `database.migrations` is a different
+     * table in a different schema, and the migrator never writes one.
      */
     private function permitsRepositoryInsert(StatementText $text, string $table): bool
     {
@@ -424,7 +432,9 @@ final class TenantWriteGate implements InspectsStatements
      *     subquery belongs to that subquery and is left alone, so a plain
      *     `delete from migrations where batch in (select ...)` still passes.
      *
-     * And then the table after `FROM` has to be the migrations table.
+     * And then the table after `FROM` has to be the migrations table — read
+     * with any schema qualifier it carries (task T11), so
+     * `delete from migrations.some_table` is not the migrator's own table.
      */
     private function permitsRepositoryDelete(StatementText $text, string $table): bool
     {

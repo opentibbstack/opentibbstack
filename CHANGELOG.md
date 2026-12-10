@@ -16,6 +16,42 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- **Tenant state commands** (task T11). `ots:set-tenant-state <tenant> <state>` moves one
+  tenant between the four lifecycle states, with a reason that decision 0008 requires, audited
+  centrally, and never printing or logging the practice name (decision 0015) or the reason.
+  `OpenTibbStack\Core\Tenancy\TenantStateTransitions` is the one place that says which moves
+  exist: the three decision 0008 names, plus three moves back that are a recorded task T11
+  build choice, and no move out of `exited` at all. The set fixes the order the states are
+  passed through — `suspended` and `exited` are reached from `read-only` and from nowhere else
+  — and does not limit how quickly an operator passes through that order.
+
+  **A resumed tenant is migrated before anything is admitted for it.** `ots:migrate-tenants`
+  covers active and read-only tenants by default, so a tenant coming back from `suspended` can
+  be behind on schema. The command runs its pending migrations **while the row still holds the
+  state it is leaving**, through the task T10 maintenance window that only `TenantMigrations`
+  may open, and writes the new state last — and writing the state is the only thing that
+  admits a request, a queued job or a scheduled turn, each of which reads the landlord row for
+  its own unit of work without a cache. Which moves migrate is one derived predicate over
+  `TenantWorkStates` and no list of states: the tenant is leaving a state that admits no work
+  for one that does, so `active → read-only` never runs DDL on a tenant that is still serving.
+  Every change holds `ots:lock:migrate-tenants` with no flag to skip it, and because one tenant
+  is one unit of work with no refresh point inside it, ownership is re-checked after the
+  migration and before the state is written.
+
+  A failure leaves the old state: unreachable, a failed migration, a lost lock, a row that
+  went, or a state something else changed meanwhile. The state and `tenant.state_changed` are
+  one landlord transaction, a migrating move brackets its cross-connection work with
+  `tenant.state_change_started`, and every refusal that attempted something writes
+  `tenant.state_change_failed`.
+
+  **A task T10 gap is closed with it.** The write gate's window permitted an INSERT or a DELETE
+  whose target was the migrator's own table, and `StatementText::identifierAfter()` stopped at
+  the first identifier — so `migrations.some_table` read as `migrations` and a statement aimed
+  at another table in another schema satisfied a check meant for `migrations`. The qualifier is
+  now reported with the name, so a qualified target is never the migrator's own table. The
+  tenant-resolution cache question that `SubdomainTenantFinder` left to this task is answered
+  there in writing: no cache.
+
 - **Tenant-aware iteration, jobs and schedule** (task T9). The queue becomes the fourth
   surface that follows a tenant, a queued job that cannot run as its own tenant fails and is
   recorded, scheduled work can run once per tenant safely, and the stale-tenant defect task

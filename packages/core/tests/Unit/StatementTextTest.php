@@ -169,6 +169,12 @@ it('reads the identifier after a keyword, at depth zero only', function (string 
     // a DELETE inside the schema maintenance window names the migrator's own
     // table. A subquery's own FROM is at depth one and must not answer for the
     // statement.
+    //
+    // A schema qualifier is reported with the name (task T11): `migrations.x`
+    // is `migrations.x` and not `migrations`, so a caller comparing against an
+    // unqualified table name stops matching. Reporting the first identifier
+    // only was the hole — an INSERT into `migrations.some_table` satisfied a
+    // check meant for `migrations`.
     expect(StatementText::of($sql)->identifierAfter($keyword))->toBe($identifier);
 })->with([
     'insert into a bare name' => ['insert into migrations (migration) values (?)', 'INTO', 'migrations'],
@@ -184,6 +190,44 @@ it('reads the identifier after a keyword, at depth zero only', function (string 
     'keyword absent' => ['select 1', 'INTO', null],
     'nothing after the keyword' => ['delete from', 'FROM', null],
     'keyword only inside a subquery' => ['select (select 1 from `other`) as n', 'FROM', null],
+    'qualified insert' => [
+        'insert into migrations.probe (`marker`) values (?)',
+        'INTO',
+        'migrations.probe',
+    ],
+    'qualified insert, both halves quoted' => [
+        'insert into `migrations`.`probe` (`marker`) values (?)',
+        'INTO',
+        'migrations.probe',
+    ],
+    'qualified insert, spaced around the dot' => [
+        'insert into migrations . probe (`marker`) values (?)',
+        'INTO',
+        'migrations.probe',
+    ],
+    // One quoted identifier that happens to contain a dot, not a qualified
+    // pair. It reports the same string, which is right for every caller there
+    // is: a table called `migrations.probe` is not the migrator's own table
+    // either.
+    'one quoted identifier containing a dot' => [
+        'insert into `migrations.probe` (`marker`) values (?)',
+        'INTO',
+        'migrations.probe',
+    ],
+    'qualified delete' => ['delete from migrations.probe where `marker` = ?', 'FROM', 'migrations.probe'],
+    'qualified delete, both halves quoted' => [
+        'delete from `migrations`.`probe` where `marker` = ?',
+        'FROM',
+        'migrations.probe',
+    ],
+    'qualifier is the schema, not the table' => [
+        'insert into probe.migrations (`marker`) values (?)',
+        'INTO',
+        'probe.migrations',
+    ],
+    // A trailing dot keeps its dot, so it cannot be read as the bare name.
+    'trailing dot' => ['insert into migrations.', 'INTO', 'migrations.'],
+    'three parts' => ['delete from a.b.c where `marker` = ?', 'FROM', 'a.b.c'],
 ]);
 
 it('reports everything said at depth zero before a keyword', function (string $sql, ?array $before): void {
