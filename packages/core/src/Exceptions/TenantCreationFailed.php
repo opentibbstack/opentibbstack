@@ -25,6 +25,16 @@ use Throwable;
  * carries the statement and one of the statements on this path carries a
  * credential (AGENTS.md rules 11 and 12).
  *
+ * Since task T12b that previous exception is not the `QueryException` either.
+ * `CreateTenant` replaces one with its SQLSTATE and driver error number before
+ * attaching it — see `OpenTibbStack\Core\Database\DriverDiagnosis` — because
+ * the insert's bindings are the practice name and the subdomain, the driver's
+ * message for a duplicate names the colliding subdomain, and every database
+ * exception names the host and the database. The provisioner's own failures are
+ * attached unchanged: they already carry the driver's reason without the
+ * statement. A caller that passes its own previous exception is responsible for
+ * what that one carries.
+ *
  * A tenant is named by `id` and by `subdomain` and never by `name`: the practice
  * name is classified `encrypted` (decision 0015) and an exception message is
  * exactly the kind of place it must not reach.

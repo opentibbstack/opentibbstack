@@ -55,6 +55,26 @@ return [
             'strict' => true,
             'engine' => null,
             /*
+             * Binding values stay out of exception messages.
+             *
+             * Without this Laravel substitutes every binding into the statement
+             * it reports, so one failing write puts the row it was writing into
+             * the exception message, and from there into the log, the console
+             * and any exception this one is attached to (AGENTS.md rules 11 and
+             * 12). Hardcoded rather than read from the environment: no
+             * deployment of OTS wants practice or patient data in an exception
+             * message, so there is nothing to switch.
+             *
+             * It masks the bindings and nothing else. The host, the port and the
+             * database name are appended by
+             * Illuminate\Database\QueryException::formatConnectionDetails()
+             * whatever this is set to, which is why code that catches a
+             * QueryException must still not attach it to an exception of its
+             * own — see OpenTibbStack\Core\Tenancy\SubdomainTenantFinder and
+             * OpenTibbStack\Core\Tenancy\CreateTenant.
+             */
+            'mask_bindings_in_exception_messages' => true,
+            /*
              * Multi-statement execution is off.
              *
              * The statement policy already refuses a string holding more than
@@ -112,6 +132,14 @@ return [
             'strict' => true,
             'engine' => null,
             /*
+             * Binding values stay out of exception messages, as on the landlord
+             * connection above, and it matters most here: every binding on this
+             * connection is one practice's data (AGENTS.md rule 11). As there,
+             * it masks the bindings only — Laravel appends the host, the port
+             * and the database name whatever this is set to.
+             */
+            'mask_bindings_in_exception_messages' => true,
+            /*
              * Multi-statement execution is off.
              *
              * The statement policy already refuses a string holding more than
@@ -167,6 +195,18 @@ return [
             'prefix_indexes' => true,
             'strict' => true,
             'engine' => null,
+            /*
+             * Binding values stay out of exception messages, as on the two
+             * connections above. Little on this connection is bound — its
+             * statements are identifiers, which no driver accepts as parameters
+             * — so this is the weakest of the three, and it is not what keeps
+             * the one statement that carries a generated password out of a
+             * message: that statement's credential is in its *text*, which this
+             * setting does not touch. OpenTibbStack\Core\Database\
+             * TenantDatabaseProvisioner reads the driver's own reason off the
+             * PDOException underneath instead.
+             */
+            'mask_bindings_in_exception_messages' => true,
             /*
              * Multi-statement execution is off, for the same reason as the two
              * connections above: a second statement cannot travel in one

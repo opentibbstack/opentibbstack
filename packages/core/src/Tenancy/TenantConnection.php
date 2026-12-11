@@ -144,10 +144,15 @@ final class TenantConnection
      * The naming convention itself belongs to the tenant creation command (task
      * T6), which is what decides what a tenant's database and user are called.
      * T6 may tighten these patterns. It may never loosen them.
+     *
+     * Anchored with `\A`, `\z` and the `D` modifier, as every pattern in OTS
+     * that validates an identifier is: `$` on its own also matches immediately
+     * before a trailing newline, so `/^\w+$/` accepts `"ots_t_1\n"` (task
+     * T12b).
      */
-    private const string DATABASE_PATTERN = '/^[A-Za-z0-9_]{1,64}$/';
+    private const string DATABASE_PATTERN = '/\A[A-Za-z0-9_]{1,64}\z/D';
 
-    private const string USERNAME_PATTERN = '/^[A-Za-z0-9_]{1,32}$/';
+    private const string USERNAME_PATTERN = '/\A[A-Za-z0-9_]{1,32}\z/D';
 
     /**
      * @param  array<string, mixed>  $template  The pristine connection template.

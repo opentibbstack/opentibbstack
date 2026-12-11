@@ -78,8 +78,12 @@ final readonly class AuditLog implements WritesAudit
      *
      * A class name in this column would make renaming a class a data migration
      * and would leak the internal layout of a module into central data.
+     *
+     * Anchored with `\A`, `\z` and the `D` modifier, as every validating pattern
+     * in OTS is: `$` on its own also matches immediately before a trailing
+     * newline, so `/^…$/` accepts `"tenant\n"` (task T12b).
      */
-    private const string SUBJECT_TYPE_PATTERN = '/^[a-z][a-z0-9_-]*$/';
+    private const string SUBJECT_TYPE_PATTERN = '/\A[a-z][a-z0-9_-]*\z/D';
 
     /**
      * Matches the `subject_type` column in the `landlord_audit` migration.

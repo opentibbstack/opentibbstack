@@ -87,6 +87,18 @@ it('accepts only the names it composes', function (string $name, bool $valid): v
     'the empty string' => ['', false],
 ]);
 
+it('refuses a name that differs from a valid one only by a trailing newline', function (string $name): void {
+    // `$` matches immediately before a final newline as well as at the end of
+    // the subject, so a pattern anchored with `$` and no `D` modifier accepts a
+    // name with one appended (task T12b). NAME_PATTERN is anchored with `\z`
+    // and `/D` instead.
+    expect(TenantQueue::isValid($name))->toBeFalse();
+})->with([
+    'tenant' => "ots-t-7\n",
+    'tenant with lane' => "ots-t-7:high\n",
+    'central' => "ots-central\n",
+]);
+
 it('refuses an off-pattern lane rather than dropping it', function (string $lane): void {
     // Dropping the lane would move the work to a different queue than the caller
     // named and say nothing, which on a platform where a queue name is an
@@ -99,6 +111,9 @@ it('refuses an off-pattern lane rather than dropping it', function (string $lane
     'a colon, which would add a segment' => 'high:low',
     'an underscore' => 'high_priority',
     'over 32 characters' => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    // LANE_PATTERN, for the same reason as the name pattern above: a trailing
+    // newline is not part of a lane (task T12b).
+    'a trailing newline' => "high\n",
 ]);
 
 it('refuses to compose a name from an id that cannot produce one', function (): void {

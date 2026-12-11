@@ -41,6 +41,10 @@ it('refuses a name that is not a name', function (string $action): void {
     'two dots' => ['tenant..created'],
     'a leading digit in a segment' => ['tenant.2created'],
     'a hyphen' => ['tenant-state.changed'],
+    // `$` matches immediately before a final newline as well as at the end of
+    // the subject, so a pattern anchored with `$` and no `D` modifier accepts a
+    // valid name with one appended (task T12b).
+    'a trailing newline' => ["tenant.created\n"],
 ]);
 
 it('refuses a name longer than the column', function (): void {

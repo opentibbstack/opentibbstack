@@ -708,6 +708,62 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Fixed
 
+- **The Redis boot guard accepted a queue driver the skeleton does not ship** (task T12b).
+  `RedisRequirements` required `queue.connections.<default>.driver` to be `redis`, while
+  `config/queue.php` ships `ots-redis`, the tenant-scoped `OtsRedisQueue` driver from task T9.
+  Outside the `local` and `testing` environments the guard therefore threw on every boot,
+  including the `package:discover` that ends `composer install`. The queue is now checked
+  against `OtsRedisQueue::DRIVER` and Laravel's own `redis` queue driver is refused, because it
+  would put every practice's jobs on one Redis list. `RedisRequirementsTest` builds its
+  configuration by loading `config/cache.php`, `config/session.php`, `config/queue.php` and
+  `config/database.php`, setting only the five values a production host supplies, so it cannot
+  drift from the shipped files again — which is how it missed this.
+
+- **Binding values and connection details no longer travel in exception chains** (task T12b).
+  All three connections in `config/database.php` now set Laravel's
+  `mask_bindings_in_exception_messages`, so a failing statement's bindings are not substituted
+  into the `QueryException` message, the log line or the console. The setting masks bindings
+  only — `QueryException::formatConnectionDetails()` appends the host, the port and the
+  database name whatever it says — so the two places that attached a caught `QueryException`
+  to an exception of their own have stopped: `SubdomainTenantFinder`, where the one binding is
+  the subdomain from an untrusted `Host` header and the exception reaches the log on every
+  request for the length of an outage, and `CreateTenant`, at the row insert, whose bindings
+  are the practice name and the subdomain and whose commonest driver message names the
+  colliding subdomain back. Each attaches `OpenTibbStack\Core\Database\DriverDiagnosis`
+  instead: the SQLSTATE, accepted only as five uppercase letters or digits, and the driver's
+  own error number, which is what tells 1045 from 2002 from 1062. A step after the insert that
+  fails in the database — a tenant migration, or the audit write inside the activation
+  transaction — is sanitised the same way; the provisioner's own failures are attached
+  unchanged, because they already carry the driver's reason without the statement.
+
+- **Six validating patterns accepted a trailing newline** (task T12b). `$` also matches
+  immediately before a final newline, so the tenant database and MySQL-user patterns in
+  `TenantConnection`, the queue name and lane patterns in `TenantQueue`, the audit action
+  pattern in `AuditAction` and the audit subject-type pattern in `AuditLog` each accepted a
+  valid value with `\n` appended. All six are now anchored with `\A`, `\z` and the `D`
+  modifier, as every other pattern in OTS already was, and each has a test that refuses the
+  newline form.
+
+- **The raw-SQL bans covered the facade but not the connection** (task T12b).
+  `phpstan-disallowed.neon` banned `DB::raw()`, `DB::statement()`, `DB::unprepared()`,
+  `DB::select()`, `DB::insert()`, `DB::update()`, `DB::delete()` and
+  `Connection::statement()`/`unprepared()`, which left `Connection::select()`, `selectOne()`,
+  `scalar()`, `selectResultSets()`, `selectFromWriteConnection()`, `cursor()`, `insert()`,
+  `update()`, `delete()`, `affectingStatement()` and `raw()` — the same methods reached
+  through `DB::connection()` — and the query builder's `orWhereRaw()`, `fromRaw()`,
+  `groupByRaw()`, `whereIntegerInRaw()`, `whereIntegerNotInRaw()` and `raw()` unbanned. All of
+  them are now banned with the existing allowance for `OpenTibbStack\Core\Database` and no
+  other, each with a fixture in `tests/StaticAnalysis/Fixtures` that proves it fires and one
+  in the allowed path that proves the allowance. No code outside that namespace tripped a new
+  ban.
+
+- **`MakeQueueTenantAware`'s docblock overstated what the override buys** (task T12b). It said
+  overriding `findTenant()` keeps OTS out of the unserialise path. It keeps the
+  `ots.unserialize` identifier out of OTS source; spatie's parent still unserialises the
+  payload, and Laravel's worker unserialises the command in any case. The comment now says so,
+  and says what the real control is: Redis is reachable from the app server only (decision
+  0002), so a payload is never attacker-supplied.
+
 - **`ots:create-tenant`'s refusal no longer names a class App code cannot reach** (task T12).
   The non-interactive refusal ended "Automation uses `OpenTibbStack\Core\Tenancy\CreateTenant`
   instead", which is false for `App\*` code: `CreateTenant` is a core internal and

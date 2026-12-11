@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Enums\TenantState;
@@ -343,4 +344,58 @@ it('says nothing about the host in the outage it reports', function (): void {
 
     expect($message)->not->toContain('ots.test')
         ->and($message)->not->toContain('demo');
+});
+
+it('carries nothing from the driver out of an unreachable lookup', function (): void {
+    // Task T12b. The message was already clean; the chain under it was not.
+    // Whichever exception the driver throws here — a QueryException whose one
+    // binding is the subdomain, or the connector's bare PDOException — it names
+    // the host, the port, the database and the account it tried.
+    config([
+        'database.connections.'.LandlordMigrations::CONNECTION.'.host' => '127.0.0.1',
+        'database.connections.'.LandlordMigrations::CONNECTION.'.port' => 1,
+        'database.connections.'.LandlordMigrations::CONNECTION.'.options' => [
+            PDO::ATTR_TIMEOUT => 1,
+            Mysql::ATTR_MULTI_STATEMENTS => false,
+        ],
+    ]);
+
+    DB::purge(LandlordMigrations::CONNECTION);
+
+    Log::spy();
+
+    $caught = null;
+
+    try {
+        app(SubdomainTenantFinder::class)->findForRequest(Request::create('http://demo.ots.test/'));
+    } catch (TenantLookupUnavailable $exception) {
+        $caught = $exception;
+    } finally {
+        DB::purge(LandlordMigrations::CONNECTION);
+    }
+
+    expect($caught)->toBeInstanceOf(TenantLookupUnavailable::class);
+
+    // Every message in the chain, not only the top one.
+    $messages = [];
+
+    for ($link = $caught; $link !== null; $link = $link->getPrevious()) {
+        $messages[] = $link->getMessage();
+    }
+
+    $chain = implode("\n", $messages);
+
+    expect($messages)->toHaveCount(2)
+        ->and($chain)->not->toContain('demo')
+        ->and($chain)->not->toContain('ots.test')
+        ->and($chain)->not->toContain('127.0.0.1')
+        ->and($chain)->not->toContain((string) config('database.connections.'.LandlordMigrations::CONNECTION.'.database'))
+        ->and($chain)->not->toContain((string) config('database.connections.'.LandlordMigrations::CONNECTION.'.username'))
+        // What is left is the pair an operator diagnoses an outage with.
+        ->and($messages[1])->toContain('The driver reported');
+
+    // And nothing else reached the log on the way: this path reports through the
+    // handler, which the HTTP test above exercises, so the only entries a bare
+    // finder call can produce are its own.
+    Log::shouldNotHaveReceived('error');
 });

@@ -39,8 +39,22 @@ use Spatie\Multitenancy\Contracts\IsTenant;
  * the payload, and `unserialize()` is banned in OTS code
  * (`skeleton/phpstan-disallowed.neon`, `ots.unserialize`) for the reason that a
  * payload an attacker who reached Redis controls is the last thing to
- * unserialise. Overriding the narrow method keeps OTS out of that code path
- * entirely while still taking its answer.
+ * unserialise.
+ *
+ * Be clear about what overriding the narrow method does and does not buy. It
+ * keeps the `ots.unserialize` identifier out of OTS source; it does not keep
+ * the payload from being unserialised. The parent still calls `unserialize()`
+ * on it — twice in `isTenantAware()`, which this override calls through, and
+ * once more when a retry reads the tenant id out of the payload context — and
+ * Laravel's own worker unserialises the command to run the job in any case.
+ * There is no version of a queued job that is never unserialised.
+ *
+ * What makes that acceptable is not this class: it is that the payload is not
+ * attacker-supplied. Redis listens on the app server and is reached from the
+ * app server only (decision 0002), so anything in a payload was put there by
+ * OTS. The ban exists so that no OTS code ever unserialises something that did
+ * arrive from outside, and so that reaching for it is a decision somebody has
+ * to argue for rather than one a diff can slip through.
  *
  * ## What the override changes: a refusal is recorded
  *
