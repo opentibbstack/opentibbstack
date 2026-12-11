@@ -42,7 +42,12 @@ final readonly class AuditAction
      */
     public const int MAX_LENGTH = 64;
 
-    private const string PATTERN = '/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/';
+    /**
+     * Anchored with `\A`, `\z` and the `D` modifier, as every validating
+     * pattern in OTS is: `$` on its own also matches immediately before a
+     * trailing newline, so `/^…$/` accepts `"tenant.created\n"` (task T12b).
+     */
+    private const string PATTERN = '/\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z/D';
 
     private function __construct(public string $value) {}
 

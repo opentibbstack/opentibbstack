@@ -14,6 +14,7 @@ use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use OpenTibbStack\Core\Contracts\ChecksSubdomain;
+use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
 use PDOException;
 use Spatie\Multitenancy\Contracts\IsTenant;
@@ -184,7 +185,15 @@ final class SubdomainTenantFinder extends TenantFinder
             // cannot be established throws the bare PDOException from the
             // connector, so one catch covers both. Deliberately not caught and
             // turned into "no tenant": see TenantLookupUnavailable.
-            throw TenantLookupUnavailable::whileResolvingSubdomain($exception);
+            //
+            // The driver's exception itself is not carried out of here, only
+            // its codes. A QueryException on this query would carry the
+            // subdomain — it is the one binding — and both kinds carry the
+            // host, the port and the database name; this exception reaches the
+            // log on every request for as long as the outage lasts, and the
+            // subdomain comes from the Host header (AGENTS.md rule 11).
+            // See DriverDiagnosis.
+            throw TenantLookupUnavailable::whileResolvingSubdomain(DriverDiagnosis::of($exception));
         }
 
         return $tenant instanceof IsTenant ? $tenant : null;

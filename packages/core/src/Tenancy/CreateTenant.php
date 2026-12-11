@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Log;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\ChecksSubdomain;
 use OpenTibbStack\Core\Contracts\WritesAudit;
+use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Database\TenantDatabaseCredential;
 use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
 use OpenTibbStack\Core\Enums\TenantCreationStep;
@@ -237,11 +238,16 @@ final class CreateTenant
             // transaction that disappeared, with no tenant to point at.
             $this->auditFailure(TenantCreationStep::Row, null, $subdomain, null, null, []);
 
+            // The driver's exception is not carried out, only its codes. The
+            // statement that failed is the tenants insert, so its bindings are
+            // the practice name and the subdomain, and the driver's own message
+            // for the commonest cause names the colliding subdomain back
+            // (AGENTS.md rules 11 and 12). See DriverDiagnosis.
             throw TenantCreationFailed::atRowInsert(
                 self::looksLikeADuplicate($exception)
                     ? 'that subdomain is already taken, and a subdomain is never reissued'
                     : 'the tenant row could not be written',
-                $exception,
+                DriverDiagnosis::of($exception),
             );
         }
     }
@@ -395,7 +401,29 @@ final class CreateTenant
             $cleaned,
         );
 
-        return TenantCreationFailed::atStep($step, $id, $cleaned, $exception);
+        return TenantCreationFailed::atStep($step, $id, $cleaned, self::safeCause($exception));
+    }
+
+    /**
+     * The cause an exception may carry out of here.
+     *
+     * A `QueryException` is replaced by its codes: on these steps it comes from
+     * the tenant migrations or from the activation transaction, so its bindings
+     * are a tenant's schema or an audit entry, and it names the host and the
+     * database whatever the connection's masking setting says (AGENTS.md rules
+     * 11 and 12). See DriverDiagnosis.
+     *
+     * Anything else is kept as it is. The provisioner's own failures are
+     * already written for this: they carry the driver's reason read off the
+     * `PDOException` underneath and never the statement, and one statement on
+     * that path is a credential. Replacing those too would throw away the one
+     * sentence that says which MySQL object could not be made.
+     */
+    private static function safeCause(Throwable $exception): Throwable
+    {
+        return $exception instanceof QueryException
+            ? DriverDiagnosis::of($exception)
+            : $exception;
     }
 
     /**

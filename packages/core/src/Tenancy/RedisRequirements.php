@@ -12,6 +12,7 @@ namespace OpenTibbStack\Core\Tenancy;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use OpenTibbStack\Core\Console\MigrationLock;
+use OpenTibbStack\Core\Queue\OtsRedisQueue;
 use RuntimeException;
 
 /**
@@ -53,6 +54,17 @@ use RuntimeException;
  * but a correctness one: **the lock store must be a Redis store with an empty
  * prefix of its own**, so the migration lock resolves to the same Redis key on
  * every app server. See {@see MigrationLock}.
+ *
+ * ## Which Redis driver the queue has to have
+ *
+ * The cache and the session are checked against Laravel's own `redis` driver.
+ * The queue is not: it is checked against {@see OtsRedisQueue::DRIVER}, the
+ * `ots-redis` driver the skeleton's `config/queue.php` ships. Laravel's `redis`
+ * queue driver would put every practice's jobs on one Redis list, which is the
+ * isolation `OtsRedisQueue` exists to provide (task T9, AGENTS.md rule 8), so
+ * accepting it here would let a platform boot on a queue this guard is supposed
+ * to refuse. `queue.default` still names the *connection* `redis`, which is why
+ * the refusal still says `QUEUE_CONNECTION=redis`.
  *
  * ## What this guard does and does not promise
  *
@@ -104,8 +116,14 @@ final class RedisRequirements
             return;
         }
 
-        self::assertDriver($config, self::CACHE_KEY, 'cache.stores.%s.driver', 'CACHE_STORE');
-        self::assertDriver($config, self::QUEUE_KEY, 'queue.connections.%s.driver', 'QUEUE_CONNECTION');
+        self::assertDriver($config, self::CACHE_KEY, 'cache.stores.%s.driver', 'CACHE_STORE', 'redis');
+        self::assertDriver(
+            $config,
+            self::QUEUE_KEY,
+            'queue.connections.%s.driver',
+            'QUEUE_CONNECTION',
+            OtsRedisQueue::DRIVER,
+        );
 
         if ($config->get(self::SESSION_KEY) !== 'redis') {
             throw self::refuse(sprintf(
@@ -136,16 +154,20 @@ final class RedisRequirements
     }
 
     /**
-     * The store or connection named by $key resolves to the Redis driver.
+     * The store or connection named by $key resolves to the required driver.
      *
      * @param  string  $template  A sprintf pattern for the driver key, filled
      *                            with the configured name.
+     * @param  string  $driver  The driver that store or connection must have.
+     *                          Redis for the cache; for the queue the OTS
+     *                          driver, not Laravel's — see the class docblock.
      */
     private static function assertDriver(
         ConfigRepository $config,
         string $key,
         string $template,
         string $variable,
+        string $driver,
     ): void {
         $name = $config->get($key);
 
@@ -153,14 +175,15 @@ final class RedisRequirements
             throw self::refuse(sprintf('Configuration [%s] names nothing. Set %s=redis', $key, $variable));
         }
 
-        $driver = $config->get(sprintf($template, $name));
+        $configured = $config->get(sprintf($template, $name));
 
-        if ($driver !== 'redis') {
+        if ($configured !== $driver) {
             throw self::refuse(sprintf(
-                'Configuration [%s] is [%s], whose driver is [%s], not [redis]. Set %s=redis',
+                'Configuration [%s] is [%s], whose driver is [%s], not [%s]. Set %s=redis',
                 $key,
                 $name,
-                self::describe($driver),
+                self::describe($configured),
+                $driver,
                 $variable,
             ));
         }

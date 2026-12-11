@@ -32,6 +32,12 @@ final class RawSql
         DB::table('users')->selectRaw('count(*) as total'); // EXPECT: ots.rawSql.selectRaw
         DB::table('users')->orderByRaw('name desc'); // EXPECT: ots.rawSql.orderByRaw
         DB::table('users')->groupBy('name')->havingRaw('count(*) > 1'); // EXPECT: ots.rawSql.havingRaw
+        DB::table('users')->orWhereRaw('1 = 1'); // EXPECT: ots.rawSql.orWhereRaw
+        DB::table('users')->fromRaw('(select 1) as one'); // EXPECT: ots.rawSql.fromRaw
+        DB::table('users')->groupByRaw('name'); // EXPECT: ots.rawSql.groupByRaw
+        DB::table('users')->raw('count(*)'); // EXPECT: ots.rawSql.builderRaw
+        DB::table('users')->whereIntegerInRaw('id', [1, 2]); // EXPECT: ots.rawSql.whereIntegerInRaw
+        DB::table('users')->whereIntegerNotInRaw('id', [1, 2]); // EXPECT: ots.rawSql.whereIntegerNotInRaw
     }
 
     /**
@@ -66,5 +72,16 @@ final class RawSql
     {
         DB::connection()->statement($sql); // EXPECT: ots.rawSql.connectionStatement
         DB::connection()->unprepared($sql); // EXPECT: ots.rawSql.connectionUnprepared
+        DB::connection()->select($sql); // EXPECT: ots.rawSql.connectionSelect
+        DB::connection()->selectOne($sql); // EXPECT: ots.rawSql.connectionSelectOne
+        DB::connection()->scalar($sql); // EXPECT: ots.rawSql.connectionScalar
+        DB::connection()->selectResultSets($sql); // EXPECT: ots.rawSql.connectionSelectResultSets
+        DB::connection()->selectFromWriteConnection($sql); // EXPECT: ots.rawSql.connectionSelectFromWriteConnection
+        DB::connection()->cursor($sql); // EXPECT: ots.rawSql.connectionCursor
+        DB::connection()->insert($sql); // EXPECT: ots.rawSql.connectionInsert
+        DB::connection()->update($sql); // EXPECT: ots.rawSql.connectionUpdate
+        DB::connection()->delete($sql); // EXPECT: ots.rawSql.connectionDelete
+        DB::connection()->affectingStatement($sql); // EXPECT: ots.rawSql.connectionAffectingStatement
+        DB::connection()->raw('count(*)'); // EXPECT: ots.rawSql.connectionRaw
     }
 }

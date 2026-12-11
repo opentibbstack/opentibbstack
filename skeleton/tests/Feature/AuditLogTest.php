@@ -207,6 +207,10 @@ it('refuses to write an entry it cannot store properly', function (callable $cal
     'a subject type that is a class name' => [
         fn () => audit()->write('tenant.created', 'OpenTibbStack\\Core\\Models\\Landlord\\Tenant'),
     ],
+    // `$` matches immediately before a final newline as well as at the end of
+    // the subject, so a pattern anchored with `$` and no `D` modifier accepts a
+    // valid slug with one appended (task T12b).
+    'a subject type with a trailing newline' => [fn () => audit()->write('tenant.created', "tenant\n")],
     'a context holding a credential' => [
         fn () => audit()->write('tenant.created', 'tenant', null, null, null, ['db_password' => 'hunter2']),
     ],

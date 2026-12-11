@@ -192,6 +192,20 @@ it('refuses a tenant row whose identifiers are not usable identifiers', function
     'username too long' => ['db_username', str_repeat('a', 33)],
 ])->throws(TenantDatabaseUnusable::class, 'is not a usable identifier');
 
+it('refuses an identifier that differs from a valid one only by a trailing newline', function (
+    string $column,
+    string $value,
+): void {
+    // One case per pattern. `$` matches immediately before a final newline as
+    // well as at the end of the subject, so a pattern anchored with `$` and no
+    // `D` modifier accepts a value with one appended (task T12b). Both are
+    // anchored with `\z` and `/D` instead.
+    t5bConnection(t5bTemplate())->pointAt(t5bTenant([$column => $value]));
+})->with([
+    'database with a trailing newline' => ['database', "ots_t_7\n"],
+    'username with a trailing newline' => ['db_username', "ots_t_7\n"],
+])->throws(TenantDatabaseUnusable::class, 'is not a usable identifier');
+
 it('accepts the longest identifiers MySQL allows', function (): void {
     $config = t5bTemplate();
 

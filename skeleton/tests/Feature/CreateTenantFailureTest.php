@@ -6,6 +6,7 @@ use Illuminate\Console\OutputStyle;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\DB;
+use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\ProvisioningConnection;
 use OpenTibbStack\Core\Database\TenantAccountHost;
@@ -70,6 +71,30 @@ final class T6FailingTenantMigrations extends TenantMigrations
     public function runFor(Tenant $tenant, ?OutputStyle $output = null, array $options = []): array
     {
         throw new RuntimeException(self::MESSAGE);
+    }
+}
+
+/**
+ * A migration step that fails the way the driver fails: with a real
+ * QueryException, carrying a real statement and a real binding.
+ *
+ * Phase 1 ships no tenant migration, so a migration cannot be made to fail on
+ * its own. What is being tested is not the migration but what `CreateTenant`
+ * does with a `QueryException` it catches, and for that the exception has to be
+ * the genuine article rather than one constructed here.
+ */
+final class T6QueryFailingTenantMigrations extends TenantMigrations
+{
+    public const string BINDING = 'binding-value-that-must-not-appear';
+
+    public function runFor(Tenant $tenant, ?OutputStyle $output = null, array $options = []): array
+    {
+        DB::connection(LandlordMigrations::CONNECTION)
+            ->table('tenants')
+            ->where('no_such_column', self::BINDING)
+            ->get();
+
+        return [];
     }
 }
 
@@ -152,6 +177,26 @@ function lastAuditEntry(): ?AuditEntry
     return AuditEntry::query()->orderByDesc('id')->first();
 }
 
+/**
+ * Every message in an exception's chain, the top one first.
+ *
+ * A failure is only as clean as its chain: the message an operator reads is the
+ * top one, but the whole chain is what the exception handler writes to the log
+ * (AGENTS.md rules 11 and 12).
+ *
+ * @return list<string>
+ */
+function creationFailureChain(Throwable $failure): array
+{
+    $messages = [];
+
+    for ($link = $failure; $link !== null; $link = $link->getPrevious()) {
+        $messages[] = $link->getMessage();
+    }
+
+    return $messages;
+}
+
 it('leaves nothing at all when the row cannot be written', function (): void {
     app(CreateTenant::class)->create('First Practice', 'collision');
 
@@ -174,6 +219,35 @@ it('leaves nothing at all when the row cannot be written', function (): void {
             'subdomain' => 'collision',
             'cleaned' => [],
         ]);
+});
+
+it('carries nothing from the driver out of a refused tenant row', function (): void {
+    // Task T12b. The insert's bindings are the practice name and the subdomain,
+    // and MySQL's own message for the commonest cause names the colliding
+    // subdomain back. Neither may leave here, in the message or under it.
+    app(CreateTenant::class)->create('First Practice', 'collision');
+
+    $caught = null;
+
+    try {
+        app(CreateTenant::class)->create('Second Practice', 'collision');
+    } catch (TenantCreationFailed $exception) {
+        $caught = $exception;
+    }
+
+    expect($caught)->toBeInstanceOf(TenantCreationFailed::class);
+
+    $messages = creationFailureChain($caught);
+    $chain = implode("\n", $messages);
+
+    expect($messages)->toHaveCount(2)
+        ->and($chain)->not->toContain('Second Practice')
+        ->and($chain)->not->toContain('collision')
+        ->and($chain)->not->toContain('Duplicate entry')
+        ->and($chain)->not->toContain('insert into')
+        ->and($chain)->not->toContain((string) config('database.connections.'.LandlordMigrations::CONNECTION.'.database'))
+        // What is left is the pair that says what MySQL refused and why.
+        ->and($messages[1])->toBe('The driver reported SQLSTATE 23000, driver error 1062.');
 });
 
 it('keeps the suspended row and creates nothing when the database is taken', function (): void {
@@ -273,6 +347,36 @@ it('drops the account and empties the database when the migrations fail', functi
             'db_username' => $this->expectedAccount(),
             'cleaned' => ['account'],
         ]);
+});
+
+it('carries nothing from the driver out of a step that failed in the database', function (): void {
+    // Task T12b, the other half: a step after the insert can fail with a
+    // QueryException of its own — from a tenant migration, or from the audit
+    // write inside the activation transaction — and that one carries the
+    // statement it was running as well as the connection it was running on.
+    $migrations = new T6QueryFailingTenantMigrations(app(Migrator::class), app(), app(TenantWriteGate::class));
+
+    $caught = null;
+
+    try {
+        creationWith(migrations: $migrations)->create('Query Failed Practice', 'query-failed');
+    } catch (TenantCreationFailed $exception) {
+        $caught = $exception;
+    }
+
+    expect($caught)->toBeInstanceOf(TenantCreationFailed::class)
+        ->and($caught?->step)->toBe(TenantCreationStep::Migrations);
+
+    $messages = creationFailureChain($caught);
+    $chain = implode("\n", $messages);
+
+    expect($messages)->toHaveCount(2)
+        ->and($chain)->not->toContain(T6QueryFailingTenantMigrations::BINDING)
+        ->and($chain)->not->toContain('no_such_column')
+        ->and($chain)->not->toContain('select')
+        ->and($chain)->not->toContain('Connection:')
+        ->and($chain)->not->toContain((string) config('database.connections.'.LandlordMigrations::CONNECTION.'.database'))
+        ->and($messages[1])->toContain('The driver reported');
 });
 
 it('leaves a complete but suspended tenant when the activation cannot be audited', function (): void {

@@ -31,9 +31,17 @@ use Throwable;
  * header is untrusted input (AGENTS.md rule 11), and this message reaches the
  * log on every request for as long as the outage lasts, so a host in it would
  * be an attacker-controlled string repeated into the log at whatever rate the
- * attacker chooses. The driver's own exception is kept as the previous
- * exception, because an operator needs to know whether the database refused the
- * connection, timed out or rejected the credentials.
+ * attacker chooses.
+ *
+ * Neither does the chain under it. Task T12b stopped the finder attaching the
+ * driver's exception: a `QueryException` on the lookup carries the subdomain,
+ * because it is the query's one binding, and every database exception carries
+ * the host, the port and the database name whatever the connection's
+ * binding-masking setting says. What is attached instead is the SQLSTATE and
+ * the driver's error number, which is what tells a refused connection from a
+ * timeout from rejected credentials — see
+ * `OpenTibbStack\Core\Database\DriverDiagnosis`. A caller that passes its own
+ * previous exception is responsible for what that one carries.
  *
  * Published surface: application code catches this (decision 0014 section 2).
  */

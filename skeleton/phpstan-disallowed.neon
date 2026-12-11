@@ -247,12 +247,64 @@ parameters:
             allowIn:
                 - ../packages/core/src/Database/*
                 - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
-        # The Eloquent builder and the model query forward whereRaw(),
-        # selectRaw(), orderByRaw() and havingRaw() to the query builder, so the
-        # four entries above cover those calls too. Separate
+        -
+            method: 'Illuminate\Database\Query\Builder::orWhereRaw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.orWhereRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Query\Builder::fromRaw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.fromRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Query\Builder::groupByRaw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.groupByRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Query\Builder::raw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.builderRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        # whereIntegerInRaw() and whereIntegerNotInRaw() cast their values to
+        # integers, so neither is a way to concatenate a string into SQL. They
+        # are banned for the same reason as the rest of the family: the
+        # convention is that raw SQL of any shape lives in one namespace, and a
+        # reviewer should not have to know which members of a *Raw() family are
+        # the safe ones.
+        -
+            method: 'Illuminate\Database\Query\Builder::whereIntegerInRaw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.whereIntegerInRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Query\Builder::whereIntegerNotInRaw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.whereIntegerNotInRaw'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        # The Eloquent builder and the model query forward these to the query
+        # builder, so the entries above cover those calls too. Separate
         # Illuminate\Database\Eloquent\Builder entries would never fire, and
         # tests/StaticAnalysis/Fixtures/Banned/RawSql.php proves the forwarding
         # is caught.
+        #
+        # There is no joinRaw() entry because there is no such method on the
+        # query builder: a ban on one could never fire and could carry no
+        # fixture. A raw join is written with join() and an expression, which
+        # the raw() entries above cover.
         -
             method: 'Illuminate\Database\Connection::statement()'
             message: 'raw SQL belongs in OpenTibbStack\Core\Database'
@@ -264,6 +316,89 @@ parameters:
             method: 'Illuminate\Database\Connection::unprepared()'
             message: 'unprepared SQL cannot bind parameters; use OpenTibbStack\Core\Database'
             errorIdentifier: 'ots.rawSql.connectionUnprepared'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        # Every method below takes an SQL string as its first argument, exactly
+        # as statement() does. The DB facade's select(), insert(), update() and
+        # delete() are banned above as static calls; these are the same methods
+        # reached through DB::connection(), plus the ones the facade's bans did
+        # not name. A ban on a subset of them would only say which spelling to
+        # use to get around it.
+        -
+            method: 'Illuminate\Database\Connection::select()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionSelect'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::selectOne()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionSelectOne'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::scalar()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionScalar'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::selectResultSets()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionSelectResultSets'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::selectFromWriteConnection()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionSelectFromWriteConnection'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::cursor()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionCursor'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::insert()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionInsert'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::update()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionUpdate'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::delete()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionDelete'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::affectingStatement()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionAffectingStatement'
+            allowIn:
+                - ../packages/core/src/Database/*
+                - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*
+        -
+            method: 'Illuminate\Database\Connection::raw()'
+            message: 'raw SQL belongs in OpenTibbStack\Core\Database'
+            errorIdentifier: 'ots.rawSql.connectionRaw'
             allowIn:
                 - ../packages/core/src/Database/*
                 - tests/StaticAnalysis/Fixtures/Allowed/Core/Database/*

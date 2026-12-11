@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Config\Repository;
 use OpenTibbStack\Core\Console\MigrationLock;
+use OpenTibbStack\Core\Queue\OtsRedisQueue;
 use OpenTibbStack\Core\Tenancy\RedisRequirements;
 
 /*
@@ -24,37 +25,72 @@ use OpenTibbStack\Core\Tenancy\RedisRequirements;
  */
 
 /**
- * A configuration that satisfies the guard, to vary one key at a time.
+ * One of the skeleton's own configuration files, as shipped.
+ *
+ * Loaded rather than copied. A hand-written stand-in is how this suite missed
+ * that `config/queue.php` ships the `ots-redis` driver while the guard demanded
+ * `redis`: the stand-in said `redis` and agreed with the guard, and the only
+ * test that passed the real configuration ran in a relaxed environment, where
+ * the driver checks do not run at all.
+ *
+ * @return array<array-key, mixed>
+ */
+function shippedConfig(string $name): array
+{
+    /** @var mixed $values */
+    $values = require base_path('config/'.$name.'.php');
+
+    if (! is_array($values)) {
+        throw new RuntimeException('config/'.$name.'.php did not return an array.');
+    }
+
+    return $values;
+}
+
+/**
+ * The shipped configuration, with the values an operator supplies on a
+ * production host filled in. Everything else — the store map, the connection
+ * map, the drivers — is exactly what the skeleton ships, so this cannot drift
+ * from it again.
  */
 function goodRedisConfig(): Repository
 {
-    return new Repository([
-        'cache' => [
-            'default' => 'redis',
-            'stores' => [
-                'redis' => ['driver' => 'redis', 'connection' => 'cache'],
-                MigrationLock::STORE => ['driver' => 'redis', 'connection' => 'default', 'prefix' => ''],
-            ],
-        ],
-        'session' => ['driver' => 'redis', 'connection' => 'cache'],
-        'queue' => [
-            'default' => 'redis',
-            'connections' => ['redis' => ['driver' => 'redis']],
-        ],
-        'database' => [
-            'redis' => [
-                'options' => ['prefix' => 'ots-production:'],
-                'default' => ['host' => '10.0.0.2', 'port' => 6379],
-            ],
-        ],
+    $config = new Repository([
+        'cache' => shippedConfig('cache'),
+        'session' => shippedConfig('session'),
+        'queue' => shippedConfig('queue'),
+        'database' => shippedConfig('database'),
     ]);
+
+    // Set here rather than trusted from the environment: these five come from
+    // the host's own environment, which under the test runner is the test
+    // runner's. The drivers they point at are the shipped ones.
+    $config->set('cache.default', 'redis');
+    $config->set('session.driver', 'redis');
+    $config->set('queue.default', 'redis');
+    $config->set('database.redis.options.prefix', 'ots-production:');
+    $config->set('database.redis.'.MigrationLock::CONNECTION.'.host', '10.0.0.2');
+
+    return $config;
 }
 
-it('accepts a production configuration that is all Redis', function (): void {
+it('accepts the shipped configuration in production', function (): void {
     RedisRequirements::assert('production', goodRedisConfig());
 
-    // Reached only when nothing threw.
-    expect(true)->toBeTrue();
+    // Reached only when nothing threw. The shipped queue connection carries the
+    // OTS driver, which is what this asserts the guard accepts.
+    expect(config('queue.connections.redis.driver'))->toBe(OtsRedisQueue::DRIVER);
+});
+
+it('refuses Laravel\'s own redis queue driver in production', function (): void {
+    // Laravel's `redis` driver puts every practice's jobs on one Redis list.
+    // OtsRedisQueue is what makes the queue tenant-scoped (AGENTS.md rule 8),
+    // so the guard requires its driver and not merely "some Redis".
+    $config = goodRedisConfig();
+    $config->set('queue.connections.redis.driver', 'redis');
+
+    expect(static fn () => RedisRequirements::assert('production', $config))
+        ->toThrow(RuntimeException::class, 'not ['.OtsRedisQueue::DRIVER.']');
 });
 
 it('accepts the suite\'s own configuration, in both relaxed environments', function (string $environment): void {

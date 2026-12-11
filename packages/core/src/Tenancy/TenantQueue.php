@@ -74,14 +74,19 @@ final class TenantQueue
 
     /**
      * A lane: lowercase letters, digits and hyphens, 1 to 32 characters.
+     *
+     * Anchored with `\A`, `\z` and the `D` modifier, as the name pattern below
+     * is and as every identifier pattern in OTS is: `$` on its own also matches
+     * immediately before a trailing newline, so `/^[a-z0-9-]+$/` accepts
+     * `"high\n"` (task T12b).
      */
-    public const string LANE_PATTERN = '/^[a-z0-9-]{1,32}$/';
+    public const string LANE_PATTERN = '/\A[a-z0-9-]{1,32}\z/D';
 
     /**
      * Every name this class may produce, and the only names the queue accepts as
      * already-resolved.
      */
-    public const string NAME_PATTERN = '/^ots-(central|t-[1-9][0-9]*)(:[a-z0-9-]{1,32})?$/';
+    public const string NAME_PATTERN = '/\Aots-(central|t-[1-9][0-9]*)(:[a-z0-9-]{1,32})?\z/D';
 
     private function __construct() {}
 
