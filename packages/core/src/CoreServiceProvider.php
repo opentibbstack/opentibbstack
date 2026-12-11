@@ -30,6 +30,7 @@ use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
 use OpenTibbStack\Core\Console\MigrateTenantsCommand;
 use OpenTibbStack\Core\Console\SetTenantStateCommand;
 use OpenTibbStack\Core\Console\TenantOrphansCommand;
+use OpenTibbStack\Core\Console\TenantStatusCommand;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
@@ -156,6 +157,7 @@ final class CoreServiceProvider extends ServiceProvider
             MigrateTenantsCommand::class,
             MakeMigrationCommand::class,
             TenantOrphansCommand::class,
+            TenantStatusCommand::class,
             SetTenantStateCommand::class,
         ]);
 

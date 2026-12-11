@@ -6,12 +6,15 @@ namespace Tests;
 
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use RuntimeException;
+use Tests\Support\DropsTestTenantAccounts;
 use Tests\Support\DropsTestTenantDatabases;
 use Tests\Support\ForgetsTestRedisKeys;
+use Tests\Support\TestTenantDatabases;
 use Tests\Support\TracksCreatedTestTenantDatabases;
 
 abstract class TestCase extends BaseTestCase
 {
+    use DropsTestTenantAccounts;
     use DropsTestTenantDatabases;
     use ForgetsTestRedisKeys;
     use TracksCreatedTestTenantDatabases;
@@ -55,6 +58,15 @@ abstract class TestCase extends BaseTestCase
         // or allocated are dropped, and only before parent::tearDown() destroys the
         // application this needs to resolve the teardown service.
         $this->dropTestTenantDatabases();
+
+        // The same net for MySQL accounts (task T12). Before the databases
+        // would do as well — the two are independent — and after keeps the
+        // order teardown already has: tables, accounts, databases.
+        $this->dropTestTenantAccounts();
+
+        // A test that captured the teardown give-up line must not silence the
+        // next test's teardown (task T12).
+        TestTenantDatabases::resetWriter();
 
         parent::tearDown();
     }

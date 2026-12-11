@@ -36,6 +36,12 @@ use RuntimeException;
  * allocated, held by {@see TestTenantDatabases}. Nothing sweeps the server by
  * pattern, so a concurrent run's live databases are not in the drop set.
  *
+ * Accounts are dropped twice over from task T12: once from the `tenants` rows
+ * that survived the test, and once from {@see TestTenantAccounts}, the registry
+ * of account names this process allocated. The registry is what covers an
+ * account whose row the test deleted and an account created with no row at all,
+ * neither of which the row-derived drop can see.
+ *
  * A run killed before its teardown still leaves a database behind.
  * `skeleton/README.md` carries the SQL to list and drop those by hand,
  * `scripts/clean-test-databases.ps1` does it on Windows, and
@@ -50,6 +56,7 @@ use RuntimeException;
  */
 trait CreatesTenantsForReal
 {
+    use DropsTestTenantAccounts;
     use DropsTestTenantDatabases;
 
     /**
@@ -70,6 +77,11 @@ trait CreatesTenantsForReal
         // tests/Feature/TenantOrphansRealTest.php). The drop is IF EXISTS, so
         // an id that never became a database costs nothing.
         TestTenantDatabases::remember($this->expectedDatabase());
+
+        // The account, for the same reason and from the same id (task T12). The
+        // row-derived drop below misses an account whose row the test deleted,
+        // and an account created with no row at all.
+        TestTenantAccounts::remember($this->expectedAccount());
 
         // One ALTER per test, so two tests never ask MySQL for the same
         // database name. `tenants` is not a protected table, so this needs no
@@ -102,6 +114,12 @@ trait CreatesTenantsForReal
 
             $this->provisioning()->statement("DROP USER IF EXISTS '{$account}'@'%'");
         }
+
+        // The registry drop (task T12) on top of the row-derived one above: it
+        // covers an account whose row this test deleted, and one created with no
+        // row at all. DROP USER IF EXISTS is idempotent, so an account already
+        // dropped above costs one statement and is then forgotten.
+        $this->dropTestTenantAccounts();
 
         $this->dropTestTenantDatabases();
     }
@@ -230,6 +248,11 @@ trait CreatesTenantsForReal
         $this->provisioning()->statement(
             "CREATE USER IF NOT EXISTS '{$account}'@'%' IDENTIFIED BY 'ots-occupied-testing'",
         );
+
+        // Created here rather than by the provisioner, and there may be no
+        // tenant row naming it, so teardown would not know about it otherwise
+        // (task T12).
+        TestTenantAccounts::remember($account);
     }
 
     /**

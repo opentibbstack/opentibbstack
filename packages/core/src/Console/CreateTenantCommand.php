@@ -33,9 +33,14 @@ use OpenTibbStack\Core\Tenancy\TenantNames;
  * tenant by `id` and `subdomain`.
  *
  * That makes the command refuse to run with `--no-interaction`, because there
- * would be no way to supply a name. Automation — the isolation harness in task
- * T7, the platform-admin screen in Phase 5 — uses `CreateTenant` directly, which
- * is the published-behaviour half of the task for exactly this reason.
+ * would be no way to supply a name. The callers that use `CreateTenant` directly
+ * are core itself and the test suite — the isolation harness in task T7 — and
+ * `App\*` code cannot join them: `CreateTenant` is a core internal and is
+ * unreachable from every `App` layer (decision 0014 section 4), and `Artisan`
+ * cannot stand in for it either, because this command refuses a non-interactive
+ * run. So creating a tenant from outside core means an interactive run of this
+ * command, and where the Phase 5 platform-admin screen runs provisioning is an
+ * open MASTERPLAN item.
  *
  * ## No tenant is left current
  *
@@ -58,7 +63,10 @@ final class CreateTenantCommand extends Command
                 'ots:create-tenant needs an interactive terminal: the practice name is prompted for rather '
                 .'than passed as an argument, because an argument would be written to the shell history and '
                 .'visible in the process list, and the name is treated as encrypted data (decision 0015). '
-                .'Automation uses OpenTibbStack\Core\Tenancy\CreateTenant instead.',
+                .'Automation inside core, and the test suite, call OpenTibbStack\Core\Tenancy\CreateTenant '
+                .'directly. App code cannot: it is a core internal and is unreachable from App (decision 0014 '
+                .'section 4), so creating a tenant from outside core means running this command in an '
+                .'interactive terminal.',
             );
 
             return self::FAILURE;

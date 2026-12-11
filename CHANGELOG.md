@@ -16,6 +16,38 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
 
 ### Added
 
+- **Tenant status report** (task T12). `ots:tenant-status` prints one line per tenant: its
+  state, whether its schema is current (`current`, `behind (n)`, `not migrated`, `unreachable`
+  or `not checked`) and the orphan finding keys for that tenant. It closes the MASTERPLAN open
+  item asking for "which tenants are behind" in the shape of the task T6a orphan detector, and
+  it composes that detector's `OrphanReport` rather than deriving an orphan a second way.
+
+  **It writes nothing**: no `CREATE`, `DROP`, `GRANT` or `ALTER`, no write to the `tenants`
+  table, no state change, no migration run, no audit entry — for the reason
+  `ots:tenant-orphans` gives — and no migration lock, because the lock exists to stop two
+  writers and a report that cannot be got during a migration run is missing when it is most
+  wanted. A tenant is never left current.
+
+  It names a tenant by `id` and `subdomain` and by nothing else: never the practice name
+  (decision 0015), never the database name, never the MySQL account, never anything from
+  `db_password`, which the list query does not select. Leftovers with no tenant row are counted
+  in a footer line that points at `ots:tenant-orphans` for the names. `--tenant` narrows what
+  is printed and what the exit code answers for, never what is classified; `--skip-schema` and
+  `--skip-accounts` each leave an axis out, and neither absence is ever reported as a clean
+  result. `TenantMigrations::statusFor()` is the new read that answers the schema axis, inside
+  each tenant's own database as that tenant's own account, taking no maintenance window.
+
+  OTS still configures no connect timeout for tenant connections, so the driver default
+  applies; `skeleton/README.md` carries the worst case and a MASTERPLAN open item hands the
+  decision on a bounded timeout to Max.
+
+- **Undoing a Phase 1 change** (task T12), a `skeleton/README.md` section saying what an
+  operator can and cannot undo after a failed creation, a failed or interrupted state change,
+  a tenant migration run and a landlord migration run. There is deliberately **no tenant
+  rollback command**: MySQL does not roll back DDL, nothing in OTS runs `down()` across many
+  practice databases, and a per-tenant rollback command belongs with the phase that ships the
+  first tenant migration.
+
 - **Tenant state commands** (task T11). `ots:set-tenant-state <tenant> <state>` moves one
   tenant between the four lifecycle states, with a reason that decision 0008 requires, audited
   centrally, and never printing or logging the practice name (decision 0015) or the reason.
@@ -673,6 +705,29 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
   `skeleton/pint.json`, as part of the full check command.
 - MPL 2.0 header enforced by `skeleton/tests/Architecture/MplHeaderTest.php`, which walks
   `packages/` and `skeleton/tools/` and reads the expected header from `pint-header.json`.
+
+### Fixed
+
+- **`ots:create-tenant`'s refusal no longer names a class App code cannot reach** (task T12).
+  The non-interactive refusal ended "Automation uses `OpenTibbStack\Core\Tenancy\CreateTenant`
+  instead", which is false for `App\*` code: `CreateTenant` is a core internal and
+  `CoreInternal` is unreachable from every `App` layer (decision 0014 section 4), and `Artisan`
+  cannot stand in because the command refuses a non-interactive run. The message and the class
+  docblock now say who really calls it — core itself and the test suite — and point at the open
+  MASTERPLAN item for where the Phase 5 screen runs provisioning.
+
+- **The test suite leaves no MySQL account behind either** (task T12). The account drop read
+  the `tenants` rows that survived a test, so an account whose row the test deleted, and an
+  account created with no row at all, stayed on the server after a green run.
+  `Tests\Support\TestTenantAccounts` is an account registry in the same shape as the task T9b
+  database one, dropping through `TenantDatabaseProvisioner::dropAccount()` — the production
+  rollback path, so no new statement-policy bypass is involved.
+
+- **A green run no longer prints a teardown give-up line** (task T12). The retry-cap test drove
+  `TestTenantDatabases::abandon()` to its limit on purpose, and that wrote to STDERR in every
+  run. The destination is now swappable: the cap test captures and asserts the message, every
+  other caller still writes to STDERR, and `Tests\TestCase::tearDown()` puts the destination
+  back.
 
 ### Changed
 

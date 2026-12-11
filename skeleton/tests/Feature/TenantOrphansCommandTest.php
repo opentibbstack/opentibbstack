@@ -354,6 +354,77 @@ it('reports a database that no row claims, using a row this test then removes', 
     expect(t6aFindingsForDatabase($report, $database))->toBe([]);
 });
 
+it('prints nothing from a driver exception, and still prints the configuration refusal', function (): void {
+    // A PDOException is a RuntimeException, so the old `! instanceof
+    // QueryException` test printed its message — and a driver message can carry
+    // the host and the account name (AGENTS.md rules 11 and 12). The gate is an
+    // exact-class test now: only a plain RuntimeException, which is what
+    // ProvisioningConnection throws, reaches the terminal.
+    app()->instance(TenantObjectInventory::class, new T6aLeakyDriverInventory(
+        static fn (): DatabaseManager => app(DatabaseManager::class),
+        app(ProvisioningConnection::class),
+    ));
+
+    $exit = Artisan::call('ots:tenant-orphans');
+    $output = Artisan::output();
+
+    expect($exit)->toBe(TenantOrphansCommand::INCOMPLETE)
+        ->and($output)->not->toContain('db-77.internal.example')
+        ->and($output)->not->toContain('ots_t_leaky_account')
+        ->and($output)->not->toContain('Access denied')
+        // Only the pointer to the log, and nothing from the exception.
+        ->and($output)->toContain('application log');
+
+    // The one message that is still printed: a sentence this framework wrote,
+    // thrown as a plain RuntimeException.
+    app()->instance(TenantObjectInventory::class, new T6aRefusedConfigurationInventory(
+        static fn (): DatabaseManager => app(DatabaseManager::class),
+        app(ProvisioningConnection::class),
+    ));
+
+    $exit = Artisan::call('ots:tenant-orphans');
+
+    expect($exit)->toBe(TenantOrphansCommand::INCOMPLETE)
+        ->and(Artisan::output())->toContain('Connection [provisioning] is not configured for this environment');
+});
+
+/**
+ * An inventory whose schema read fails with a driver exception whose message
+ * carries a host and an account name.
+ *
+ * A `PDOException` rather than a `QueryException`, which is the case the exact-
+ * class gate exists for: both are `RuntimeException` subclasses, and neither
+ * message may reach a terminal.
+ */
+final class T6aLeakyDriverInventory extends TenantObjectInventory
+{
+    /**
+     * @return list<string>
+     */
+    public function schemas(): array
+    {
+        throw new PDOException(
+            'SQLSTATE[HY000] [1045] Access denied for user \'ots_t_leaky_account\'@\'db-77.internal.example\'',
+        );
+    }
+}
+
+/**
+ * An inventory whose schema read is refused the way `ProvisioningConnection`
+ * refuses: a plain `RuntimeException` holding a sentence written for an
+ * operator.
+ */
+final class T6aRefusedConfigurationInventory extends TenantObjectInventory
+{
+    /**
+     * @return list<string>
+     */
+    public function schemas(): array
+    {
+        throw new RuntimeException('Connection [provisioning] is not configured for this environment');
+    }
+}
+
 /**
  * An inventory whose account read is refused, as MySQL refuses it without the
  * grant. Substituted through the container exactly as the T6 failure tests

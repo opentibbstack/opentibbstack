@@ -56,6 +56,17 @@ it('refuses to run without an interactive terminal', function (): void {
         ->and($this->databaseExists($this->expectedDatabase()))->toBeFalse();
 });
 
+it('does not tell the reader to call a class App code cannot reach', function (): void {
+    // The refusal used to end "Automation uses OpenTibbStack\Core\Tenancy\CreateTenant
+    // instead", which is false for App\* code: CreateTenant is a core internal
+    // and CoreInternal is unreachable from every App layer (decision 0014
+    // section 4). Task T12 corrected the wording, and this is what holds it.
+    $this->artisan('ots:create-tenant', ['subdomain' => 'silent', '--no-interaction' => true])
+        ->expectsOutputToContain('App code cannot')
+        ->expectsOutputToContain('decision 0014')
+        ->assertExitCode(CreateTenantCommand::FAILURE);
+});
+
 it('reports a reserved subdomain and creates nothing', function (): void {
     $this->artisan('ots:create-tenant', ['subdomain' => 'api'])
         ->expectsQuestion('Practice name', 'Reserved Practice')

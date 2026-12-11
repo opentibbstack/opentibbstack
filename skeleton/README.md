@@ -569,7 +569,7 @@ creates end in `_testing`. That suffix is honoured in the `testing` environment 
 anywhere else a tenant database is named exactly `ots_t_<id>`.
 
 After each test it drops every table, every MySQL account and every database it created
-(task T9b). The database drop is the one `DROP DATABASE` the statement policy permits:
+(task T9b, widened to accounts by task T12 — see below). The database drop is the one `DROP DATABASE` the statement policy permits:
 `BypassPurpose::TestTenantDatabaseTeardown`, in the `testing` environment only, one
 statement at a time, and only for a name of the form `ots_t_<digits>_testing` — so a
 production tenant database, which carries no `_testing` suffix, is unreachable. Only the
@@ -589,6 +589,25 @@ WHERE schema_name LIKE 'ots\_t\_%\_testing';
 -- then, for each one:
 DROP DATABASE `ots_t_123456789_testing`;
 ```
+
+**MySQL accounts are dropped from a registry too, from task T12.** The account drop used to
+read the `tenants` rows that survived the test, which misses two cases: an account whose row
+the test deleted (`tests/Feature/TenantOrphansRealTest.php` deletes one on purpose, to make
+an orphan) and an account created with no row at all, through `occupyAccount()`. Either left
+a `ots_t_<id>_testing` MySQL account on the server after a green run. `Tests\Support\TestTenantAccounts`
+is the account registry, in the same shape and with the same guards as the database one: only
+names this process registered, the `ots_t_<digits>_testing` pattern checked when a name is
+remembered and again at the drop, the `testing` environment required, a three-attempt cap,
+never thrown and never a sweep of the server. The drop goes through
+`TenantDatabaseProvisioner::dropAccount()`, which is the production rollback path, so the
+account host comes from configuration and **no new statement-policy bypass is involved** —
+unlike `DROP DATABASE`, `DROP USER` is already permitted on a guarded connection.
+
+**A teardown that gives up says so once, not in every run.** Three failed drops abandon a
+name, with a line naming it and the driver's reason. The destination of that line is
+swappable, so the test that drives the retry cap on purpose captures and asserts it instead of
+printing it; every other caller writes to STDERR, where a real give-up belongs. `Tests\TestCase::tearDown()`
+puts the destination back after every test.
 
 A full suite run that completes leaves none of them behind (task T9b). The figures this
 section used to carry — 44 from the tests that build two tenants each, plus the tenant
@@ -903,6 +922,94 @@ and a driver message is never rendered — failures go to the application log.
 code path in OTS does (decision 0008). On a development machine use
 `scripts/clean-test-databases.ps1` (see **Clearing them with the script** above); on a real
 platform it is a human job with a proposal behind it.
+
+### Tenant status
+
+```sh
+php artisan ots:tenant-status
+```
+
+One line per tenant: its state, whether its schema is current, and whether anything of
+its is orphaned. This is "which tenants are behind", in the same report shape as the orphan
+detector, and it **repairs nothing**: no `CREATE`, no `DROP`, no `GRANT`, no `ALTER`, no
+write to the `tenants` table, no state change, no migration run, no audit entry, no tenant
+left current.
+
+| Option | What it does |
+| --- | --- |
+| `--tenant=` | one tenant, by id or subdomain, repeatable. Narrows what is printed, never what is checked |
+| `--json` | print one JSON document instead of the table |
+| `--skip-accounts` | do not read the MySQL accounts; the account axis is reported as not checked |
+| `--skip-schema` | do not connect to any tenant database; the schema column is reported as not checked |
+
+| Schema | What it means |
+| --- | --- |
+| `current` | every tenant migration on disk has run in that tenant's database |
+| `behind (n)` | `n` migrations on disk have not run there. Run `ots:migrate-tenants` |
+| `not migrated` | the database holds no `migrations` table, so nothing in it records what schema it is on. A creation that never reached its migration step leaves this |
+| `unreachable` | that tenant's own MySQL account could not reach that tenant's own database. Nothing is inferred beyond saying so, and nothing is repaired |
+| `not checked` | `--skip-schema` was passed. Never counted as `current` |
+
+| Exit code | When |
+| --- | --- |
+| `0` | the run completed and found nothing to look at in what was checked |
+| `1` | the run completed and something needs looking at: a tenant behind, not migrated or unreachable, an orphan finding, or — on a whole-platform run — a leftover with no tenant row |
+| `2` | the run could not be completed: the tenant model is not the OTS one, `database.migrations` is not configured, `--tenant` matched nothing, the catalogue could not be read, or the MySQL accounts could not be read and `--skip-accounts` was not passed |
+
+**What it prints, and what it will not.** A tenant by `id` and `subdomain`, its state, its
+schema word, and the orphan finding keys for that tenant. Never the practice name (decision
+0015), never the database name, never the MySQL account, never anything from `db_password` —
+the list query does not select it — and never a driver message, which carries the statement
+and its bindings. That is narrower than `ots:tenant-orphans`, which prints a database and an
+account because for a leftover with no tenant row the name *is* the object. Here every line
+has a tenant behind it, so **leftovers with no tenant row are counted in a footer line** that
+points at `ots:tenant-orphans` for the names.
+
+**`--tenant` narrows the answer, not the check.** Every tenant row is always classified,
+because `database_without_row` means "no tenant row names this database" and deriving it from
+a filtered list would report every unselected tenant's database as a leftover. What `--tenant`
+changes is what is printed and what the exit code answers for: a narrowed run is not failed by
+another practice's orphan, because a runbook step that asked about one tenant cannot be failed
+by a different one. The footer still names the count, and says that it did not set the exit
+code.
+
+**Two reads per tenant, and why.** The list query selects five plain columns and never `name`
+or `db_password`. The schema axis then loads the selected tenant's full row inside the loop,
+the way the tenant-iteration helper does, for one reason: connecting to a tenant database
+needs that tenant's `db_username` and `db_password` through the `TenantDatabasePassword` cast.
+Nothing from that row is printed, logged or put in a message.
+
+**It runs on the `provisioning` connection**, like `ots:tenant-orphans` and for the same
+reason, and the account axis needs the same `mysql.user` grant — see **The provisioning
+credential** above. The schema axis connects as each tenant's own MySQL account, which is why
+a tenant whose grants are wrong comes out as `unreachable` rather than as up to date.
+
+**It takes no migration lock.** The lock exists to stop two writers being inside one tenant
+database at once, and this is not a writer. A report that could not be got while a long
+migration run held the lock would be missing at the moment it is most wanted.
+
+**Connect timeouts.** OTS configures no connect timeout for tenant connections, so the driver
+default applies. A refused or denied connection fails immediately; only a host that never
+answers waits for the driver default. Worst case is therefore (tenants whose host never
+answers) × (driver default), so on a platform with many tenants on remote hosts use
+`--skip-schema` or `--tenant` until a timeout is configured.
+
+### Undoing a Phase 1 change
+
+What an operator can and cannot undo. There is **no rollback command** for tenant
+migrations: MySQL does not roll back DDL, and nothing in OTS runs `down()` across many
+practice databases. The per-tenant rollback command belongs with the phase that ships the
+first tenant migration.
+
+| Mechanism | Can be undone | How | Cannot be undone |
+| --- | --- | --- | --- |
+| A failed tenant creation | partly, by the creation path itself | the rollback inside `CreateTenant` drops the MySQL account it made and empties the database it migrated, both best effort. Then `ots:tenant-status` or `ots:tenant-orphans` to see what is left | the tenant row (never deleted, left `suspended`), the id it consumed, the subdomain it spent (unique), and the **empty database** — no code path in OTS drops a tenant database (decision 0008) |
+| A creation that failed only at its last step | yes | `suspended_complete` with `audit: activation` identifies it; `php artisan ots:set-tenant-state <id> active --reason=...` finishes it, running any pending migrations first | nothing |
+| An interrupted or failed state change | nothing to undo | the state and its audit entry are written in one landlord transaction, so there is no partial change: an unreachable tenant, a failed migration, a lost lock, a vanished row and a concurrent change all leave the old state and exit non-zero | the DDL a failed migration had already applied inside that tenant database. `tenant.state_change_failed` says so |
+| A state change that succeeded | yes, where the transition table above permits the reverse move | run `ots:set-tenant-state` the other way, with a new reason. Both entries stay in the central audit log | every move out of `exited`: decision 0008 gives an exited practice no access except the exit tools and describes no re-entry |
+| A tenant migration run | no command | re-run `ots:migrate-tenants`: each tenant's own `migrations` table means a re-run picks up only what is pending there. `--step` on the original run records each migration in its own batch, which is what a future rollback would need | every applied DDL, and a single migration that failed half way — it is not recorded, so a re-run starts it from the top against a database that already holds half of it. A human job |
+| A landlord migration run | yes | `php artisan ots:migrate-landlord-rollback` | whatever the migration's `down()` does not reverse |
+| Leftovers from a test run | yes, on a development machine | `scripts/clean-test-databases.ps1` (see **Clearing them with the script** above) | nothing |
 
 ### Queues and tenants
 
@@ -1342,6 +1449,7 @@ Run all of these from `skeleton/`.
 | `php artisan ots:migrate-tenants` | run the tenant migrations in every tenant's own database (see Tenant migrations above) |
 | `php artisan ots:create-tenant <subdomain>` | create a tenant: database, MySQL user, schema and row (see Creating a tenant above) |
 | `php artisan ots:tenant-orphans` | report what a failed or interrupted tenant creation left behind. Repairs nothing (see Orphan detection above) |
+| `php artisan ots:tenant-status` | report each tenant's state, whether its schema is current, and what is orphaned. Repairs nothing (see Tenant status above) |
 | `php artisan ots:set-tenant-state <tenant> <state>` | move one tenant to another lifecycle state, with a reason, audited centrally (see Changing a tenant's state above) |
 | `php artisan …` | any Artisan command |
 
