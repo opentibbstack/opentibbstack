@@ -24,6 +24,7 @@ use Tests\Support\Jobs\TenantWritingProbeJob;
 use Tests\Support\QueuesTenantJobs;
 use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\RequiresRedis;
+use Tests\Support\TestTenantAccounts;
 use Tests\Support\TestTenantDatabases;
 
 /*
@@ -422,6 +423,10 @@ it('refuses a write from inside a per-tenant command for a read-only tenant, and
     $this->nextTenantId *= 10;
 
     TestTenantDatabases::remember($this->expectedDatabase());
+
+    // The account too (task T12), for the same reason: the row-derived drop
+    // cannot see an account whose row is gone.
+    TestTenantAccounts::remember($this->expectedAccount());
 
     DB::connection(LandlordMigrations::CONNECTION)
         ->statement('ALTER TABLE tenants AUTO_INCREMENT = '.$this->nextTenantId);

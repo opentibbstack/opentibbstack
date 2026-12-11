@@ -16,6 +16,7 @@ use Tests\Isolation\Cases\QueueIsolationCase;
 use Tests\Isolation\Cases\SessionIsolationCase;
 use Tests\Isolation\Cases\TenantRowsIsolationCase;
 use Tests\Support\CreatesTenantsForReal;
+use Tests\Support\TestTenantAccounts;
 use Tests\Support\TestTenantDatabases;
 use Throwable;
 
@@ -282,6 +283,11 @@ trait CreatesIsolatedTenants
         // a half-made tenant still leaves a database behind, and teardown drops
         // only the names this process allocated.
         TestTenantDatabases::remember($this->expectedDatabase($id));
+
+        // The account too (task T12), for the reason
+        // Tests\Support\TestTenantAccounts gives: an account whose row a test
+        // deletes is invisible to the row-derived drop.
+        TestTenantAccounts::remember($this->expectedAccount($id));
 
         DB::connection(LandlordMigrations::CONNECTION)
             ->statement('ALTER TABLE tenants AUTO_INCREMENT = '.$id);

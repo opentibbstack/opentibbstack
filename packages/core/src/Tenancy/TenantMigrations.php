@@ -81,7 +81,8 @@ use Symfony\Component\Console\Output\NullOutput;
  * targets before `FROM`, so it is refused whatever `FROM` says. The window adds
  * nothing at all for an active tenant, which the gate never restricts.
  *
- * {@see assertReachable()} takes no window and needs none: it reads.
+ * {@see assertReachable()} and {@see statusFor()} take no window and need none:
+ * both read.
  *
  * Internal (decision 0014 section 3), and not sealed: the failure tests
  * substitute this step through the container to prove the rollback path for a
@@ -151,6 +152,76 @@ class TenantMigrations
                     $migrator->repositoryExists();
                 },
             );
+        } finally {
+            $tenant->forget();
+        }
+    }
+
+    /**
+     * How many tenant migrations have run inside this tenant's database, and how
+     * many are still pending (task T12).
+     *
+     * The read half of this class, and the one question `ots:tenant-status`
+     * exists to answer: "which tenants are behind". It cannot be answered from
+     * the MySQL catalogue, which lists tables and not the rows inside the
+     * migration repository, so it is answered where the answer lives — inside
+     * each tenant's own database, as that tenant's own MySQL account, which is
+     * also what makes an unreachable tenant show up as unreachable rather than
+     * as up to date.
+     *
+     * **It writes nothing and takes no maintenance window.** `runFor()` needs
+     * the window because a migration is a write and a non-active tenant refuses
+     * writes; this reads. It also does not create the repository: a tenant
+     * database with no `migrations` table is reported as such (`repository` is
+     * false), because creating one here would be repairing a tenant from a
+     * command that reports.
+     *
+     * The migration files are read from disk and compared against the batches
+     * the repository holds, exactly as `MigrateLandlordStatusCommand` compares
+     * them for the landlord side, so a tenant cannot be called current by one
+     * code path and behind by another.
+     *
+     * @return array{ran: int, pending: int, repository: bool}
+     *
+     * @throws TenantDatabaseUnusable When the tenant *row* cannot produce a
+     *                                connection at all, which
+     *                                `SwitchTenantDatabase` refuses up front.
+     * @throws QueryException When the driver cannot reach the database with
+     *                        that tenant's own credentials.
+     */
+    public function statusFor(Tenant $tenant): array
+    {
+        $migrator = $this->migrator;
+        $path = self::path($this->app);
+
+        $tenant->makeCurrent();
+
+        try {
+            /** @var array{ran: int, pending: int, repository: bool} $status */
+            $status = $migrator->usingConnection(
+                TenantConnection::NAME,
+                static function () use ($migrator, $path): array {
+                    $files = array_keys($migrator->getMigrationFiles([$path]));
+
+                    if (! $migrator->repositoryExists()) {
+                        return ['ran' => 0, 'pending' => count($files), 'repository' => false];
+                    }
+
+                    $batches = $migrator->getRepository()->getMigrationBatches();
+
+                    $ran = 0;
+
+                    foreach ($files as $name) {
+                        if (array_key_exists($name, $batches)) {
+                            $ran++;
+                        }
+                    }
+
+                    return ['ran' => $ran, 'pending' => count($files) - $ran, 'repository' => true];
+                },
+            );
+
+            return $status;
         } finally {
             $tenant->forget();
         }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Support;
 
+use Closure;
 use RuntimeException;
 use Tests\Isolation\CreatesIsolatedTenants;
 
@@ -101,7 +102,42 @@ final class TestTenantDatabases
      */
     private static array $abandoned = [];
 
+    /**
+     * Where {@see self::abandon()} writes, when a test has asked to capture it.
+     *
+     * Null is the real behaviour and the default: a line on STDERR, which is
+     * what makes a genuine give-up visible in a run and in CI logs. The one
+     * test that drives the retry cap on purpose (`TestTenantDatabaseTeardownTest`)
+     * swaps a closure in and asserts on what it captured, so a green run prints
+     * nothing — the message is still produced, still asserted, and still goes to
+     * STDERR for every caller that has not swapped it.
+     *
+     * Reset in `Tests\TestCase::tearDown()`, so a test that swaps it cannot
+     * silence the next test's teardown.
+     *
+     * @var (Closure(string): void)|null
+     */
+    private static ?Closure $writer = null;
+
     private function __construct() {}
+
+    /**
+     * Capture the give-up line instead of writing it to STDERR.
+     *
+     * @param  Closure(string): void  $writer
+     */
+    public static function writeWith(Closure $writer): void
+    {
+        self::$writer = $writer;
+    }
+
+    /**
+     * Put the give-up line back on STDERR.
+     */
+    public static function resetWriter(): void
+    {
+        self::$writer = null;
+    }
 
     /**
      * Remember a name this process allocated or created.
@@ -164,19 +200,47 @@ final class TestTenantDatabases
      * what it tested). So the line goes to STDERR, where it appears in the run
      * output and in CI logs, and the name goes on {@see self::abandoned()} for a
      * test to assert on.
+     *
+     * The destination is swappable ({@see self::writeWith()}) so the test that
+     * drives the retry cap on purpose does not print a give-up line in every
+     * green run. Nothing else swaps it, and the default is STDERR.
      */
     public static function abandon(string $database, int $attempts, string $reason): void
     {
         self::forget($database);
         self::$abandoned[] = $database;
 
-        fwrite(STDERR, sprintf(
+        $line = sprintf(
             "\nOTS test teardown: giving up on dropping database [%s] after %d failed attempts. MySQL or the "
             ."connection said: %s. Drop it by hand — see scripts/clean-test-databases.ps1.\n",
             $database,
             $attempts,
             $reason,
-        ));
+        );
+
+        self::write($line);
+    }
+
+    /**
+     * Write one teardown line where give-up lines go: STDERR, unless a test has
+     * swapped the destination.
+     *
+     * Public because {@see TestTenantAccounts} gives up on an account the same
+     * way this gives up on a database, and both must obey one destination rule —
+     * otherwise swapping the writer in a test would silence one and not the
+     * other.
+     */
+    public static function write(string $line): void
+    {
+        $writer = self::$writer;
+
+        if ($writer === null) {
+            fwrite(STDERR, $line);
+
+            return;
+        }
+
+        $writer($line);
     }
 
     /**

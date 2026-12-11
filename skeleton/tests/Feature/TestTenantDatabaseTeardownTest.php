@@ -302,6 +302,16 @@ it('records a database from the statement that created it, and records nothing e
 it('gives up on a database it cannot drop, and does not do it silently', function (): void {
     TestTenantDatabases::reset();
 
+    // The give-up line is captured rather than written to STDERR, so a green run
+    // of this suite prints nothing while the message itself is still asserted
+    // (task T12). Tests\TestCase::tearDown() puts the destination back, and
+    // every caller that has not swapped it still writes to STDERR.
+    $written = [];
+
+    TestTenantDatabases::writeWith(static function (string $line) use (&$written): void {
+        $written[] = $line;
+    });
+
     // A name, and no database: this test is about the bookkeeping, and the drop
     // never reaches MySQL.
     $database = $this->expectedDatabase();
@@ -315,21 +325,45 @@ it('gives up on a database it cannot drop, and does not do it silently', functio
     $this->dropTestTenantDatabases();
 
     expect(TestTenantDatabases::names())->toBe([$database])
-        ->and(TestTenantDatabases::abandoned())->toBe([]);
+        ->and(TestTenantDatabases::abandoned())->toBe([])
+        ->and($written)->toBe([]);
 
     $this->dropTestTenantDatabases();
 
     expect(TestTenantDatabases::names())->toBe([$database])
-        ->and(TestTenantDatabases::abandoned())->toBe([]);
+        ->and(TestTenantDatabases::abandoned())->toBe([])
+        ->and($written)->toBe([]);
 
     // The third failure is the last. The name is given up on, and the giving up
-    // is recorded here as well as written to STDERR — never thrown, which would
-    // replace the result of whatever test's teardown it happened in.
+    // is recorded here as well as written where give-up lines go — never thrown,
+    // which would replace the result of whatever test's teardown it happened in.
     $this->dropTestTenantDatabases();
 
     expect(TestTenantDatabases::names())->toBe([])
         ->and(TestTenantDatabases::abandoned())->toBe([$database])
-        ->and(TestTenantDatabases::MAX_DROP_ATTEMPTS)->toBe(3);
+        ->and(TestTenantDatabases::MAX_DROP_ATTEMPTS)->toBe(3)
+        ->and($written)->toHaveCount(1);
+
+    expect($written[0])
+        ->toContain('giving up on dropping database ['.$database.']')
+        ->toContain('after 3 failed attempts')
+        ->toContain('scripts/clean-test-databases.ps1');
+});
+
+it('leaves the give-up line on STDERR for every caller that has not captured it', function (): void {
+    // The capture above must be a test-only swap and not the behaviour a real
+    // leak gets, so the default destination is asserted on the state rather than
+    // by provoking a write: provoking one here would print the very line task
+    // T12 removed from a green run.
+    TestTenantDatabases::writeWith(static function (string $line): void {
+        // Never called. Swapped only so the reset below has something to undo.
+    });
+
+    TestTenantDatabases::resetWriter();
+
+    $writer = new ReflectionProperty(TestTenantDatabases::class, 'writer');
+
+    expect($writer->getValue())->toBeNull();
 });
 
 it('refuses to track a name it could never drop', function (): void {

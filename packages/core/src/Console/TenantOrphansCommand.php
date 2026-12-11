@@ -124,7 +124,7 @@ final class TenantOrphansCommand extends Command
             return self::INCOMPLETE;
         }
 
-        $migrationsTable = self::migrationsTable($config);
+        $migrationsTable = self::migrationsTableIn($config);
 
         if ($migrationsTable === null) {
             $this->components->error(
@@ -142,12 +142,10 @@ final class TenantOrphansCommand extends Command
             $schemas = $inventory->schemas();
             $tables = $inventory->tablesBySchema($like);
         } catch (RuntimeException $exception) {
-            // One catch, because Illuminate's QueryException is itself a
-            // RuntimeException (through PDOException). Which of the two it is
-            // decides whether the message may be shown: a QueryException
-            // carries the statement and its bindings and is only ever reported,
-            // while the ProvisioningConnection refusal is a sentence written
-            // for the operator and is the one worth reading.
+            // One catch, because the configuration refusal and the driver
+            // failure both arrive as a RuntimeException: `ProvisioningConnection`
+            // throws a plain one, and `QueryException` and `PDOException` are
+            // both subclasses of it.
             report($exception);
 
             $this->components->error(sprintf(
@@ -158,7 +156,16 @@ final class TenantOrphansCommand extends Command
                 ProvisioningConnection::NAME,
             ));
 
-            if (! $exception instanceof QueryException) {
+            // Exact class, not `instanceof`. The only message worth reading here
+            // is the `ProvisioningConnection` refusal, which is a sentence this
+            // framework wrote for an operator and carries no value from
+            // anywhere; and that class throws a plain `RuntimeException`. An
+            // `instanceof` test would admit every subclass of it — including
+            // `PDOException`, whose driver message can carry the host and the
+            // account name, and `QueryException`, which carries the statement
+            // and its bindings (`AGENTS.md` rules 11 and 12). Anything else goes
+            // to the application log through `report()` above and nowhere else.
+            if ($exception::class === RuntimeException::class) {
                 $this->line($exception->getMessage());
             }
 
@@ -246,9 +253,13 @@ final class TenantOrphansCommand extends Command
      * context column is encrypted data (decision 0016) and the rest of it stays
      * where it is.
      *
+     * Shared with `ots:tenant-status` (task T12), which composes the same
+     * `OrphanReport` and must not answer this question a second way. Internal
+     * to core either way (decision 0014 section 3).
+     *
      * @return Closure(int): string
      */
-    private static function auditEvidence(): Closure
+    public static function auditEvidence(): Closure
     {
         return static function (int $tenantId): string {
             try {
@@ -280,8 +291,11 @@ final class TenantOrphansCommand extends Command
      * own `MigrationServiceProvider` resolves it, so this command and the
      * migrator cannot disagree about which table proves a tenant was migrated.
      * Never a literal.
+     *
+     * Shared with `ots:tenant-status` (task T12) for the same reason
+     * {@see self::auditEvidence()} is.
      */
-    private static function migrationsTable(Repository $config): ?string
+    public static function migrationsTableIn(Repository $config): ?string
     {
         $migrations = $config->get('database.migrations');
 
