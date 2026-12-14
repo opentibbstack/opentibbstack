@@ -32,4 +32,4 @@ Date: 2026-11-15
 ## Consequences
 
 - The landlord database is a high-value target and gets the same encryption rules as tenant data.
-- The package used for roles and permissions is chosen in Phase 2 by proposal.
+- The package used for roles and permissions is chosen in Phase 2 by proposal. Decided: no package, see decision 0018.
