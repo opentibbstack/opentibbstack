@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
+use OpenTibbStack\Core\Enums\AccountType;
 use OpenTibbStack\Core\Identity\EmailAddress;
 use Spatie\Multitenancy\Models\Concerns\UsesLandlordConnection;
 
@@ -42,10 +43,33 @@ use Spatie\Multitenancy\Models\Concerns\UsesLandlordConnection;
  *
  * Task T1 ships the schema and the models. There is no sign-in, no password
  * verification, no MFA, no session and no tenant-admission check: nothing reads
- * a membership row to permit or refuse anything, and nothing writes one. The
- * account type is task T2, time-based codes T12, passkeys T13, MFA enforcement
- * T14 and suspension T15, each adding its own columns in its own migration
- * (AGENTS.md rules 1 and 23).
+ * a membership row to permit or refuse anything, and nothing writes one. Task
+ * T2 adds the account type below; time-based codes are T12, passkeys T13, MFA
+ * enforcement T14 and suspension T15, each adding its own columns in its own
+ * migration (AGENTS.md rules 1 and 23).
+ *
+ * ## The account type is a fact on record, not a decision
+ *
+ * `account_type` says how this account signs in and nothing about what it may
+ * do (decision 0004: "Account type decides how someone signs in. Role decides
+ * what they can do. Never use one as a shortcut for the other"). Nothing in
+ * task T2 reads it to permit or refuse anything: the refusal of patient and
+ * third-party accounts at sign-in is task T9, and MFA enforcement for practice
+ * users and platform admins is task T14. Both decide on the server, in one
+ * place, which is why `AccountType` carries no predicate for either.
+ *
+ * Nothing writes it either. The column is a short string, NOT NULL with no
+ * default, so the database refuses a write that omits the type — but any string
+ * that fits is accepted. The cast below is what closes the set: a value
+ * `AccountType` does not name cannot be written through this model, and a row
+ * that somehow holds one fails closed when it is read back. A hand-written row
+ * can still carry an unknown value, which is a known gap rather than a
+ * guarantee, and `AccountTypeColumnTest` proves it as one. Task T2a ships the
+ * first writer and treats the type as **set-once**:
+ * it is written with the row and never updated. Changing an account type is not
+ * a supported operation in Phase 2 — a patient becoming a practice user is a
+ * privilege change in substance and needs its own audit action, its own
+ * re-authentication and a decision about the records the old type reached.
  *
  * ## The email address is encrypted data
  *
@@ -80,6 +104,7 @@ use Spatie\Multitenancy\Models\Concerns\UsesLandlordConnection;
  * @property int $id
  * @property string $email normalised on write; see EmailAddress
  * @property string|null $password a hash from the framework Hash facade, never a password
+ * @property AccountType $account_type how this account signs in; set once, never changed
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
@@ -136,6 +161,31 @@ class Identity extends Model implements Authenticatable
     protected $hidden = [
         'password',
     ];
+
+    /**
+     * The account type is read back as the enum, never as a loose string.
+     *
+     * The cast is the only thing that closes the vocabulary: a value the enum
+     * does not name cannot be set on the model and cannot be read off a row. The
+     * column itself is a short string and accepts any value that fits, so a
+     * hand-written row, a seeder or a future procedural page can store a type
+     * the platform does not name. It will fail closed the first time this model
+     * reads it, which is the honest extent of the guarantee.
+     *
+     * A database-level closed set was built first, as a MySQL `ENUM`, and
+     * rejected: MySQL gives a NOT NULL `ENUM` an implicit default of its first
+     * value, so an insert that omitted the column silently stored the most
+     * privileged type instead of being refused. The migration records the
+     * measurement.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'account_type' => AccountType::class,
+        ];
+    }
 
     /**
      * No "remember me" column exists, and an empty name is how Laravel is told

@@ -6,6 +6,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Enums\AccountType;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use Tests\Support\LandlordSchemaState;
 use Tests\Support\OpenLandlordTransaction;
@@ -41,6 +42,9 @@ function t0cWriteSentinel(): void
     DB::connection(LandlordMigrations::CONNECTION)->table(Identity::TABLE)->insert([
         'email' => T0C_SENTINEL,
         'password' => null,
+        // NOT NULL with no default since task T2, so the sentinel has to name a
+        // type. Which one is irrelevant here: the row exists to be looked for.
+        'account_type' => AccountType::PracticeUser->value,
         'created_at' => now(),
         'updated_at' => now(),
     ]);

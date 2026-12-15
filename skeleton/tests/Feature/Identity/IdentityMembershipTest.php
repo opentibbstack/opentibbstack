@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Enums\AccountType;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use OpenTibbStack\Core\Models\Landlord\IdentityTenant;
@@ -55,12 +56,16 @@ function p2t1TenantRow(string $subdomain): int
 
 /**
  * One identity row, with no model and no normalisation.
+ *
+ * `account_type` is named because task T2 made the column NOT NULL with no
+ * default: an insert that omits it is refused by the database.
  */
 function p2t1MemberIdentityRow(string $email): int
 {
     return (int) DB::connection(LandlordMigrations::CONNECTION)->table(Identity::TABLE)->insertGetId([
         'email' => $email,
         'password' => null,
+        'account_type' => AccountType::PracticeUser->value,
         'created_at' => now(),
         'updated_at' => now(),
     ]);

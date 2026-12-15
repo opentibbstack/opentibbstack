@@ -6,6 +6,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Enums\AccountType;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use Tests\Support\RollsBackLandlordRows;
 
@@ -40,12 +41,19 @@ uses(RollsBackLandlordRows::class);
 
 /**
  * Insert one identity row, with no model and no normalisation.
+ *
+ * `account_type` is named because task T2 made the column NOT NULL with no
+ * default, so an insert that omits it is refused by the database. It is the
+ * least-privileged of the four types that signs in at all, and unlike the
+ * address beside it the value is tier C and safe in a committed fixture
+ * (AGENTS.md rule 11).
  */
 function p2t1IdentityRow(string $email): void
 {
     DB::connection(LandlordMigrations::CONNECTION)->table(Identity::TABLE)->insert([
         'email' => $email,
         'password' => null,
+        'account_type' => AccountType::PracticeUser->value,
         'created_at' => now(),
         'updated_at' => now(),
     ]);

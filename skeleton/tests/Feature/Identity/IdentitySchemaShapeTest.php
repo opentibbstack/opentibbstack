@@ -9,18 +9,21 @@ use OpenTibbStack\Core\Models\Landlord\IdentityTenant;
 use Tests\Support\MigratesLandlordOnce;
 
 /*
- * The shape of the identity and membership tables (Phase 2 deliverable 1,
- * decisions 0004, 0008 and 0017, task T1).
+ * The shape of the identity and membership tables (Phase 2 deliverables 1 and 2,
+ * decisions 0004, 0008 and 0017, tasks T1 and T2).
  *
  * Split out of IdentityEmailUniquenessTest and IdentityMembershipTest by task
  * P2-T0c, with every assertion and every comment carried over unchanged. These
  * tests read the schema and write nothing — no row, no audit entry, not even a
  * temporary table — so they need the schema to exist and need nothing undone
  * afterwards. They are the one case {@see MigratesLandlordOnce} is for: the
- * landlord schema is built once for the whole process and these ten tests add
+ * landlord schema is built once for the whole process and these tests add
  * nothing to the bill.
  *
- * A test that writes a row belongs in the file it came from, not here.
+ * A test that writes a row belongs in the file it came from, not here. Task T2
+ * added one, for the account-type column's declaration; what that declaration
+ * makes the database do, and what it does not, is proved against real inserts in
+ * AccountTypeColumnTest.
  */
 
 uses(MigratesLandlordOnce::class);
@@ -31,9 +34,13 @@ it('creates the identities table on the landlord connection', function (): void 
 
 it('builds every column an identity needs, and no others', function (): void {
     // The absences are the point as much as the presences: no name, no remember
-    // token, no account type, no MFA column and no verification timestamp. Each
-    // belongs to a later task and arrives in its own migration (AGENTS.md rules
-    // 1 and 23), so whoever adds one changes this list and has to say why.
+    // token, no MFA column and no verification timestamp. Each belongs to a
+    // later task and arrives in its own migration (AGENTS.md rules 1 and 23), so
+    // whoever adds one changes this list and has to say why.
+    //
+    // `account_type` was one of those absences until task T2, which added it in
+    // its own migration as deliverable 2 asks. It sits after `password` because
+    // that is where the migration puts it, and the comparison is ordered.
     $types = array_column(
         Schema::connection(LandlordMigrations::CONNECTION)->getColumns(Identity::TABLE),
         'type_name',
@@ -44,6 +51,7 @@ it('builds every column an identity needs, and no others', function (): void {
         'id' => 'bigint',
         'email' => 'varchar',
         'password' => 'varchar',
+        'account_type' => 'varchar',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
     ]);
@@ -63,12 +71,34 @@ it('indexes the email once, over the whole value', function (): void {
     // of Phase 2 and no second index. AGENTS.md rule 13 forbids a prefix,
     // partial or functional index on a column that reveals a name, now and
     // after Phase 3 replaces this index with a hashed one.
+    //
+    // The absence of an index on `account_type` is deliberate (task T2): four
+    // values over the whole platform give no selectivity, and nothing in Phase 2
+    // queries by type, unlike tenants.state, which tenant iteration reads. The
+    // column holds no personal data, so rule 13 does not forbid one — a later
+    // index is a deliberate change in the phase that has the query, and it
+    // changes this list.
     $indexes = collect(Schema::connection(LandlordMigrations::CONNECTION)->getIndexes(Identity::TABLE))
         ->mapWithKeys(static fn (array $index): array => [implode(',', $index['columns']) => $index]);
 
     expect($indexes->keys()->sort()->values()->all())->toBe(['email', 'id'])
         ->and($indexes['email']['unique'])->toBeTrue()
         ->and($indexes['email']['primary'])->toBeFalse();
+});
+
+it('declares the account type NOT NULL with no default', function (): void {
+    // The reason tenants.state has no default either: a half-built account must
+    // not land as whichever type a default named. With strict mode on the
+    // landlord connection (config/database.php) this is what makes the database
+    // refuse an insert that omits the column — asserted against a real insert in
+    // AccountTypeColumnTest. This test asserts the declaration behind it.
+    $column = collect(Schema::connection(LandlordMigrations::CONNECTION)->getColumns(Identity::TABLE))
+        ->firstWhere('name', 'account_type');
+
+    expect($column)->not->toBeNull()
+        ->and($column['nullable'])->toBeFalse()
+        ->and($column['default'])->toBeNull()
+        ->and($column['type'])->toBe('varchar(16)');
 });
 
 it('has no foreign keys', function (): void {
