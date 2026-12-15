@@ -21,6 +21,7 @@ use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Audit\ActorResolver;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\OsUser;
+use OpenTibbStack\Core\Console\AddIdentityMembershipCommand;
 use OpenTibbStack\Core\Console\BlockedLaravelDatabaseCommand;
 use OpenTibbStack\Core\Console\CreateIdentityCommand;
 use OpenTibbStack\Core\Console\CreateTenantCommand;
@@ -161,6 +162,7 @@ final class CoreServiceProvider extends ServiceProvider
             TenantStatusCommand::class,
             SetTenantStateCommand::class,
             CreateIdentityCommand::class,
+            AddIdentityMembershipCommand::class,
         ]);
 
         // Laravel's own database commands are replaced rather than hidden, so

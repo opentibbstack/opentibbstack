@@ -1413,13 +1413,73 @@ in Phase 4. Changing an account type is a privilege change in substance (decisio
 needs its own audit action, its own re-authentication and a decision about the records the
 old type reached, none of which exist in Phase 2.
 
+### Adding a membership
+
+```bash
+php artisan ots:add-identity-membership alpha 4
+php artisan ots:add-identity-membership alpha      # asks for the email address instead
+```
+
+A membership says that one identity may enter one practice. It does **not** say what they
+may do there: roles and permissions live in that practice's own database (decision 0018), and
+this command grants none. Account type decides how someone signs in, role decides what they
+can do, and neither is a shortcut for the other (decision 0004).
+
+The tenant is the first argument and is resolved through the same selector every per-tenant
+command uses: `id` or `subdomain` and nothing else, whatever its state. The practice name is
+never matched and never printed (decision 0015).
+
+**The identity is named by id, or by a prompted email address.** The second argument is an
+`id`. Omit it and the command asks for the address instead, because `identities.email` is
+classified `encrypted + searchable` (decision 0017) and a command-line value is written to the
+shell history and is visible in the process list. The address runs the same checks, in the
+same order, that `ots:create-identity` runs, from the same pure function, and is never echoed
+back. Only the prompt path needs an interactive terminal: a run that passes the identity id
+works under `--no-interaction`, which is what automation and a runbook use. (The argument
+order is `tenant` then `identity` because Symfony refuses a required argument declared after
+an optional one.)
+
+**Which practices may be given a new member.** `active` and `read-only` only. A practice in
+read-only is never cut off from its own records (decision 0008) and somebody has to be able to
+read them. `suspended` is a notice page with no logins and `exited` admits nothing but the
+platform admin's exit tools, so both are refused.
+
+**The state is read under a row lock, inside the transaction.** The command resolves a tenant,
+may then prompt for an address, and only then opens the transaction — so another operator can
+have suspended that practice in between. The writer reads the tenant's row again by id with
+`FOR UPDATE` and decides from that read: nothing the command read earlier decides anything. A
+row that has been deleted in the meantime is refused as `tenant_absent`.
+
+**What is printed.** The membership id, the identity id, the tenant id and its subdomain.
+**Never the address**, in a success line or in a refusal. A duplicate pair is reported by the
+existing membership's `id`; an identity that does not exist is reported by the id that was
+asked for, and on the prompt path by nothing at all.
+
+**No pre-check.** A duplicate pair is refused by the unique index over
+`(identity_id, tenant_id)` and a missing identity by the foreign key, both after the attempt
+rather than by a read before it — the reading `ots:create-identity` gives. The two are told
+apart by the driver error number (1062 against 1452), never by the SQLSTATE, which is 23000
+for both. Because the tenant row has been read and locked inside the same transaction, a 1452
+can only be the identity side of the row.
+
+**What is audited.** `identity_membership.added`, inside the same landlord transaction as the
+insert, so neither lands without the other. Every refusal that got as far as a lookup or an
+attempt writes `identity_membership.add_refused`, outside the transaction that has just rolled
+back and tolerating its own failure; one that reached nothing — an unknown tenant, an argument
+that is not an id, an address that failed the checks, a non-interactive run with no identity
+argument — writes nothing, because nothing happened to record. `subject_id` is the membership
+row id, null on a refusal; `tenant_id` is the tenant, because unlike an identity a membership
+*is* about one practice; the context carries the identity id and, on a refusal, one of
+`duplicate_membership`, `identity_absent`, `tenant_absent`, `tenant_state` or `write_failed`.
+No entry carries an address in any column, encrypted or plain.
+
 ### What is not built yet
 
-No membership. `ots:create-identity` creates an identity that belongs to no practice; the
-command that adds a membership is the next task. There is also no membership removal, no
-account-type change, no suspension, no password reset, no MFA and no sign-in, and both
-foreign keys on `identity_tenant` restrict on delete, so nothing can quietly remove the
-record of who had access.
+No membership removal, no account-type change, no suspension, no password reset, no MFA and
+no sign-in. Both foreign keys on `identity_tenant` restrict on delete, so nothing can quietly
+remove the record of who had access: what happens to that record when a practice is deleted is
+a question Phase 8 answers in writing. Per-tenant suspension is task T15 and adds a column to
+the membership row rather than deleting it.
 
 ## Wildcard subdomains
 
@@ -1572,6 +1632,7 @@ Run all of these from `skeleton/`.
 | `php artisan ots:tenant-status` | report each tenant's state, whether its schema is current, and what is orphaned. Repairs nothing (see Tenant status above) |
 | `php artisan ots:set-tenant-state <tenant> <state>` | move one tenant to another lifecycle state, with a reason, audited centrally (see Changing a tenant's state above) |
 | `php artisan ots:create-identity <type>` | create a central identity with no password and no membership, audited centrally (see Creating an identity above) |
+| `php artisan ots:add-identity-membership <tenant> [identity]` | give one identity access to one practice, audited centrally (see Adding a membership above) |
 | `php artisan …` | any Artisan command |
 
 `composer check` is the gate. Run it before reporting any task as done, and paste its real
