@@ -1,6 +1,6 @@
 # 0016 — Audit actor labels, and which key wrote an audit row
 
-Status: Draft for Max
+Status: Agreed
 Date: 2026-12-04
 Affects: 0005, 0007
 
