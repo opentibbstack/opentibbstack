@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\DB;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Enums\AccountType;
 use OpenTibbStack\Core\Identity\EmailAddress;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use Tests\Support\RollsBackLandlordRows;
@@ -35,12 +36,20 @@ uses(RollsBackLandlordRows::class);
  * assignable, because task T1 ships no write path and the task that ships one
  * opens exactly what it needs. Attributes still pass through the mutator, which
  * is what is under test.
+ *
+ * `account_type` is set because task T2 made the column NOT NULL with no
+ * default, so a save that omits it is refused by the database. It is passed as
+ * the enum case rather than its backed value, because the model casts the
+ * attribute and this file writes through the model.
  */
 function p2t1SavedIdentity(string $email): Identity
 {
     $identity = new Identity;
 
-    $identity->forceFill(['email' => $email])->save();
+    $identity->forceFill([
+        'email' => $email,
+        'account_type' => AccountType::PracticeUser,
+    ])->save();
 
     return $identity;
 }
