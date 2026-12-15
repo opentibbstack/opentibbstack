@@ -13,7 +13,7 @@ use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\OrphanReport;
 use OpenTibbStack\Core\Tenancy\TenantNames;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * `ots:tenant-orphans` against the real MySQL server, without creating a single
@@ -47,7 +47,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * rather than skipping or quietly choosing another id.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * The naming convention this run uses, from the container, so the test and the

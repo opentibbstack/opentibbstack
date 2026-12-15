@@ -8,7 +8,7 @@ use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\MissingTable;
 use OpenTibbStack\Core\Audit\OsUser;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * The one database failure an audit write may tolerate (task T-A2).
@@ -24,7 +24,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * produce on demand.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * An audit log whose entries are aimed at a given table.

@@ -8,7 +8,7 @@ use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Exceptions\AuditIsAppendOnly;
 use OpenTibbStack\Core\Exceptions\StatementRefused;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * The audit log is append-only (AGENTS.md rule 20, task T-A2).
@@ -24,14 +24,14 @@ use Tests\Support\RefreshesLandlordDatabase;
  * throws after writing is not a refusal.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * How many entries have been written since the test began.
  *
  * The harness rebuilds the schema by running ots:migrate-landlord, which audits
  * itself, so there is always one entry in the table before a test starts and no
- * way to remove it (see RefreshesLandlordDatabase::$landlordAuditBaseline).
+ * way to remove it (see RollsBackLandlordRows::$landlordAuditBaseline).
  */
 function entriesAfter(int $baseline): int
 {

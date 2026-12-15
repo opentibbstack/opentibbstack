@@ -21,8 +21,8 @@ use OpenTibbStack\Core\Tenancy\TenantStatusRow;
 use Spatie\Multitenancy\Contracts\IsTenant;
 use Spatie\Multitenancy\Models\Tenant as VendorTenant;
 use Tests\Support\ClearsMigrationLocks;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\RequiresRedis;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * `ots:tenant-status` against the real MySQL server, without creating a single
@@ -49,7 +49,7 @@ use Tests\Support\RequiresRedis;
  * of its own.
  */
 
-uses(RefreshesLandlordDatabase::class, ClearsMigrationLocks::class, RequiresRedis::class);
+uses(RollsBackLandlordRows::class, ClearsMigrationLocks::class, RequiresRedis::class);
 
 /**
  * The practice name every row here is written with. Distinctive on purpose: it
@@ -162,7 +162,7 @@ function t12LineFor(array $report, int $id): array
  * The audit entries written after one point, so a baseline can be taken before
  * a run.
  *
- * `RefreshesLandlordDatabase` runs `ots:migrate-landlord` in every setUp, and
+ * `RollsBackLandlordRows` runs `ots:migrate-landlord` in every setUp, and
  * that writes audit entries of its own, so "no entry" is only ever "no new
  * entry" here. The same baseline `SetTenantStateCommandTest` takes.
  */

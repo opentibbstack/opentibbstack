@@ -8,7 +8,7 @@ use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenantIteration;
 use OpenTibbStack\Core\Tenancy\TenantIterationResult;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * Running work for each of several tenants (Phase 1 deliverable 6, task T9).
@@ -26,7 +26,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * so nothing is provisioned and no database is left behind.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 function iterationTenant(string $subdomain, TenantState $state = TenantState::Active): Tenant
 {

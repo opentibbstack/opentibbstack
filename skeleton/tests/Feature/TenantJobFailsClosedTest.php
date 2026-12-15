@@ -15,8 +15,8 @@ use OpenTibbStack\Core\Tenancy\TenantQueue;
 use Tests\Support\Jobs\CentralProbeJob;
 use Tests\Support\Jobs\TenantProbeJob;
 use Tests\Support\QueuesTenantJobs;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\RequiresRedis;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * A queued job that cannot run as its own tenant fails, and is recorded
@@ -38,7 +38,7 @@ use Tests\Support\RequiresRedis;
  * practice's work would vanish with one line in a worker log.
  */
 
-uses(RefreshesLandlordDatabase::class, RequiresRedis::class, QueuesTenantJobs::class);
+uses(RollsBackLandlordRows::class, RequiresRedis::class, QueuesTenantJobs::class);
 
 beforeEach(function (): void {
     $this->requireRedis();

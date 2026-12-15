@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\Artisan;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use Tests\Support\Console\ProbeForEachTenantCommand;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * Scheduled work that runs once per tenant (Phase 1 deliverable 6, task T9).
@@ -23,7 +23,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * scheduler, and schedules nothing.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 function scheduleTenant(string $subdomain, TenantState $state = TenantState::Active): Tenant
 {

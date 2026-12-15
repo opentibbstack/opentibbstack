@@ -9,7 +9,7 @@ use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use Spatie\Multitenancy\Contracts\IsTenant;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * The OTS landlord tenant model (Phase 1 task T3).
@@ -19,7 +19,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * the password once read back through the cast.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * The password used throughout. Development data is fake; this is not a

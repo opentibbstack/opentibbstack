@@ -10,7 +10,7 @@ use OpenTibbStack\Core\Enums\TenantStateChangeRefusal;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\ChangeTenantState;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * ots:set-tenant-state, the platform-admin command that changes a tenant's
@@ -28,7 +28,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * recognises them as a throwaway tenant it should touch.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 afterEach(function (): void {
     Tenant::forgetCurrent();

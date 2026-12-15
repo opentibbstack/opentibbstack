@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\Route;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * The neutral not-found page (Phase 1 deliverable 2, task T5).
@@ -17,7 +17,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * those three a platform's practice list can be enumerated.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * Every host that must produce the same bytes, one per cause.
