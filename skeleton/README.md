@@ -1338,6 +1338,89 @@ is the code that holds a landlord tenant record and a tenant model together. The
 exemption is a namespace prefix, so classes added below it are covered and nothing
 outside it is.
 
+## Identities
+
+One person is one row in the landlord `identities` table, for the whole platform
+(decision 0004). That row holds a login, a credential and an account type; which practices
+the person may enter is a membership row beside it, and what they may *do* inside one is
+held in that practice's own database (decision 0018).
+
+### Creating an identity
+
+```bash
+php artisan ots:create-identity practice-user
+```
+
+The account type is the one argument, and it is required. The four are `platform-admin`,
+`practice-user`, `patient` and `third-party` — hyphenated, as the column stores them, not
+spaced as the prose writes them. Anything else is refused with the four listed, and nothing
+is created.
+
+**The email address is prompted for, never passed as an argument.** `identities.email` is
+classified `encrypted + searchable` (decision 0017), and a command-line value is written to
+the shell history file and is visible in the process list to every account on the machine.
+So the command asks for it, and refuses to run under `--no-interaction` — the same trade
+`ots:create-tenant` makes for the practice name.
+
+**What is printed.** The new identity's `id` and its account type. **Never the address**, in
+a success line or in a refusal: a terminal is scrollback and CI output, which is the kind of
+place `AGENTS.md` rule 11 names. A duplicate is reported by the existing row's `id`, and the
+only measurement ever shown about a refused address is its length.
+
+**What is audited.** `identity.created`, inside the same landlord transaction as the insert,
+so neither lands without the other: an audit entry that cannot be written takes the identity
+with it. A refusal that reached the database writes `identity.create_refused`, outside the
+transaction that has just rolled back. A refusal that reached nothing — an address that
+failed the checks below, an account type that does not exist — writes nothing, because
+nothing happened to record. No entry carries an address in any column, encrypted or plain:
+`subject_id` is the row id, `tenant_id` is null because an identity belongs to the platform
+and not to a practice, and the context holds the account type and the fixed slug `none` for
+the credential.
+
+**What an address must be.** Checked before anything is written, in this order, because each
+check protects the one after it:
+
+| Refused | Why it is checked where it is |
+| --- | --- |
+| not valid UTF-8 | `mb_strtolower()` substitutes bytes rather than failing, so normalising first would store an address nobody typed |
+| any whitespace or control character | `trim()` strips ASCII whitespace only: U+00A0, U+3000 and the zero-width characters survive it and are invisible in a terminal, which under a unique index is a second account for one person |
+| longer than 254 characters | the column, and RFC 5321's limit on a forward path. Counted *after* normalisation, because lowercasing can change the count |
+| not the shape of an email address | `FILTER_VALIDATE_EMAIL`, which is what Laravel's own `email` rule uses |
+
+Surrounding ASCII whitespace is trimmed rather than refused, and the address is folded to
+lower case. Dots and `+tags` are **not** folded: they are one provider's routing convention,
+and folding them would merge two people onto one account (decision 0017).
+
+**ASCII addresses only, in Phase 2.** `FILTER_VALIDATE_EMAIL` knows nothing of SMTPUTF8 or
+punycode, so an internationalised local part (`müller@example.test`) or an internationalised
+domain in its Unicode form is refused. This is a recorded limit and not a defect: a practice
+whose staff hold such addresses cannot be given accounts under their real address yet.
+Lifting it means punycode conversion or a validator of our own, and both change what the
+Phase 3 keyed hash folds, which is decision 0017's territory.
+
+**No password, and no sign-in.** Every identity is created with a null password, which the
+column is nullable for: an account that has been invited but has not set one is
+unauthenticatable by password, and that is the correct state. Central sign-in is task T9,
+and so is the only path that may give an existing identity a first password. Until then an
+identity created here cannot sign in, because there is nothing to sign in to.
+
+**The account type is set once.** It is written with the row and never changed. The model
+refuses a change on its `updating` event and again in `performUpdate()`, which also covers
+`saveQuietly()` and `updateQuietly()` — those run inside `withoutEvents()` and reach no
+event. A query-builder `UPDATE` is not covered: `identities` is not a protected table and
+there is no MySQL grant to lean on until decision 0007's narrower application account arrives
+in Phase 4. Changing an account type is a privilege change in substance (decision 0004) and
+needs its own audit action, its own re-authentication and a decision about the records the
+old type reached, none of which exist in Phase 2.
+
+### What is not built yet
+
+No membership. `ots:create-identity` creates an identity that belongs to no practice; the
+command that adds a membership is the next task. There is also no membership removal, no
+account-type change, no suspension, no password reset, no MFA and no sign-in, and both
+foreign keys on `identity_tenant` restrict on delete, so nothing can quietly remove the
+record of who had access.
+
 ## Wildcard subdomains
 
 Every tenant lives on its own subdomain, and the tenant is resolved from that subdomain
@@ -1488,6 +1571,7 @@ Run all of these from `skeleton/`.
 | `php artisan ots:tenant-orphans` | report what a failed or interrupted tenant creation left behind. Repairs nothing (see Orphan detection above) |
 | `php artisan ots:tenant-status` | report each tenant's state, whether its schema is current, and what is orphaned. Repairs nothing (see Tenant status above) |
 | `php artisan ots:set-tenant-state <tenant> <state>` | move one tenant to another lifecycle state, with a reason, audited centrally (see Changing a tenant's state above) |
+| `php artisan ots:create-identity <type>` | create a central identity with no password and no membership, audited centrally (see Creating an identity above) |
 | `php artisan …` | any Artisan command |
 
 `composer check` is the gate. Run it before reporting any task as done, and paste its real

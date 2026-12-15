@@ -22,6 +22,7 @@ use OpenTibbStack\Core\Audit\ActorResolver;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\OsUser;
 use OpenTibbStack\Core\Console\BlockedLaravelDatabaseCommand;
+use OpenTibbStack\Core\Console\CreateIdentityCommand;
 use OpenTibbStack\Core\Console\CreateTenantCommand;
 use OpenTibbStack\Core\Console\MakeMigrationCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordCommand;
@@ -159,6 +160,7 @@ final class CoreServiceProvider extends ServiceProvider
             TenantOrphansCommand::class,
             TenantStatusCommand::class,
             SetTenantStateCommand::class,
+            CreateIdentityCommand::class,
         ]);
 
         // Laravel's own database commands are replaced rather than hidden, so

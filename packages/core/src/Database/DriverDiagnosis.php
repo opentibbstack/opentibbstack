@@ -109,8 +109,17 @@ final class DriverDiagnosis
      * number, the driver's message. Only the middle element is read, and only
      * when it is an integer. `QueryException` copies the array off the
      * `PDOException` underneath, so this reads the same value from either.
+     *
+     * Public since task T2a, which needs the number itself rather than the
+     * sentence. `identities` and `identity_tenant` each carry a unique index and
+     * a foreign key, and MySQL reports both as SQLSTATE 23000 — so a caller that
+     * has to tell a duplicate (1062) from a missing parent row (1452) cannot do
+     * it on the SQLSTATE, and must not do it on the driver's message, which for
+     * 1062 is built out of the value that collided. Reading `errorInfo` here
+     * rather than in each caller keeps the one piece of PDO knowledge in the one
+     * class that already has it.
      */
-    private static function errorNumber(Throwable $failure): ?int
+    public static function errorNumber(Throwable $failure): ?int
     {
         if (! $failure instanceof PDOException) {
             return null;

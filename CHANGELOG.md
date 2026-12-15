@@ -12,9 +12,94 @@ upgrade steps.
 
 ## [Unreleased]
 
-Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing released yet.
+Phase 0 — Foundations, signed off. Phase 1 — Tenancy, signed off 2026-12-11. Phase 2 — Accounts,
+roles and access, in progress. Nothing released yet.
 
 ### Added
+
+- **The first identity writer** (task P2-T2a). `ots:create-identity <type>` creates one central
+  identity in the landlord database, with no password and no tenant membership, and audits the
+  write. It is the first code path that ever writes the `identities` table, which task T1
+  shipped with no writer at all.
+
+  **The email address is prompted for, never passed as an argument.** `identities.email` is
+  classified `encrypted + searchable` (decision 0017), and an argument is written to the shell
+  history and visible in the process list — the same trade `ots:create-tenant` makes for the
+  practice name, and the same consequence: the command refuses `--no-interaction`. The address
+  is never echoed back, in a success line or a refusal, and **a duplicate is reported by the
+  existing row's `id`**, which is one of the two tests task T1 recorded against this task.
+
+  **No driver text ever leaves the writer.** MySQL builds its error 1062 message out of the
+  value that collided, which on this column is an email address, and T12b's binding masking
+  does not touch the driver's own reason. So a `QueryException` from this table is never
+  rendered, never attached and **never passed to `report()`** — the one place
+  `ChangeTenantState` reports one, `OpenTibbStack\Core\Identity\CreateIdentity` reports
+  `DriverDiagnosis::of()` instead. A duplicate is told from a foreign-key failure by the driver
+  error number off `errorInfo`, not by the SQLSTATE, which is 23000 for both;
+  `DriverDiagnosis::errorNumber()` is public for that.
+
+  **The row and its audit entry are one landlord transaction**, so an entry that cannot be
+  written takes the identity with it. `identity.created` carries the row id as `subject_id`, a
+  null `tenant_id` — an identity belongs to the platform and not to a practice — and a context
+  of the account type and the fixed slug `none` for the credential. `identity.create_refused`
+  is written outside the rolled-back transaction. No entry carries an address in any column,
+  encrypted or plain.
+
+  **Edge checks on the address**, in `OpenTibbStack\Core\Identity\EmailAddressInput`, a pure
+  function with no I/O: invalid UTF-8 is refused *before* normalising, because
+  `mb_strtolower()` substitutes bytes rather than failing; whitespace and control characters
+  are refused *before* normalising, because `trim()` strips ASCII whitespace only and U+00A0
+  and U+3000 are invisible in a terminal; the 254-character limit is measured *after*
+  normalising, because lowercasing can change the count; and the shape is checked last, with
+  `FILTER_VALIDATE_EMAIL`. A refusal names the reason and, for the length, the count — never
+  the value.
+
+  **ASCII addresses only, in Phase 2**, recorded rather than discovered:
+  `FILTER_VALIDATE_EMAIL` knows nothing of SMTPUTF8 or punycode, so an internationalised local
+  part or domain is refused. `skeleton/README.md` says so and a test pins it.
+
+  **The account type is set once.** `Identity` refuses a change on its `updating` event and
+  again in `performUpdate()`, which also covers `saveQuietly()` and `updateQuietly()`; both
+  throw the new published exception
+  `OpenTibbStack\Core\Exceptions\AccountTypeIsSetOnce`, which carries the row id and nothing
+  else. A query-builder `UPDATE` is not covered — `identities` is not a protected table — and
+  that gap is asserted as a gap.
+
+  `Identity` **stays totally guarded**: `$guarded = ['*']` with an empty `$fillable`, and the
+  writer fills a new row with `forceFill()` in one file. Opening `$fillable` was rejected on a
+  measurement — listing even one attribute ends the totally-guarded state, after which
+  `fill()` silently discards `account_type` instead of throwing, which is weaker than what
+  `AccountTypeColumnTest` already pins.
+
+  **One class is added to a published namespace, and only one.** `AccountTypeIsSetOnce` is in
+  `Core\Exceptions` because the published `Identity` model throws it, so an application saving
+  a model it owns can meet it and must be able to catch it by name. Everything else the task
+  adds is `CoreInternal` and sits in `Core\Identity`: `CreateIdentity`, `EmailAddressInput`,
+  `EmailAddressRefusal`, `IdentityCreationRefusal` and `IdentityCreationRefused`. Nothing
+  outside core can reach the writer that throws the last of those, so publishing it would have
+  frozen a Phase 2 shape for identity creation as versioned surface for no caller.
+
+  No migration. No membership, no account-type change, no suspension, no password reset, no
+  MFA and no sign-in: an identity created here cannot sign in until task T9 ships central
+  sign-in and a way to set a first password.
+
+- **The account type on the central identity** (task P2-T2). A `varchar(16)` `account_type`
+  column on `identities`, NOT NULL with no default, holding the four types decision 0004 names
+  through the new published `OpenTibbStack\Core\Enums\AccountType` cast; a MySQL `ENUM` was
+  built first and rejected, because MySQL gives a NOT NULL `ENUM` an implicit default of its
+  first value.
+
+- **The landlord test schema is migrated once per run, and each test's rows are rolled back**
+  (task P2-T0c). `Tests\Support\RollsBackLandlordRows` wraps a test in a landlord transaction
+  instead of rebuilding the schema, `MigratesLandlordOnce` and `LandlordSchemaState` build it
+  once per process, and `OpenLandlordTransaction` fails any test that loses its transaction to
+  DDL, a `DB::purge()` or a reconnect rather than letting it pass over committed rows.
+
+- **The central identity schema and its landlord models** (task P2-T1). The `identities` and
+  `identity_tenant` tables, the published `Identity` and `IdentityTenant` models on the
+  landlord connection, `OpenTibbStack\Core\Identity\EmailAddress` as the one normalisation
+  every lookup and every write folds through (decision 0017), and `config/auth.php` pointed at
+  the identity provider — with no write path, no sign-in and no admission check anywhere.
 
 - **Tenant status report** (task T12). `ots:tenant-status` prints one line per tenant: its
   state, whether its schema is current (`current`, `behind (n)`, `not migrated`, `unreachable`
@@ -707,6 +792,16 @@ Phase 0 — Foundations, signed off. Phase 1 — Tenancy, in progress. Nothing r
   `packages/` and `skeleton/tools/` and reads the expected header from `pint-header.json`.
 
 ### Fixed
+
+- **`AccountType`'s docblock described a schema that was never built** (task P2-T2a). It said
+  the `account_type` column is a MySQL `ENUM` whose value list fixes each case's position on
+  disk, and that `IdentitySchemaShapeTest` asserts that list in order — so reordering the cases
+  would silently retype every row. Neither half was true: the column is `varchar(16)`, because
+  task T2 built the `ENUM` first and rejected it on a measurement (MySQL gives a NOT NULL
+  `ENUM` an implicit default of its first value, so an insert that omitted the column stored
+  `platform-admin`), and no test asserts a value list. The warning is replaced by what is
+  actually load bearing: the column's 16-character length, which `AccountTypeColumnTest`
+  already pins against the longest value the enum names.
 
 - **The Redis boot guard accepted a queue driver the skeleton does not ship** (task T12b).
   `RedisRequirements` required `queue.connections.<default>.driver` to be `redis`, while

@@ -40,15 +40,23 @@ namespace OpenTibbStack\Core\Enums;
  * in a log line, a config key and a command argument, and a space in one of
  * those is a quoting bug waiting to happen.
  *
- * ## The order of the cases is append-only
+ * ## The order of the cases carries nothing, and the length is what is pinned
  *
- * The column is a MySQL `ENUM` whose value list is written in this order, so
- * the position of a case is stored on disk as its internal index. Reordering
- * the cases here, or removing one, silently retypes every existing row.
- * A new type is appended at the end, by a new migration, and never inserted in
- * the middle. `IdentitySchemaShapeTest` asserts the schema's value list against
- * `AccountType::cases()` in order, so a reorder fails the suite rather than
- * corrupting data.
+ * Corrected in task T2a, because what stood here was wrong in both halves. It
+ * said the column is a MySQL `ENUM` whose value list fixes each case's position
+ * on disk, and that `IdentitySchemaShapeTest` asserts that list in order.
+ * Neither is true: the column is `varchar(16)` — an `ENUM` was built first and
+ * rejected on a measurement, because MySQL gives a NOT NULL `ENUM` an implicit
+ * default of its first value and an insert that omitted the column silently
+ * stored `platform-admin` — and no test asserts a value list. So reordering the
+ * cases here retypes nothing, and the warning that it does was unfounded.
+ *
+ * What is actually load bearing is the **length**: the column holds 16
+ * characters and `AccountTypeColumnTest` asserts that the longest value this
+ * enum names still fits it. A fifth type is appended by editing this enum alone
+ * — no migration is needed unless the name is longer than the column — and a
+ * rename is a data migration plus a proposal, because the backed values are the
+ * wire format.
  *
  * ## This enum decides nothing
  *
@@ -62,10 +70,12 @@ namespace OpenTibbStack\Core\Enums;
  * (AGENTS.md rule 16). The same reasoning `TenantState` gives, for the same
  * reason.
  *
- * Nothing in task T2 reads this type to permit or refuse anything, and nothing
- * writes it: the column exists and no code path fills it. Task T2a ships the
- * first writer and treats the type as set-once — changing an account type is
- * not a supported operation in Phase 2.
+ * Nothing reads this type to permit or refuse anything. Task T2a ships the first
+ * writer, `OpenTibbStack\Core\Identity\CreateIdentity`, which takes the type
+ * explicitly from the operator and writes it once:
+ * `OpenTibbStack\Core\Models\Landlord\Identity` refuses a later change and
+ * throws `OpenTibbStack\Core\Exceptions\AccountTypeIsSetOnce`, because changing
+ * an account type is not a supported operation in Phase 2.
  */
 enum AccountType: string
 {
