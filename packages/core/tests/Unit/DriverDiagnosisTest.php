@@ -89,6 +89,21 @@ it('says so plainly when the failure carries neither', function (): void {
         ->toBe(DriverDiagnosis::NOTHING);
 });
 
+it('hands back the driver error number on its own', function (): void {
+    // Public since task T2a, which needs the number rather than the sentence:
+    // `identities` carries a unique index and a foreign key, MySQL reports both
+    // as SQLSTATE 23000, and the driver's own message for a duplicate names the
+    // value that collided — which on that table is an email address. So 1062 has
+    // to be told from 1452 on the number alone.
+    expect(DriverDiagnosis::errorNumber(diagnosisFailure('23000', 1062)))->toBe(1062)
+        ->and(DriverDiagnosis::errorNumber(diagnosisFailure('23000', 1452)))->toBe(1452);
+});
+
+it('has no driver error number to hand back when the failure is not a driver one', function (): void {
+    expect(DriverDiagnosis::errorNumber(diagnosisFailure('23000', null)))->toBeNull()
+        ->and(DriverDiagnosis::errorNumber(new RuntimeException('something else entirely')))->toBeNull();
+});
+
 it('hands back an exception that carries nothing underneath it', function (): void {
     $carrier = DriverDiagnosis::of(diagnosisFailure('23000', 1062));
 
