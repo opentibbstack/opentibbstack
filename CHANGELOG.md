@@ -17,6 +17,54 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **The first membership writer** (task P2-T2b). `ots:add-identity-membership <tenant> [identity]`
+  gives one identity access to one practice and audits the write. It is the first code path that
+  ever writes the `identity_tenant` table, which task T1 shipped with no writer at all. It grants
+  no role: what an identity may do inside a practice lives in that practice's own database
+  (decision 0018), and a membership only records that access exists.
+
+  **Two ways to name the identity, and only one of them is an argument.** The `identity` argument
+  is an id; omitting it makes the command prompt for an email address, which runs the same checks
+  in the same order as `ots:create-identity`, from the same pure function, and is never echoed
+  back (decision 0017). Only the prompt path needs an interactive terminal — a run that passes the
+  id works under `--no-interaction` — which is a narrower consequence than
+  `ots:create-identity`'s. The tenant is resolved through `TenantSelection`, by `id` or
+  `subdomain` and nothing else; the practice name is never matched and never printed
+  (decision 0015).
+
+  **The tenant's state is read under a row lock, inside the transaction.** `active` and
+  `read-only` permit a membership being added; `suspended` and `exited` refuse it. The allowlist
+  is an explicit list in the writer and deliberately **not** `TenantWorkStates`, which answers two
+  other questions — may background work run, and may a statement write — and whose list must not
+  quietly decide who may be given access to a practice. The row is read again by id with
+  `lockForUpdate()` once the transaction is open, so a practice suspended between the tenant being
+  resolved and the insert is refused, and a tenant row deleted in that window is refused as
+  `tenant_absent` rather than reaching the foreign key. Nothing the command read before the prompt
+  decides anything. `TenantWriteGate` does not apply to landlord writes, and the statement names no
+  protected table, so `StatementPolicy`'s refusal of `FOR UPDATE` on the append-only audit log is
+  untouched.
+
+  **No pre-check, as in task T2a.** A duplicate pair is refused by the released unique index over
+  `(identity_id, tenant_id)` and a missing identity by the released foreign key, both after the
+  attempt; the colliding membership is then looked up to name it by `id`. The two are told apart by
+  the driver error number — `AddIdentityMembership::DUPLICATE_KEY` (1062) against
+  `FOREIGN_KEY_MISSING` (1452) — and never by the SQLSTATE, which is 23000 for both. With the
+  tenant row read and locked inside the same transaction, a 1452 can only be the identity side of
+  the row. No `QueryException` from this table is rendered, attached or passed to `report()`.
+
+  **The row and its audit entry are one landlord transaction**, so an entry that cannot be written
+  takes the membership with it. `identity_membership.added` carries the membership row id as
+  `subject_id`, the tenant as `tenant_id` — unlike an identity, a membership *is* about one
+  practice — and a context of the identity id. `identity_membership.add_refused` is written
+  outside the rolled-back transaction, tolerating its own failure, with a null `subject_id` and
+  one of five slugs: `duplicate_membership`, `identity_absent`, `tenant_absent`, `tenant_state`,
+  `write_failed`. A refusal that reached nothing writes nothing. No entry carries an address in any
+  column, encrypted or plain.
+
+  **No removal path, no account-type change, no password and no sign-in.** Both foreign keys
+  restrict on delete, and per-tenant suspension (task T15) adds a column to the membership row
+  rather than deleting it.
+
 - **The first identity writer** (task P2-T2a). `ots:create-identity <type>` creates one central
   identity in the landlord database, with no password and no tenant membership, and audits the
   write. It is the first code path that ever writes the `identities` table, which task T1
