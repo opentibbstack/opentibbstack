@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Database\ProvisioningConnection;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * Binding values stay out of exception messages (Phase 1 task T12b).
@@ -32,7 +32,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * exception of its own, which is what DriverDiagnosis is for.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * A value that cannot be mistaken for anything else in a message.

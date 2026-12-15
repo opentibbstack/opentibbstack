@@ -12,7 +12,7 @@ use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenantMigrations;
 use OpenTibbStack\Core\Tenancy\TenantWriteGate;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * Which tenants ots:migrate-tenants selects, and what it leaves current
@@ -36,7 +36,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * test-only branch in the command or in TenantMigrations.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * A migration step that records every call and never touches MySQL.

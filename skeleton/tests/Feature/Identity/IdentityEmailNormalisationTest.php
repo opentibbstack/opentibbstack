@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\DB;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Identity\EmailAddress;
 use OpenTibbStack\Core\Models\Landlord\Identity;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * The model's half of the one normalisation (decision 0017, Phase 2 task T1).
@@ -20,9 +20,13 @@ use Tests\Support\RefreshesLandlordDatabase;
  * would first be noticed.
  *
  * Addresses are under reserved example domains, which can never route anywhere.
+ *
+ * Task P2-T0c put this file on a transaction per test instead of a rebuilt
+ * schema per test. Every test here writes rows through the model and runs no
+ * DDL.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * Save one identity through the model.

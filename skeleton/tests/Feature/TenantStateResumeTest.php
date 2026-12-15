@@ -15,7 +15,7 @@ use OpenTibbStack\Core\Exceptions\TenantStateChangeRefused;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\ChangeTenantState;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 use Tests\Support\SpyTenantMigrations;
 
 // RuntimeException below needs no use statement: this file has no namespace, and
@@ -45,7 +45,7 @@ use Tests\Support\SpyTenantMigrations;
  * ending in `_absent` rather than `_testing`.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 afterEach(function (): void {
     Tenant::forgetCurrent();

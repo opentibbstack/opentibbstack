@@ -8,8 +8,8 @@ use OpenTibbStack\Core\Tenancy\TenantQueue;
 use Tests\Support\Jobs\CentralProbeJob;
 use Tests\Support\Jobs\TenantProbeJob;
 use Tests\Support\QueuesTenantJobs;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\RequiresRedis;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * Which tenant a queued job runs as (Phase 1 deliverable 6, task T9).
@@ -29,7 +29,7 @@ use Tests\Support\RequiresRedis;
  * queue is proved against provisioned tenants by the isolation matrix.
  */
 
-uses(RefreshesLandlordDatabase::class, RequiresRedis::class, QueuesTenantJobs::class);
+uses(RollsBackLandlordRows::class, RequiresRedis::class, QueuesTenantJobs::class);
 
 beforeEach(function (): void {
     $this->requireRedis();

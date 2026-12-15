@@ -5,7 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * The shape of the landlord audit table (Phase 1 task T-A2).
@@ -15,7 +15,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * procedural page, and a constraint only the model enforces does not.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * @return array<string, string>

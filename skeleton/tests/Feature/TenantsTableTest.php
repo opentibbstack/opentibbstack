@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Enums\TenantState;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * The shape of the landlord `tenants` table (Phase 1 task T3).
@@ -18,7 +18,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * procedural page, and a constraint only the model enforces does not.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * One complete row, as the creation command (task T6) will write it.

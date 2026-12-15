@@ -4,12 +4,11 @@ declare(strict_types=1);
 
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use OpenTibbStack\Core\Models\Landlord\IdentityTenant;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * Memberships: who belongs to which practice (Phase 2 deliverable 1,
@@ -29,9 +28,13 @@ use Tests\Support\RefreshesLandlordDatabase;
  * command: this file needs landlord rows to point foreign keys at, not tenant
  * databases or MySQL accounts. `db_password` holds an obvious non-credential,
  * which is also why nothing here goes through the model's cast.
+ *
+ * Task P2-T0c moved the four tests that only read the schema into
+ * IdentitySchemaShapeTest, unchanged, and put what is left on a transaction per
+ * test instead of a rebuilt schema per test. Nothing here runs DDL.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * One landlord tenant row, with no database and no MySQL account behind it.
@@ -72,30 +75,6 @@ function p2t1MembershipRow(int $identityId, int $tenantId): void
         'updated_at' => now(),
     ]);
 }
-
-it('creates the membership table on the landlord connection', function (): void {
-    expect(Schema::connection(LandlordMigrations::CONNECTION)->hasTable(IdentityTenant::TABLE))->toBeTrue();
-});
-
-it('builds every column a membership needs, and no others', function (): void {
-    // No suspension column: a suspended membership exists and admits nothing, so
-    // it is task T15's column on this row rather than a deleted row. No default
-    // or last-used tenant either; the tenant picker is deliverable 4 and may not
-    // want one.
-    $types = array_column(
-        Schema::connection(LandlordMigrations::CONNECTION)->getColumns(IdentityTenant::TABLE),
-        'type_name',
-        'name',
-    );
-
-    expect($types)->toBe([
-        'id' => 'bigint',
-        'identity_id' => 'bigint',
-        'tenant_id' => 'bigint',
-        'created_at' => 'timestamp',
-        'updated_at' => 'timestamp',
-    ]);
-});
 
 it('lets one identity belong to several tenants', function (): void {
     // Decision 0004: one login, access set per tenant. This is the shape the
@@ -187,43 +166,6 @@ it('refuses deleting an identity that still has a membership', function (): void
         ->where('id', $identity)
         ->delete())
         ->toThrow(QueryException::class);
-});
-
-it('restricts both foreign keys rather than cascading either', function (): void {
-    $foreignKeys = collect(Schema::connection(LandlordMigrations::CONNECTION)->getForeignKeys(IdentityTenant::TABLE))
-        ->mapWithKeys(static fn (array $key): array => [implode(',', $key['columns']) => $key]);
-
-    expect($foreignKeys->keys()->sort()->values()->all())->toBe(['identity_id', 'tenant_id']);
-
-    foreach (['identity_id' => Identity::TABLE, 'tenant_id' => 'tenants'] as $column => $table) {
-        expect($foreignKeys[$column]['foreign_table'])->toBe($table)
-            ->and($foreignKeys[$column]['foreign_columns'])->toBe(['id'])
-            ->and($foreignKeys[$column]['on_delete'])->toBe('restrict')
-            ->and($foreignKeys[$column]['on_update'])->toBe('restrict');
-    }
-});
-
-it('indexes the pair uniquely and nothing that reveals personal data', function (): void {
-    // Both indexed columns are record ids, so no index here falls under
-    // AGENTS.md rule 13.
-    //
-    // Three indexes, and the shape is the one the migration's declaration order
-    // produces: the primary key, the unique pair, and the single-column index
-    // MySQL adds for the tenant_id foreign key because no existing index starts
-    // with that column. There is deliberately no fourth index on identity_id —
-    // the unique pair already covers it as its leftmost column. A fourth one
-    // appearing here means the unique index stopped being declared before the
-    // foreign keys.
-    $indexes = collect(Schema::connection(LandlordMigrations::CONNECTION)->getIndexes(IdentityTenant::TABLE))
-        ->mapWithKeys(static fn (array $index): array => [implode(',', $index['columns']) => $index]);
-
-    expect($indexes)->toHaveKey('identity_id,tenant_id')
-        ->and($indexes['identity_id,tenant_id']['unique'])->toBeTrue()
-        ->and($indexes->keys()->sort()->values()->all())->toBe([
-            'id',
-            'identity_id,tenant_id',
-            'tenant_id',
-        ]);
 });
 
 it('reads a membership from both sides through the models', function (): void {

@@ -7,7 +7,7 @@ use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenantSelection;
 use OpenTibbStack\Core\Tenancy\TenantWorkStates;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * Which tenants a run covers (Phase 1 task T3a, extracted in task T9).
@@ -24,7 +24,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * the server.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * A tenant row in one state, with no database behind it.

@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Models\Landlord\Identity;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * One identity per address (Phase 2 deliverable 1, decision 0017, task T1).
@@ -30,9 +30,13 @@ use Tests\Support\RefreshesLandlordDatabase;
  * write path and therefore owns the reporting — task T2a.
  *
  * Addresses are under reserved example domains, which can never route anywhere.
+ *
+ * Task P2-T0c moved the six tests that only read the schema into
+ * IdentitySchemaShapeTest, unchanged, and put what is left on a transaction per
+ * test instead of a rebuilt schema per test. Nothing here runs DDL.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * Insert one identity row, with no model and no normalisation.
@@ -46,30 +50,6 @@ function p2t1IdentityRow(string $email): void
         'updated_at' => now(),
     ]);
 }
-
-it('creates the identities table on the landlord connection', function (): void {
-    expect(Schema::connection(LandlordMigrations::CONNECTION)->hasTable(Identity::TABLE))->toBeTrue();
-});
-
-it('builds every column an identity needs, and no others', function (): void {
-    // The absences are the point as much as the presences: no name, no remember
-    // token, no account type, no MFA column and no verification timestamp. Each
-    // belongs to a later task and arrives in its own migration (AGENTS.md rules
-    // 1 and 23), so whoever adds one changes this list and has to say why.
-    $types = array_column(
-        Schema::connection(LandlordMigrations::CONNECTION)->getColumns(Identity::TABLE),
-        'type_name',
-        'name',
-    );
-
-    expect($types)->toBe([
-        'id' => 'bigint',
-        'email' => 'varchar',
-        'password' => 'varchar',
-        'created_at' => 'timestamp',
-        'updated_at' => 'timestamp',
-    ]);
-});
 
 it('accepts an identity with no password', function (): void {
     // A passkey-only account (task T13) and an invited account that has not set
@@ -94,22 +74,29 @@ it('refuses a second identity with the same email', function (): void {
         ->toThrow(QueryException::class);
 });
 
-it('refuses a second identity whose email differs only in case', function (string $duplicate): void {
+it('refuses a second identity whose email differs only in case', function (): void {
     // The collation is named in the migration rather than inherited, because
     // config/database.php reads the landlord collation from the environment: a
     // deployment setting a _bin or _cs collation would otherwise get a
     // case-sensitive index, two rows for one person, and a login that resolves
     // by exact case. This test asserts the schema, so it cannot be made to pass
     // or fail by an environment variable.
+    //
+    // The three variants were a dataset until task P2-T0c, which cost three
+    // schema rebuilds to insert one row three times. They are three refusals
+    // either way: each is asserted separately below, and each would fail this
+    // test on its own.
     p2t1IdentityRow('max@example.invalid');
 
-    expect(static fn () => p2t1IdentityRow($duplicate))
-        ->toThrow(QueryException::class);
-})->with([
-    'an upper-case local part' => ['MAX@example.invalid'],
-    'an upper-case domain' => ['max@EXAMPLE.INVALID'],
-    'mixed case throughout' => ['Max@Example.Invalid'],
-]);
+    foreach ([
+        'an upper-case local part' => 'MAX@example.invalid',
+        'an upper-case domain' => 'max@EXAMPLE.INVALID',
+        'mixed case throughout' => 'Max@Example.Invalid',
+    ] as $variant => $duplicate) {
+        expect(static fn () => p2t1IdentityRow($duplicate))
+            ->toThrow(QueryException::class, null, "The index accepted a duplicate with {$variant}.");
+    }
+});
 
 it('accepts two identities whose addresses differ beyond case', function (): void {
     // The other side of the same index: folding case must not fold anything
@@ -122,49 +109,4 @@ it('accepts two identities whose addresses differ beyond case', function (): voi
     $count = DB::connection(LandlordMigrations::CONNECTION)->table(Identity::TABLE)->count();
 
     expect($count)->toBe(3);
-});
-
-it('names the email column collation rather than inheriting it', function (): void {
-    $column = collect(Schema::connection(LandlordMigrations::CONNECTION)->getColumns(Identity::TABLE))
-        ->firstWhere('name', 'email');
-
-    expect($column)->not->toBeNull()
-        ->and($column['collation'])->toBe('utf8mb4_unicode_ci')
-        ->and($column['type'])->toBe('varchar(254)');
-});
-
-it('indexes the email once, over the whole value', function (): void {
-    // Decision 0017 permits one unique index on the plaintext for the duration
-    // of Phase 2 and no second index. AGENTS.md rule 13 forbids a prefix,
-    // partial or functional index on a column that reveals a name, now and
-    // after Phase 3 replaces this index with a hashed one.
-    $indexes = collect(Schema::connection(LandlordMigrations::CONNECTION)->getIndexes(Identity::TABLE))
-        ->mapWithKeys(static fn (array $index): array => [implode(',', $index['columns']) => $index]);
-
-    expect($indexes->keys()->sort()->values()->all())->toBe(['email', 'id'])
-        ->and($indexes['email']['unique'])->toBeTrue()
-        ->and($indexes['email']['primary'])->toBeFalse();
-});
-
-it('has no foreign keys', function (): void {
-    // An identity is central. It belongs to no tenant, which is the whole point
-    // of one login for the platform: the membership table is what links it to a
-    // practice.
-    expect(Schema::connection(LandlordMigrations::CONNECTION)->getForeignKeys(Identity::TABLE))->toBe([]);
-});
-
-it('has no key reference column yet, on purpose', function (): void {
-    // Phase 3 deliverable 11 re-wraps the address onto the platform key and
-    // replaces the unique plaintext index with a unique hashed index, recording
-    // the key reference the way decision 0016 records it for audit rows. A
-    // column named for a key design that does not exist yet would be a guess
-    // (AGENTS.md rule 1). This test records the gap: whoever closes it changes
-    // this file.
-    $columns = array_column(
-        Schema::connection(LandlordMigrations::CONNECTION)->getColumns(Identity::TABLE),
-        'name',
-    );
-
-    expect($columns)->not->toContain('key_ref')
-        ->and($columns)->not->toContain('email_hash');
 });

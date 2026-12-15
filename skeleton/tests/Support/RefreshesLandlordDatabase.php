@@ -36,6 +36,20 @@ use RuntimeException;
  * Phase 1 task T7 replaces this with the full tenant-isolation harness, which
  * also builds tenant databases. Until then this covers the landlord side only,
  * and it is deliberately blunt: drop every table, migrate from scratch.
+ *
+ * Task P2-T0c adds a second mode. Dropping and migrating before every test cost
+ * about 0.57 seconds a test with five landlord migrations, paid 499 times in a
+ * full run, and about a minute more per landlord migration added. A test that
+ * only needs rows does not need any of it, so
+ * {@see MigratesLandlordOnce} and {@see RollsBackLandlordRows} override
+ * landlordSchemaNeedsFullRefresh() and take the once-per-process path below.
+ * The blunt mode stays for the files that genuinely rebuild, re-migrate or own
+ * the migration lock.
+ *
+ * Both modes live in this file because this is the file the bypass allowlist
+ * names (skeleton/tests/Architecture/BypassAllowlistTest.php): the DROP of every
+ * table may be reached from here and nowhere else, so the once-per-process
+ * rebuild is here too rather than in a trait of its own.
  */
 trait RefreshesLandlordDatabase
 {
@@ -53,6 +67,101 @@ trait RefreshesLandlordDatabase
     protected int $landlordAuditBaseline = 0;
 
     protected function setUpRefreshesLandlordDatabase(): void
+    {
+        $this->guardLandlordTestDatabase();
+
+        if ($this->landlordSchemaNeedsFullRefresh()) {
+            $this->rebuildLandlordSchema();
+        } else {
+            $this->ensureLandlordSchema();
+        }
+
+        $this->landlordAuditBaseline = (int) DB::connection(LandlordMigrations::CONNECTION)
+            ->table(AuditEntry::TABLE)
+            ->max('id');
+    }
+
+    /**
+     * Tell the next once-per-process check not to trust the rows.
+     *
+     * A file on this path may drop a table and delete its migrations row, which
+     * leaves the rows and the migration files in agreement over a schema that
+     * is missing a table (Tests\Feature\MigrateLandlordAuditTest does exactly
+     * that). The row check below cannot see that, so the full-refresh path says
+     * so on the way out instead.
+     */
+    protected function tearDownRefreshesLandlordDatabase(): void
+    {
+        if ($this->landlordSchemaNeedsFullRefresh()) {
+            LandlordSchemaState::markDirty();
+        }
+    }
+
+    /**
+     * Whether this test case rebuilds the landlord schema before every test.
+     *
+     * True here, so every file that used this trait before task P2-T0c keeps
+     * exactly the behaviour it had. The traits that clean up per test override
+     * it.
+     */
+    protected function landlordSchemaNeedsFullRefresh(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Make sure the landlord schema is there and current, as cheaply as the
+     * state of the process allows.
+     *
+     * Four outcomes, in order of cost:
+     *
+     *  - already verified in this process and not dirty: nothing at all, no
+     *    query;
+     *  - dirty, or a rebuild forced by OTS_TEST_REBUILD_LANDLORD: a full
+     *    rebuild, without bothering to read the rows first;
+     *  - the `migrations` rows are exactly the migration files: one SELECT, and
+     *    the schema is used as it stands;
+     *  - anything else — a migration added, a run killed half way through a
+     *    rebuild, no `migrations` table at all: a full rebuild.
+     *
+     * A migration file that is edited after it has run is not detected, and
+     * AGENTS.md rule 23 forbids editing a released migration. While a migration
+     * is still unreleased and being worked on, set
+     * `OTS_TEST_REBUILD_LANDLORD=1` for the run.
+     */
+    protected function ensureLandlordSchema(): void
+    {
+        $this->guardLandlordTestDatabase();
+
+        $expected = $this->landlordMigrationFiles();
+
+        if (LandlordSchemaState::isVerified($expected)) {
+            return;
+        }
+
+        if (LandlordSchemaState::isDirty() || $this->landlordRebuildWasForced()) {
+            $this->rebuildLandlordSchema();
+
+            return;
+        }
+
+        if ($this->ranLandlordMigrations() === $expected) {
+            LandlordSchemaState::markVerified($expected);
+
+            return;
+        }
+
+        $this->rebuildLandlordSchema();
+    }
+
+    /**
+     * Drop every table and migrate from scratch.
+     *
+     * This is what the trait did before every test, unchanged, and it is still
+     * what a full-refresh file gets. The once-per-process path reaches it only
+     * when the schema is missing, stale, dirty or forced.
+     */
+    protected function rebuildLandlordSchema(): void
     {
         $this->guardLandlordTestDatabase();
 
@@ -77,9 +186,63 @@ trait RefreshesLandlordDatabase
             );
         }
 
-        $this->landlordAuditBaseline = (int) DB::connection(LandlordMigrations::CONNECTION)
-            ->table(AuditEntry::TABLE)
-            ->max('id');
+        LandlordSchemaState::markVerified($this->landlordMigrationFiles());
+    }
+
+    /**
+     * The landlord migration file names, sorted.
+     *
+     * @return list<string>
+     */
+    protected function landlordMigrationFiles(): array
+    {
+        $files = array_map(
+            static fn (string $path): string => basename($path, '.php'),
+            (array) glob(LandlordMigrations::path(app()).'/*.php'),
+        );
+
+        sort($files);
+
+        return array_values($files);
+    }
+
+    /**
+     * The migrations recorded as run on the landlord connection, sorted.
+     *
+     * Query builder, not the migration repository: no model, no event and no
+     * audit write on this path.
+     *
+     * @return list<string>
+     */
+    protected function ranLandlordMigrations(): array
+    {
+        if (! Schema::connection(LandlordMigrations::CONNECTION)->hasTable('migrations')) {
+            return [];
+        }
+
+        $ran = DB::connection(LandlordMigrations::CONNECTION)
+            ->table('migrations')
+            ->orderBy('migration')
+            ->pluck('migration')
+            ->map(static fn (mixed $name): string => (string) $name)
+            ->all();
+
+        sort($ran);
+
+        return array_values($ran);
+    }
+
+    /**
+     * Whether the developer asked for a rebuild for this run.
+     *
+     * Read with getenv() rather than from phpunit.xml, so it is a switch a
+     * developer sets for one run and never a committed default.
+     */
+    protected function landlordRebuildWasForced(): bool
+    {
+        $forced = getenv('OTS_TEST_REBUILD_LANDLORD');
+
+        return $forced !== false && $forced !== '' && $forced !== '0';
     }
 
     /**

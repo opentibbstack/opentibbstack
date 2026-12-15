@@ -12,7 +12,7 @@ use OpenTibbStack\Core\Enums\ActorType;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * Writing an audit entry (AGENTS.md rules 18 to 20, task T-A2).
@@ -22,7 +22,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * what proves they are protected is the raw column, read without the casts.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * The reason used throughout. Development data is fake.
@@ -39,7 +39,7 @@ function audit(): WritesAudit
  *
  * The harness rebuilds the schema by running ots:migrate-landlord, which audits
  * itself, so there is always one entry in the table before a test starts and no
- * way to remove it (see RefreshesLandlordDatabase::$landlordAuditBaseline). The
+ * way to remove it (see RollsBackLandlordRows::$landlordAuditBaseline). The
  * entry a test wrote is therefore the newest one, not the first.
  */
 function loggedEntry(): AuditEntry
