@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use OpenTibbStack\Core\Models\Landlord\Identity;
+
 return [
 
     /*
@@ -62,13 +64,25 @@ return [
     */
 
     'providers' => [
-        // The model is set in Phase 2, which writes the central identity schema
-        // and its landlord model. Phase 1 has no authentication surface, so
-        // nothing resolves this provider; it is left in place rather than
-        // removed so Phase 2 changes one line instead of rebuilding the file.
+        // The central identity (Phase 2 deliverable 1, decision 0004): one row
+        // per person in the landlord database, which is what "one login for the
+        // whole platform" means. The model lives on the landlord connection and
+        // nowhere else, so this provider resolves the same row whichever tenant
+        // a request is for.
+        //
+        // The class is named here rather than read from the environment. An
+        // unset AUTH_MODEL would leave the provider unresolvable, and the
+        // failure would surface as a broken sign-in rather than as a missing
+        // setting — the same fail-closed reasoning as OTS_CENTRAL_DOMAIN in
+        // config/ots.php, which is also not something a deployment gets to
+        // redefine.
+        //
+        // Phase 2 task T1 sets this. There is still no authentication surface:
+        // no sign-in screen, no route and no guard resolves this provider until
+        // deliverable 3 ships the central sign-in.
         'users' => [
             'driver' => 'eloquent',
-            'model' => env('AUTH_MODEL'),
+            'model' => Identity::class,
         ],
 
         // 'users' => [
