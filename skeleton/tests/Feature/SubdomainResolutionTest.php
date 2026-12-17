@@ -11,6 +11,7 @@ use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
 use Pdo\Mysql;
@@ -55,6 +56,20 @@ function t5Tenant(string $subdomain, TenantState $state = TenantState::Active): 
     $tenant->save();
 
     return $tenant;
+}
+
+/**
+ * Reconfigure the central host list for one test (Phase 2 task T8).
+ *
+ * The list is read once, by the singleton binding, so the resolved instance has
+ * to be given up for the next request to see the new value. Nothing else is
+ * touched: the gate resolves the middleware from the container per request.
+ */
+function t8CentralHosts(string $hosts): void
+{
+    config([CentralHosts::CONFIG_KEY => $hosts]);
+
+    app()->forgetInstance(CentralHosts::class);
 }
 
 /**
@@ -183,6 +198,66 @@ it('keeps the application root on the central host', function (): void {
 
 it('refuses a tenant-only route on the central host', function (): void {
     $this->get('http://ots.test/t5/tenant')->assertNotFound();
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+});
+
+it('serves the central routes on a second central host too', function (): void {
+    // Phase 2 task T8. The sign-in host of deliverable 3 and the patient portal
+    // of Phase 9 are central hosts, so the gate reads a list, and every entry
+    // behaves exactly as the single host did.
+    t8CentralHosts('ots.test,auth.ots.test');
+
+    $this->get('http://auth.ots.test/t5/open')->assertOk()->assertSee('open');
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+});
+
+it('refuses a tenant-only route on a second central host, identically', function (): void {
+    // Byte for byte the page the first central host gets: a second central host
+    // is not a second kind of answer (NeutralNotFound).
+    t8CentralHosts('ots.test,auth.ots.test');
+
+    $onTheDomain = $this->get('http://ots.test/t5/tenant');
+    $onTheSignInHost = $this->get('http://auth.ots.test/t5/tenant');
+
+    $onTheDomain->assertNotFound();
+    $onTheSignInHost->assertNotFound();
+
+    expect($onTheSignInHost->getContent())->toBe($onTheDomain->getContent())
+        ->and(Tenant::checkCurrent())->toBeFalse();
+});
+
+it('keeps resolving tenants while a second central host is configured', function (): void {
+    // The two branches do not interfere: a listed host is answered before the
+    // finder is reached, and every other host is resolved exactly as before.
+    t8CentralHosts('ots.test,auth.ots.test');
+
+    $this->get('http://demo.ots.test/t5/tenant')->assertOk()->assertSee('demo');
+    $this->get('http://www.ots.test/t5/open')->assertNotFound();
+    $this->get('http://nosuch.ots.test/t5/open')->assertNotFound();
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+});
+
+it('forgets a tenant on a second central host, as on the first', function (): void {
+    // The task T9 defect, per host: a central request holds no tenant, so in a
+    // process that has already served a tenant request it has to *hold none*
+    // rather than merely fail to set one.
+    t8CentralHosts('ots.test,auth.ots.test');
+
+    $this->get('http://demo.ots.test/t5/tenant')->assertOk()->assertSee('demo');
+    $this->get('http://auth.ots.test/t5/tenant')->assertNotFound();
+
+    expect(Tenant::checkCurrent())->toBeFalse();
+});
+
+it('does not serve a host that was never listed', function (): void {
+    // `my.ots.test` is reserved, so it is a host a central list may hold — but
+    // not one it holds unless it was configured.
+    t8CentralHosts('ots.test,auth.ots.test');
+
+    $this->get('http://my.ots.test/t5/open')->assertNotFound();
 
     expect(Tenant::checkCurrent())->toBeFalse();
 });

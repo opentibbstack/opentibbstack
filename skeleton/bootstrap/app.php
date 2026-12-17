@@ -9,7 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
 use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
-use OpenTibbStack\Core\Tenancy\CentralDomain;
+use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\ResolveTenant;
@@ -26,8 +26,8 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 | wired. Core supplies the classes; nothing about which middleware runs where,
 | or which exception becomes which page, is decided anywhere else.
 |
-| ResolveTenant is prepended to the global stack, so the host rule — the exact
-| central host, or a host that resolves to a tenant, and nothing else — is
+| ResolveTenant is prepended to the global stack, so the host rule — one of the
+| central hosts, or a host that resolves to a tenant, and nothing else — is
 | applied before routing, before the session starts and before any cookie is
 | queued. The `/up` health endpoint is the one exemption, and it is exempted
 | inside that middleware rather than here, so the exemption sits next to the
@@ -38,10 +38,12 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 | what Laravel sorts a route's middleware by. A tenant-only route refused on the
 | central host therefore never starts a session and never sets a cookie.
 |
-| Trusted hosts are configured from the same central domain, but they are not
-| the host rule and cannot be: the middleware runs after spatie's boot-time
-| tenant determination, and it switches itself off in the local environment and
-| under the test runner. Its job here is URL generation and redirects.
+| Trusted hosts are built from the same central hosts, but they are not the host
+| rule and cannot be: the middleware runs after spatie's boot-time tenant
+| determination, and it switches itself off in the local environment and under
+| the test runner. Its job here is URL generation and redirects. The patterns
+| themselves are CentralHosts::trustedHostPatterns(), so this file picks neither
+| the hosts nor the shape of the patterns and a unit test can read both.
 |
 */
 
@@ -59,7 +61,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->prependToPriorityList(before: StartSession::class, prepend: RequireTenant::class);
 
         $middleware->trustHosts(
-            at: static fn (): array => ['^(.+\.)?'.preg_quote(app(CentralDomain::class)->domain).'$'],
+            at: static fn (): array => app(CentralHosts::class)->trustedHostPatterns(),
             subdomains: false,
         );
     })

@@ -8,6 +8,7 @@ use Illuminate\Contracts\Config\Repository as ConfigContract;
 use OpenTibbStack\Core\CoreServiceProvider;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\CentralDomain;
+use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use Spatie\Multitenancy\Models\Tenant as SpatieTenant;
@@ -174,6 +175,46 @@ it('refuses to boot on a central domain that is not one', function (mixed $domai
     'single label' => 'localhost',
     'ip address' => '127.0.0.1',
 ])->throws(RuntimeException::class);
+
+it('boots with no central host list, which means the central domain alone', function (): void {
+    // The shipped default, and what every environment holds today (task T8).
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig());
+})->throwsNoExceptions();
+
+it('boots on a list of central hosts', function (string $hosts): void {
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig(['ots' => ['central_hosts' => $hosts]]));
+})->with([
+    'the central domain alone, spelled out' => 'ots.test',
+    'a reserved host under it' => 'auth.ots.test,ots.test',
+    'the sign-in host and the portal' => 'auth.ots.test,ots.test,my.ots.test',
+    'a host outside the central domain' => 'auth.opentibbstack.com,ots.test',
+])->throwsNoExceptions();
+
+it('refuses to boot on a central host list that is not one', function (mixed $hosts): void {
+    // A central host a practice could also hold is a host where the gate's two
+    // branches disagree about who a request belongs to, so the list fails closed
+    // in the same shape as the central domain above.
+    $provider = new TenancyServiceProvider(app());
+
+    $provider->boot(tenancyConfig(['ots' => ['central_hosts' => $hosts]]));
+})->with([
+    'empty' => '',
+    'only separators' => ',,',
+    'not a string' => 1,
+    'padded after the comma' => 'ots.test, auth.ots.test',
+    'uppercase' => 'OTS.TEST',
+    'with a port' => 'ots.test:8080',
+    'with a trailing dot' => 'ots.test.',
+    'with a scheme' => 'https://ots.test',
+    'single label' => 'localhost',
+    'repeated' => 'ots.test,ots.test',
+    'a label no practice is stopped from holding' => 'login2.ots.test',
+    'a label a practice may already hold' => 'demo.ots.test',
+])->throws(RuntimeException::class, CentralHosts::ENV_KEY);
 
 it('boots on a subclass of the OTS tenant model', function (): void {
     // Published models are extendable public API (decision 0014 section 1).

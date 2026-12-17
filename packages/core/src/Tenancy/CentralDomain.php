@@ -15,11 +15,21 @@ use RuntimeException;
 /**
  * The domain the tenant subdomains sit under (Phase 1 deliverable 2, task T5).
  *
- * One value answers the only three questions tenant resolution asks of a host:
- * is this the central host itself, is it a host below the central domain, and
- * if it is, which single label sits there. Everything else about the label —
- * format, length, reserved names — belongs to ChecksSubdomain, which this class
- * never duplicates.
+ * This is the **tenant domain space**, and since Phase 2 task T8 that is all it
+ * is. One value answers the two questions tenant resolution asks of a host: is
+ * this host below the central domain, and if it is, which single label sits
+ * there. Everything else about the label — format, length, reserved names —
+ * belongs to ChecksSubdomain, which this class never duplicates.
+ *
+ * ## It is no longer the host rule
+ *
+ * Until task T8 this domain was also *the* central host, and
+ * {@see isCentralHost()} was what the host gate compared against. There is now a
+ * list of central hosts — the sign-in host of Phase 2 deliverable 3, the patient
+ * portal of Phase 9, and this domain itself — and {@see CentralHosts} owns it.
+ * `ResolveTenant` asks that class, not this one. `isCentralHost()` survives as
+ * what its name says and nothing more: is this host the tenant domain space
+ * itself, which is the host that holds no tenant because no label sits below it.
  *
  * ## Why it is configured and not derived
  *
@@ -93,8 +103,36 @@ final class CentralDomain
      */
     public static function fromConfigValue(mixed $value): self
     {
+        $reason = self::reasonAgainst($value);
+
+        if ($reason !== null || ! is_string($value)) {
+            // The second clause cannot be reached on its own: reasonAgainst()
+            // reports a value that is not a string. It is here so the type is
+            // narrowed for the constructor without a second copy of that rule.
+            throw self::refuse($reason ?? 'it is not set');
+        }
+
+        return new self($value);
+    }
+
+    /**
+     * Why this value is not a domain tenant subdomains can sit under, or null
+     * when it is one.
+     *
+     * The rules live here rather than in fromConfigValue() because
+     * {@see CentralHosts} checks each entry of the central host list against
+     * exactly the same ones and reports the reason inside a message of its own,
+     * naming which entry failed. Two copies of this list is how a host that
+     * boots as a central host stops being one the day it is read as the central
+     * domain.
+     *
+     * @param  mixed  $value  Whatever configuration holds, including null when
+     *                        the environment variable is not set.
+     */
+    public static function reasonAgainst(mixed $value): ?string
+    {
         if (! is_string($value) || $value === '') {
-            throw self::refuse('it is not set');
+            return 'it is not set';
         }
 
         // Whitespace and uppercase are named before the character class, for
@@ -102,56 +140,54 @@ final class CentralDomain
         // an operator to the right place, "it holds an illegal character" does
         // not.
         if (preg_match('/\s/', $value) === 1) {
-            throw self::refuse('it holds whitespace');
+            return 'it holds whitespace';
         }
 
         if (preg_match('/[A-Z]/', $value) === 1) {
-            throw self::refuse('it is not lowercase');
+            return 'it is not lowercase';
         }
 
         // This one check removes a scheme, a port, a path, a query, userinfo
         // and an IPv6 literal in one go: each needs a character that is not
         // here.
         if (preg_match('/\A[a-z0-9.-]+\z/D', $value) !== 1) {
-            throw self::refuse(
-                'it holds a character other than a to z, 0 to 9, the hyphen and the dot, so it is not a bare '
-                .'domain: a scheme, a port, a path or an IPv6 literal is not one',
-            );
+            return 'it holds a character other than a to z, 0 to 9, the hyphen and the dot, so it is not a bare '
+                .'domain: a scheme, a port, a path or an IPv6 literal is not one';
         }
 
         if (strlen($value) > self::MAX_LENGTH) {
-            throw self::refuse('it is longer than '.self::MAX_LENGTH.' characters');
+            return 'it is longer than '.self::MAX_LENGTH.' characters';
         }
 
         if (str_starts_with($value, '.') || str_ends_with($value, '.')) {
-            throw self::refuse('it starts or ends with a dot');
+            return 'it starts or ends with a dot';
         }
 
         if (str_contains($value, '..')) {
-            throw self::refuse('it holds an empty label');
+            return 'it holds an empty label';
         }
 
         $labels = explode('.', $value);
 
         if (count($labels) < 2) {
-            throw self::refuse('it is a single label, and tenant subdomains sit under a domain of at least two');
+            return 'it is a single label, and tenant subdomains sit under a domain of at least two';
         }
 
         foreach ($labels as $label) {
             if (strlen($label) > SubdomainRules::MAX_LENGTH) {
-                throw self::refuse('one of its labels is longer than '.SubdomainRules::MAX_LENGTH.' characters');
+                return 'one of its labels is longer than '.SubdomainRules::MAX_LENGTH.' characters';
             }
 
             if (str_starts_with($label, '-') || str_ends_with($label, '-')) {
-                throw self::refuse('one of its labels starts or ends with a hyphen');
+                return 'one of its labels starts or ends with a hyphen';
             }
         }
 
         if (preg_match('/\A[0-9]+\z/D', $labels[count($labels) - 1]) === 1) {
-            throw self::refuse('its last label is all digits, so it reads as an IP address rather than a domain');
+            return 'its last label is all digits, so it reads as an IP address rather than a domain';
         }
 
-        return new self($value);
+        return null;
     }
 
     /**
@@ -177,7 +213,12 @@ final class CentralDomain
     }
 
     /**
-     * Whether this host is the central host itself, which holds no tenant.
+     * Whether this host is the tenant domain space itself, which holds no
+     * tenant because no label sits below it.
+     *
+     * This is not the host rule. A request is served centrally when
+     * {@see CentralHosts::includes()} says so, which covers this host and every
+     * other configured one (task T8).
      *
      * @param  string  $host  A host from hostFromHeader().
      */
