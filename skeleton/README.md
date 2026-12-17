@@ -184,6 +184,7 @@ Then set these keys in `skeleton/.env`:
 | --- | --- |
 | `APP_URL` | `http://ots.test` |
 | `OTS_CENTRAL_DOMAIN` | `ots.test` |
+| `OTS_CENTRAL_HOSTS` | leave unset |
 | `DB_HOST` | `127.0.0.1` |
 | `DB_PORT` | `3306` |
 | `DB_DATABASE` | `ots_landlord` |
@@ -196,6 +197,15 @@ Then set these keys in `skeleton/.env`:
 the application refuses to boot without a usable value: it decides which hosts may hold a
 tenant, so a platform running without it would answer every request with the neutral
 not-found page and look empty rather than misconfigured. See One host rule below.
+
+`OTS_CENTRAL_HOSTS` is the list of hosts served centrally, comma separated, and it is
+deliberately unset locally: unset means the central domain alone, which is what the single
+central host was before Phase 2 task T8. Set it when a second central host exists — the
+sign-in host of Phase 2, the patient portal of Phase 9 — because a host that is neither
+central nor a tenant gets the neutral not-found page. The first entry is canonical: the
+passkey relying-party ID and every generated URL sit on it. Each entry is written as a
+normalised host, lowercase with no port and no trailing dot, and a host under the central
+domain must have a reserved label; anything else refuses to boot.
 
 **Deploying to a server: set `OTS_CENTRAL_DOMAIN` in the real environment before
 `composer install` runs.** Not afterwards, and not only in a `.env` written by a later step
@@ -720,8 +730,9 @@ per-tenant values.
 
 Since task T5 a request is served only if its `Host` header is one of two things:
 
-- **exactly the central host** (`OTS_CENTRAL_DOMAIN`, locally `ots.test`), which holds no
-  tenant and serves the central side; or
+- **exactly one of the central hosts** (`OTS_CENTRAL_HOSTS`, defaulting to
+  `OTS_CENTRAL_DOMAIN` alone, locally `ots.test`), which hold no tenant and serve the
+  central side; or
 - **a host that resolves to a tenant** (`<subdomain>.ots.test`), which is then made
   current.
 
@@ -732,6 +743,19 @@ header. A tenant of any state resolves — `suspended` and `exited` included —
 a state permits is enforced by tasks T10 and T11, and a finder that hid a suspended tenant
 would say "this practice does not exist" instead of showing the notice page decision 0008
 requires.
+
+**The central side is a list of hosts** since Phase 2 task T8, held by
+`OpenTibbStack\Core\Tenancy\CentralHosts` and read from `OTS_CENTRAL_HOSTS`. Unset means
+the central domain alone, so nothing about an existing deployment changed. Every entry
+behaves exactly as the single host did: holds no tenant, forgets one a previous request in
+the process left current, serves the central routes, and refuses a tenant-only route with
+the same bytes. A listed host is answered before the finder is reached, so a central host
+is never looked up as a tenant; the other direction is closed at boot, where a listed host
+one label below the central domain is refused unless that label is in `ReservedSubdomains`
+— a reserved label is never issued to a practice, so the two can never collide. Entries are
+refused rather than repaired: `OTS.TEST`, `ots.test:8443`, `ots.test.` and a space after a
+comma are each a boot failure naming the entry. Boot reads no database to check any of
+this.
 
 The rule lives in `OpenTibbStack\Core\Tenancy\ResolveTenant`, prepended to the global
 middleware stack, so it is applied before routing, before the session starts and before a
@@ -748,8 +772,10 @@ exempt.
 
 **Laravel's trusted-hosts setting is not this rule and cannot be.** It runs as middleware,
 which is after spatie's boot-time tenant determination, and it switches itself off in the
-`local` environment and under the test runner. It is configured from the same central
-domain, but its job here is URL generation and redirects. The control that stops a forged
+`local` environment and under the test runner. Its patterns are built from the same central
+hosts — `CentralHosts::trustedHostPatterns()`, one wildcard over the central domain plus
+one anchored pattern per central host outside it — but its job here is URL generation and
+redirects. The control that stops a forged
 host from selecting a tenant is the finder: it reads the `Host` header and never
 `X-Forwarded-Host`, so no trusted-proxy setting can change which tenant a request reaches.
 In production the web server is configured with `server_name ots.test *.ots.test` and

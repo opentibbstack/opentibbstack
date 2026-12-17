@@ -75,9 +75,10 @@ use Spatie\Multitenancy\Events\MadeTenantCurrentEvent;
  * What it does on boot is fail when the rest of the wiring is not what decision
  * 0003 requires: the landlord and tenant connections have to be named
  * explicitly and be different, the captured template has to carry none of the
- * three per-tenant values, and the central domain has to be configured and
- * usable. Those three values belong to the tenant row, and the switch-tenant
- * task is the only code that sets them.
+ * three per-tenant values, the central domain has to be configured and usable,
+ * and the central hosts have to be a usable list none of which a practice could
+ * also hold (Phase 2 task T8). Those three values belong to the tenant row, and
+ * the switch-tenant task is the only code that sets them.
  *
  * This namespace is the one exemption from the ots.landlordTenantMix rule
  * (decision 0014 section 5): resolving and switching tenants means holding a
@@ -193,6 +194,19 @@ final class TenancyServiceProvider extends ServiceProvider
             CentralDomain::class,
             static fn (Application $app): CentralDomain => CentralDomain::fromConfigValue(
                 $app->make(Repository::class)->get(CentralDomain::CONFIG_KEY),
+            ),
+        );
+
+        // The hosts that serve the central side (Phase 2 task T8). It takes the
+        // central domain rather than reading the configuration key itself,
+        // because the tenant domain space is both the default entry and what the
+        // overlap rule is measured against, and the two must be the same object
+        // the finder resolves under.
+        $this->app->singleton(
+            CentralHosts::class,
+            static fn (Application $app): CentralHosts => CentralHosts::fromConfigValue(
+                $app->make(Repository::class)->get(CentralHosts::CONFIG_KEY),
+                $app->make(CentralDomain::class),
             ),
         );
 
@@ -345,6 +359,7 @@ final class TenancyServiceProvider extends ServiceProvider
         $this->assertTenantConnectionIsATemplate();
         $this->assertTenantModelIsTheOtsModel($config);
         $this->assertCentralDomainIsConfigured($config);
+        $this->assertCentralHostsAreConfigured($config);
         $this->assertRedisIsConfigured($config);
 
         // Registered here rather than in register() because it needs the
@@ -430,6 +445,30 @@ final class TenancyServiceProvider extends ServiceProvider
     private function assertCentralDomainIsConfigured(Repository $config): void
     {
         CentralDomain::fromConfigValue($config->get(CentralDomain::CONFIG_KEY));
+    }
+
+    /**
+     * The central hosts are a usable list, and none of them can also be a
+     * tenant (Phase 2 task T8).
+     *
+     * Fail closed in the same shape as the central domain above, and for a
+     * sharper reason: a central host that a practice could also hold is a host
+     * where the gate's two branches disagree about who a request belongs to.
+     * The refusal happens at boot because the list is operator configuration and
+     * nothing about it can be checked per request without asking which of the
+     * two answers was meant.
+     *
+     * The validation lives on CentralHosts, which is also what the host gate
+     * uses, so configuration and resolution cannot disagree about which hosts
+     * are central. It reads the central domain, never the database: the overlap
+     * rule is measured against ReservedSubdomains, which is code.
+     */
+    private function assertCentralHostsAreConfigured(Repository $config): void
+    {
+        CentralHosts::fromConfigValue(
+            $config->get(CentralHosts::CONFIG_KEY),
+            CentralDomain::fromConfigValue($config->get(CentralDomain::CONFIG_KEY)),
+        );
     }
 
     /**

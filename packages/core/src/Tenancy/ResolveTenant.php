@@ -22,14 +22,26 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * A request is served only if its Host header is either
  *
- *  - exactly the central host, which holds no tenant and serves the central
- *    side, or
+ *  - exactly one of the central hosts, which hold no tenant and serve the
+ *    central side, or
  *  - a host that resolves to a tenant, which is then made current.
  *
  * Anything else — an unknown subdomain, a reserved one, a malformed one,
  * several labels below the central domain, a host outside the central domain,
  * no Host header at all — gets the neutral not-found page, on every path, in
  * every environment.
+ *
+ * ## The central side is a list of hosts (Phase 2 task T8)
+ *
+ * It was one host until task T8: the tenant domain space itself. The central
+ * sign-in host of Phase 2 deliverable 3 and the patient portal of Phase 9 are
+ * central hosts too, so {@see CentralHosts} holds the list and this gate asks
+ * it. Every entry behaves exactly as the single host did — holds no tenant,
+ * forgets one a previous request left current, serves central routes — and a
+ * listed host is answered before the finder is reached, so a central host is
+ * never looked up as a tenant. The other direction is closed at boot: a listed
+ * host one label below the tenant domain space is refused unless that label is
+ * reserved. See CentralHosts for both halves.
  *
  * ## And a tenant's state decides whether its own host is served (task T10)
  *
@@ -121,7 +133,7 @@ final class ResolveTenant
     public const string HEALTH_PATH = 'up';
 
     public function __construct(
-        private readonly CentralDomain $centralDomain,
+        private readonly CentralHosts $centralHosts,
         private readonly SubdomainTenantFinder $finder,
         private readonly NeutralNotFound $notFound,
     ) {}
@@ -137,8 +149,8 @@ final class ResolveTenant
 
         $host = CentralDomain::hostFromHeader((string) $request->headers->get('host', ''));
 
-        if ($this->centralDomain->isCentralHost($host)) {
-            // The central host holds no tenant. In a process that has already
+        if ($this->centralHosts->includes($host)) {
+            // A central host holds no tenant. In a process that has already
             // served a tenant request, "holds no tenant" has to be done rather
             // than assumed (task T9).
             Tenant::forgetCurrent();

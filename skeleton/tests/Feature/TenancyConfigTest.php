@@ -10,6 +10,7 @@ use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Queue\MakeQueueTenantAware;
 use OpenTibbStack\Core\Queue\OtsRedisQueue;
 use OpenTibbStack\Core\Tenancy\CentralDomain;
+use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\ResolveTenant;
 use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
@@ -97,6 +98,23 @@ it('names the central domain the tenant subdomains sit under', function (): void
     // usable value, which TenancyServiceProviderTest proves.
     expect(config(CentralDomain::CONFIG_KEY))->toBe('ots.test')
         ->and(app(CentralDomain::class)->domain)->toBe('ots.test');
+});
+
+it('serves the central side on the central domain alone by default', function (): void {
+    // Phase 2 task T8 made the central host a list. The key exists, is unset in
+    // every environment today, and unset means the tenant domain space alone —
+    // which is exactly what the single central host was before the task.
+    expect(config()->has(CentralHosts::CONFIG_KEY))->toBeTrue()
+        ->and(config(CentralHosts::CONFIG_KEY))->toBeNull()
+        ->and(app(CentralHosts::class)->all())->toBe(['ots.test'])
+        ->and(app(CentralHosts::class)->canonical())->toBe('ots.test');
+});
+
+it('trusts the hosts it serves, and the tenant hosts under them', function (): void {
+    // Trusted hosts are not the host rule (see bootstrap/app.php), but they are
+    // built from the same list, and the patterns live on CentralHosts so this
+    // can read them rather than re-deriving the shape here.
+    expect(app(CentralHosts::class)->trustedHostPatterns())->toBe(['^(.+\.)?ots\.test$']);
 });
 
 it('applies the host rule to every route, with one exemption', function (): void {

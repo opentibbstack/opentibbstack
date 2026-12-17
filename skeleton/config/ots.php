@@ -17,17 +17,15 @@ declare(strict_types=1);
 return [
 
     /*
-     * The domain the tenant subdomains sit under.
+     * The domain the tenant subdomains sit under: the tenant domain space.
      *
-     * Every tenant is reached at <subdomain>.<central_domain>, and the domain
-     * itself is the central host: it holds no tenant and serves the central
-     * side of the platform (decision 0003). In local development this is
-     * `ots.test`, so `demo.ots.test` is a tenant and `ots.test` is central.
+     * Every tenant is reached at <subdomain>.<central_domain> (decision 0003).
+     * In local development this is `ots.test`, so `demo.ots.test` is a tenant.
      *
-     * This is the host rule for the whole application. A request whose Host
-     * header is neither the central host nor a host that resolves to a tenant
-     * gets the neutral not-found page on every path, with one exemption for the
-     * `/up` health endpoint (see OpenTibbStack\Core\Tenancy\ResolveTenant).
+     * Which hosts are served centrally is `central_hosts` below, not this value.
+     * Until Phase 2 task T8 this domain was also the one central host; it is
+     * still a central host, because it is the first entry of that list by
+     * default, but the host rule now reads the list.
      *
      * There is no default on purpose. The application refuses to boot without
      * a usable value, because the alternative is a platform where no host
@@ -41,6 +39,36 @@ return [
      * no whitespace, at least two labels, no scheme, port, path or IP literal.
      */
     'central_domain' => env('OTS_CENTRAL_DOMAIN'),
+
+    /*
+     * The hosts that serve the central side of the platform, comma separated.
+     *
+     * This is the host rule for the whole application. A request whose Host
+     * header is neither one of these hosts nor a host that resolves to a tenant
+     * gets the neutral not-found page on every path, with one exemption for the
+     * `/up` health endpoint (see OpenTibbStack\Core\Tenancy\ResolveTenant).
+     *
+     * Unset means the tenant domain space alone, which is what every
+     * environment had before Phase 2 task T8. The central sign-in host (Phase 2
+     * deliverable 3) and the patient portal (Phase 9) are added here, because a
+     * host that is neither central nor a tenant gets the neutral page.
+     *
+     * The first entry is canonical: it is the host the passkey relying-party ID
+     * is taken from and the host every generated URL sits on.
+     *
+     * Each entry is written exactly as a normalised Host header — lowercase, no
+     * port, no trailing dot — and is refused rather than repaired if it is not.
+     * Whitespace is refused too, so `ots.test, auth.ots.test` is a boot failure
+     * that names the space.
+     *
+     * A host one label below the tenant domain space must have a reserved label
+     * (OpenTibbStack\Core\Tenancy\ReservedSubdomains), so that no practice can
+     * already hold it or be given it later. `auth`, `login`, `my`, `portal`,
+     * `api`, `admin` and `app` are reserved already.
+     *
+     * Validated at boot by OpenTibbStack\Core\Tenancy\CentralHosts.
+     */
+    'central_hosts' => env('OTS_CENTRAL_HOSTS'),
 
     /*
      * The host part of a tenant's own MySQL account.
