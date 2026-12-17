@@ -17,6 +17,57 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **The permission registry** (task P2-T3). Core now holds the set of permissions the installed
+  code offers, in code and not in rows (decision 0018, Phase 2 deliverable 9). A permission exists
+  because `OpenTibbStack\Core\Contracts\Permission::named()` was called in a provider, so the set
+  is identical in every tenant, shows up in a diff, and can be read with no database and no
+  tenant — which is what the Phase 2 check "a route with no declared permission is refused, and CI
+  fails if such a route exists" will need when task T7 arrives.
+
+  **A name is `owner.resource.action`**, exactly three segments, lowercase a–z, 0–9 and the hyphen,
+  at most 120 bytes and 40 per segment, no leading digit, no hyphen at a segment edge and no two
+  hyphens in a row. Checked byte-wise, with the one copy of the grammar in `Permission` — the
+  discipline `EmailAddress` sets, and the reason it sits in `Core\Contracts` rather than in a
+  tidier internal helper is that a published class may not reach an internal one (decision 0014
+  section 4) and a module declaring a permission has to reach the grammar. The group a permission
+  is listed under is **derived** from the first two segments, so a name cannot claim one group and
+  sit in another.
+
+  **The owner segment is enforced, not conventional.** A provider declares its `owner()`, and the
+  catalogue refuses any permission whose first segment is not that owner, so the first segment can
+  be read as a statement of ownership — which is what Phase 6's per-tenant enable and disable will
+  filter on. The owner `core` is reserved: core's own provider is the one the catalogue
+  **constructs**, so a module returning the same string is refused. Identity is never a string a
+  module could copy.
+
+  **Four core permissions, and exactly four:** `core.roles.view`, `core.roles.manage`,
+  `core.memberships.view`, `core.memberships.manage`, pinned by an exact-list test. Each subject is
+  split view/manage because deny by default only means something if reading and changing are
+  separately grantable. `core.identities.*`, `core.impersonation.start`, `core.audit.view` and
+  `core.settings.manage` are deliberately absent: MASTERPLAN names no permission string anywhere,
+  so each later name is approved in the task that ships its surface.
+
+  **Fail closed.** `has()` is false for an unknown name *and* for a malformed one and never throws,
+  because the gate will call it on every request and an exception there invites a catch that
+  swallows into an allow. `get()` throws `UnknownPermission`, whose message repeats no part of the
+  name — a lookup string may have come from a request — and hands it back sanitised instead, the
+  shape `SubdomainRefused` uses. The registry **seals** itself on the first read and refuses a
+  later registration, and a **refused** registration leaves it unusable rather than half-built:
+  half a module's permissions is a permission set nobody reviewed.
+
+  **It grants nothing and checks nobody.** No role, no user, no tenant, no database, no cache and
+  no gate: who holds what is per tenant and is tasks T4 and T5, and the gate is task T7. A
+  permission that exists and is held by nobody denies everybody, which is the right state for a
+  registry that ships before its roles.
+
+  New published surface, versioned from here (decision 0014 section 2, `AGENTS.md` section 10):
+  `Core\Contracts\Permission`, `Core\Contracts\ProvidesPermissions`,
+  `Core\Contracts\PermissionRegistry`, `Core\Enums\PermissionNameRefusal`,
+  `Core\Exceptions\PermissionNameRefused`, `Core\Exceptions\DuplicatePermission`,
+  `Core\Exceptions\PermissionOwnerMismatch`, `Core\Exceptions\UnknownPermission` and
+  `Core\Exceptions\PermissionRegistrySealed`. The implementation,
+  `Core\Access\PermissionCatalogue`, is internal.
+
 - **The first membership writer** (task P2-T2b). `ots:add-identity-membership <tenant> [identity]`
   gives one identity access to one practice and audits the write. It is the first code path that
   ever writes the `identity_tenant` table, which task T1 shipped with no writer at all. It grants

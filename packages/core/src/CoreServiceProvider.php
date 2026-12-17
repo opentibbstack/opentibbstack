@@ -18,6 +18,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Http\Request;
 use Illuminate\Support\ServiceProvider;
+use OpenTibbStack\Core\Access\PermissionCatalogue;
 use OpenTibbStack\Core\Audit\ActorResolver;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\OsUser;
@@ -33,6 +34,7 @@ use OpenTibbStack\Core\Console\MigrateTenantsCommand;
 use OpenTibbStack\Core\Console\SetTenantStateCommand;
 use OpenTibbStack\Core\Console\TenantOrphansCommand;
 use OpenTibbStack\Core\Console\TenantStatusCommand;
+use OpenTibbStack\Core\Contracts\PermissionRegistry;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
@@ -65,6 +67,8 @@ final class CoreServiceProvider extends ServiceProvider
         $this->app->singleton(StatementGuard::class);
 
         $this->registerAuditLog();
+
+        $this->registerPermissions();
 
         $this->app->register(TenancyServiceProvider::class);
     }
@@ -114,6 +118,31 @@ final class CoreServiceProvider extends ServiceProvider
         ));
 
         $this->app->singleton(WritesAudit::class, static fn (Application $app): WritesAudit => $app->make(AuditLog::class));
+    }
+
+    /**
+     * Bind the permission registry (Phase 2 deliverable 9, task T3).
+     *
+     * One singleton, reached through the PermissionRegistry contract so that a
+     * module can register its own permissions from its service provider without
+     * core being edited (MASTERPLAN Phase 6 deliverable 1).
+     *
+     * Bound in register() rather than boot(), because a module's own service
+     * provider must be able to register during boot, and the registry seals
+     * itself on the first read. Nothing here reads it.
+     *
+     * Core's own permissions are not registered from this file: the catalogue
+     * constructs its own provider, which is how the reserved owner `core` is
+     * enforced against a string a module could otherwise copy.
+     */
+    private function registerPermissions(): void
+    {
+        $this->app->singleton(PermissionCatalogue::class);
+
+        $this->app->singleton(
+            PermissionRegistry::class,
+            static fn (Application $app): PermissionRegistry => $app->make(PermissionCatalogue::class),
+        );
     }
 
     /**
