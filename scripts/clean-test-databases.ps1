@@ -28,12 +28,52 @@
         `sys`). A name that fails either check is reported and skipped, not dropped.
       - It never drops a MySQL account. Leftover accounts are listed for you to review by
         hand.
-      - It never reads .env and never takes a password on the command line. It prompts for
-        the MySQL user and lets the mysql client prompt for the password (`-p`), so no
-        credential is stored, logged, echoed or left in the shell history.
+      - It never reads .env and never takes a password on the command line. Without
+        -Credential it prompts for the MySQL user and lets the mysql client prompt for the
+        password (`-p`), so no credential reaches PowerShell at all, and none is stored,
+        logged, echoed or left in the shell history. With -Credential, which is for a
+        local development machine and a loopback host only, the password is held in memory
+        and written into each mysql child's own environment block; see that parameter for
+        what this does and does not protect.
 
 .PARAMETER Drop
     Actually drop the databases that matched. Without this, nothing is dropped.
+
+.PARAMETER ListOnly
+    List the matched databases and nothing else: no MySQL account listing, no dry-run
+    banner. The matched names also go to the success stream, so a calling script gets a
+    string array and never has to parse the printed lines. Skipping the account listing
+    saves the second mysql invocation, so a listing run asks for the password once rather
+    than twice. Refused together with -Drop: this switch never drops anything.
+
+.PARAMETER MySqlUser
+    The MySQL user. When given, the script does not prompt for it. When omitted, it asks,
+    as it always has.
+
+.PARAMETER Credential
+    A MySQL user and password, so a caller that already asked for the password can run a
+    listing without a second prompt. For a local development machine only.
+
+    With this parameter each mysql call is started through System.Diagnostics.Process with
+    the password written into that one child's environment block as MYSQL_PWD. The
+    password never reaches a command line, a file, the log, the screen, an error message
+    or $env: in this session. What that does not cover: while each call runs, roughly a
+    second, another process running as this user can read that child's environment, and a
+    PowerShell string cannot be wiped from memory afterwards. Refused unless -MySqlHost is
+    a loopback address, and refused outright with -Drop.
+
+    Without this parameter nothing changes: the script prompts for the user and lets the
+    mysql client prompt for the password through -p, and no password reaches PowerShell at
+    all.
+
+.PARAMETER MySqlClient
+    Test seam. The client to run, 'mysql' by default. scripts\check-task.ps1 -SelfTest
+    points it at a stand-in so it can prove how the password is handed over without a
+    MySQL server. Leave it alone in normal use.
+
+.PARAMETER MySqlClientPrefixArguments
+    Test seam. Arguments placed before the client's own, so the stand-in above can be a
+    script rather than an executable. Leave it alone in normal use.
 
 .PARAMETER MySqlHost
     The MySQL host. Defaults to 127.0.0.1.
@@ -50,17 +90,63 @@
     powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1 -Drop
 
     Lists what would be dropped, then asks for the word YES before dropping it.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1 -ListOnly
+
+    Lists the matched databases only, and writes their names to the success stream.
+    Drops nothing. Used by scripts\check-task.ps1 to count leftovers before and after a
+    check run.
 #>
 
 [CmdletBinding()]
 param(
     [switch] $Drop,
+    [switch] $ListOnly,
+    [string] $MySqlUser,
+    [pscredential] $Credential,
     [string] $MySqlHost = '127.0.0.1',
-    [int] $Port = 3306
+    [int] $Port = 3306,
+    # Test seams. They exist so scripts\check-task.ps1 -SelfTest can put a stand-in in
+    # place of the mysql client and prove how the password is handed over without a MySQL
+    # server. Leave them alone in normal use.
+    [string] $MySqlClient = 'mysql',
+    [string[]] $MySqlClientPrefixArguments = @()
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Every guard below is refused here: before the mysql client is looked for, before the
+# user is prompted, and before a single statement is sent.
+
+# -ListOnly is a reporting mode and -Drop is a destructive one.
+if ($ListOnly -and $Drop) {
+    Write-Host '[FAIL] -ListOnly and -Drop cannot be used together. -ListOnly never drops anything.' -ForegroundColor Red
+    exit 1
+}
+
+# -Credential puts the password in the environment of each mysql child. That is for a
+# local development machine and a reporting run, never for a destructive one: -Drop keeps
+# the client's own password prompt.
+if ($null -ne $Credential -and $Drop) {
+    Write-Host '[FAIL] -Credential cannot be used with -Drop. Run the drop without it and let the mysql client ask for the password.' -ForegroundColor Red
+    exit 1
+}
+
+# MYSQL_PWD travels no further than this machine, so the host must be this machine.
+$loopbackHosts = @('127.0.0.1', '::1', 'localhost')
+
+if ($null -ne $Credential -and $loopbackHosts -notcontains $MySqlHost.ToLowerInvariant()) {
+    Write-Host ("[FAIL] -Credential is only accepted for a loopback host ({0}). This run names '{1}'." -f ($loopbackHosts -join ', '), $MySqlHost) -ForegroundColor Red
+    exit 1
+}
+
+# Both given and disagreeing is a mistake worth refusing rather than silently resolving.
+if ($null -ne $Credential -and -not [string]::IsNullOrWhiteSpace($MySqlUser) -and $Credential.UserName -ne $MySqlUser) {
+    Write-Host ("[FAIL] -MySqlUser says '{0}' and -Credential carries '{1}'. Give one, or make them agree." -f $MySqlUser, $Credential.UserName) -ForegroundColor Red
+    exit 1
+}
 
 # The only two patterns this script knows. Underscores are escaped because the
 # right-hand side of LIKE treats an unescaped `_` as a single-character wildcard,
@@ -101,23 +187,112 @@ function Write-Section {
     Write-Host ('-' * $Text.Length) -ForegroundColor Cyan
 }
 
-$mysql = Get-Command mysql -ErrorAction SilentlyContinue
+$mysql = Get-Command $MySqlClient -ErrorAction SilentlyContinue
 
 if ($null -eq $mysql) {
-    Write-Host '[FAIL] The mysql client is not on PATH. Add your MySQL bin directory to PATH and try again.' -ForegroundColor Red
+    Write-Host ("[FAIL] The mysql client '{0}' was not found. Add your MySQL bin directory to PATH and try again." -f $MySqlClient) -ForegroundColor Red
     exit 1
 }
 
-$user = Read-Host 'MySQL user'
+if ($null -ne $Credential) { $user = $Credential.UserName }
+elseif (-not [string]::IsNullOrWhiteSpace($MySqlUser)) { $user = $MySqlUser }
+else { $user = Read-Host 'MySQL user' }
 
 if ([string]::IsNullOrWhiteSpace($user)) {
     Write-Host '[FAIL] No user given.' -ForegroundColor Red
     exit 1
 }
 
-# -p with no value: the client prompts for the password itself, so nothing lands
-# in this script, in the process list or in the shell history.
-$connection = @('-h', $MySqlHost, '-P', "$Port", '-u', $user, '-p')
+# Without -Credential: -p with no value, so the client prompts for the password itself and
+# nothing lands in this script, in the process list or in the shell history. With
+# -Credential there is no -p at all; see Invoke-MySqlAsChild below.
+$connection = @($MySqlClientPrefixArguments) + @('-h', $MySqlHost, '-P', "$Port", '-u', $user)
+
+if ($null -eq $Credential) { $connection += '-p' }
+
+function ConvertTo-CommandLineArgument {
+    # Quotes one token for a Windows command line. The only values that reach it are this
+    # script's own constants, a host, a port, a user name and the SQL below, none of which
+    # contains a double quote or ends in a backslash.
+    param([Parameter(Mandatory)] [AllowEmptyString()] [string] $Token)
+
+    if ($Token -eq '') { return '""' }
+    if ($Token -notmatch '[\s"]') { return $Token }
+
+    return '"' + ($Token -replace '"', '\"') + '"'
+}
+
+function Invoke-MySqlAsChild {
+    <#
+        Runs one mysql statement with the password in the environment of that one child
+        process and nowhere else.
+
+        ProcessStartInfo.Environment starts as a copy of this process's variables; writing
+        MYSQL_PWD into it changes the child's block only, so $env:MYSQL_PWD in this session
+        stays untouched and the password never reaches a command line, a file or the shell
+        history. What it cannot hide: while the child runs, another process running as this
+        user can read that child's environment, and a PowerShell string cannot be wiped
+        from memory. That is why this path is for a loopback host on a development machine
+        and is refused with -Drop.
+    #>
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Sql,
+        [Parameter(Mandatory)] [pscredential] $ClientCredential
+    )
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = (Get-Command $MySqlClient).Source
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    $psi.StandardOutputEncoding = $utf8NoBom
+    $psi.StandardErrorEncoding = $utf8NoBom
+
+    # -N drops the header row, -B gives tab-separated output. No -p and no password here:
+    # these are the arguments any other process can read.
+    $tokens = @($connection) + @('-N', '-B', '-e', $Sql)
+    $psi.Arguments = (@($tokens | ForEach-Object { ConvertTo-CommandLineArgument -Token $_ }) -join ' ')
+
+    # The one place the password exists outside the credential object. Written straight
+    # into the child's environment block and dropped immediately after.
+    $psi.Environment['MYSQL_PWD'] = $ClientCredential.GetNetworkCredential().Password
+
+    $child = New-Object System.Diagnostics.Process
+    $child.StartInfo = $psi
+
+    $lines = New-Object System.Collections.Generic.List[string]
+
+    try {
+        [void] $child.Start()
+
+        # Read both streams to the end before waiting, so neither pipe can fill and stall
+        # the child. Standard error is text here and is never merged with 2>&1, which would
+        # make it an error record and, under this script's Stop preference, terminating.
+        $outText = $child.StandardOutput.ReadToEnd()
+        $errText = $child.StandardError.ReadToEnd()
+
+        $child.WaitForExit()
+
+        foreach ($text in @($outText, $errText)) {
+            if ([string]::IsNullOrEmpty($text)) { continue }
+            foreach ($line in ($text -split "`r?`n")) { $lines.Add($line) }
+        }
+
+        return [pscustomobject]@{
+            ExitCode = $child.ExitCode
+            Lines    = @($lines | Where-Object { $_ -ne '' })
+        }
+    }
+    finally {
+        # Not required for correctness, but it keeps the plaintext copy out of the
+        # ProcessStartInfo for the rest of the run.
+        $psi.Environment['MYSQL_PWD'] = ''
+        $child.Dispose()
+    }
+}
 
 function Invoke-MySql {
     param(
@@ -125,9 +300,16 @@ function Invoke-MySql {
         [switch] $AllowFailure
     )
 
-    # -N drops the header row, -B gives tab-separated output.
-    $output = & mysql @connection '-N' '-B' '-e' $Sql 2>&1
-    $code = $LASTEXITCODE
+    if ($null -ne $Credential) {
+        $result = Invoke-MySqlAsChild -Sql $Sql -ClientCredential $Credential
+        $code = $result.ExitCode
+        $output = $result.Lines
+    }
+    else {
+        # -N drops the header row, -B gives tab-separated output.
+        $output = & $MySqlClient @connection '-N' '-B' '-e' $Sql 2>&1
+        $code = $LASTEXITCODE
+    }
 
     if ($code -ne 0 -and -not $AllowFailure) {
         Write-Host "[FAIL] MySQL refused the statement (exit $code):" -ForegroundColor Red
@@ -182,6 +364,18 @@ if ($rejected.Count -gt 0) {
     Write-Host ''
     Write-Host ("Skipped {0} name(s) that matched the query but failed the second check:" -f $rejected.Count) -ForegroundColor Yellow
     $rejected | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
+}
+
+if ($ListOnly) {
+    # The matched names go to the success stream, so a caller receives a string array and
+    # never parses the lines printed above. Everything below this point is skipped: the
+    # account listing is a second mysql invocation, and skipping it is what keeps a
+    # listing run to one password prompt.
+    foreach ($candidate in $candidates) {
+        Write-Output $candidate.Name
+    }
+
+    exit 0
 }
 
 Write-Section 'Leftover MySQL accounts (listed only, never dropped)'
@@ -278,7 +472,7 @@ try {
     # client does not read a backslash as an escape.
     $sourceCommand = 'source ' + ($scriptPath -replace '\\', '/')
 
-    $batchOutput = @(& mysql @connection '-N' '-B' '-e' $sourceCommand 2>&1)
+    $batchOutput = @(& $MySqlClient @connection '-N' '-B' '-e' $sourceCommand 2>&1)
     $batchExitCode = $LASTEXITCODE
 }
 finally {
