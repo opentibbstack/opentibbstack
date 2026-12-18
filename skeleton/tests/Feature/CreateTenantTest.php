@@ -61,10 +61,16 @@ it('creates the database, the account, the schema and an active tenant', functio
         ->and($tenant->getAttribute('db_username'))->toBe($account)
         ->and($tenant->getAttribute('state'))->toBe(TenantState::Active)
         ->and($this->databaseExists($database))->toBeTrue()
-        // The tenant migration folder is empty until task T3a, so the only
-        // table is the migrator's own repository — which is itself the proof
-        // that the new account can write to its own database.
-        ->and($this->tablesIn($database))->toBe(['migrations']);
+        // The migrator's own repository and the tenant schema the migrations
+        // built — the three role tables of task T4, which are every tenant
+        // migration there is. That the tables are here at all is the proof that
+        // the new account can write to its own database.
+        ->and($this->tablesIn($database))->toBe([
+            'migrations',
+            'role_assignments',
+            'role_permissions',
+            'roles',
+        ]);
 });
 
 it('normalises the subdomain before it checks or stores it', function (): void {

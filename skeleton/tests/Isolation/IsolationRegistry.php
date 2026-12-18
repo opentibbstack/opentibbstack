@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Tests\Isolation;
 
+use OpenTibbStack\Core\Models\Tenant\Role;
+use OpenTibbStack\Core\Models\Tenant\RoleAssignment;
 use OpenTibbStack\Core\Tenancy\SwitchTenantCache;
 use OpenTibbStack\Core\Tenancy\SwitchTenantDatabase;
 use OpenTibbStack\Core\Tenancy\SwitchTenantQueue;
 use OpenTibbStack\Core\Tenancy\SwitchTenantSession;
 use Tests\Isolation\Cases\CacheIsolationCase;
 use Tests\Isolation\Cases\QueueIsolationCase;
+use Tests\Isolation\Cases\RoleRowsIsolationCase;
 use Tests\Isolation\Cases\SessionIsolationCase;
 use Tests\Isolation\Cases\TenantRowsIsolationCase;
 
@@ -133,6 +136,7 @@ final class IsolationRegistry
     {
         return [
             new TenantRowsIsolationCase,
+            new RoleRowsIsolationCase,
             new CacheIsolationCase,
             new SessionIsolationCase,
             new QueueIsolationCase,
@@ -207,19 +211,24 @@ final class IsolationRegistry
     /**
      * Every tenant model that has an isolation case.
      *
-     * Empty, because there are no tenant models until Phase 2: the tenant
-     * migration folder is still empty — task T3a shipped the command that runs
-     * it, not a migration — and
-     * `OpenTibbStack\Core\Models\Tenant` holds nothing. The list is not vacuous
-     * for all that — `tests/Feature/Isolation/TenantModelCoverageTest.php`
-     * proves the detector reports an unregistered tenant model, against a
-     * fixture, so the first real one cannot land unnoticed.
+     * The first two arrived with Phase 2 task T4, which ships the tenant role
+     * schema and the first tenant migration. Both are covered by one case,
+     * {@see RoleRowsIsolationCase}: the marker is a role's name and the role is
+     * only read back if it has an assignment, so a pass needs both tables to
+     * belong to the current tenant.
+     *
+     * A tenant model found in the source tree and missing from this list fails
+     * `tests/Feature/Isolation/TenantModelCoverageTest.php`, and so does an
+     * entry here that no longer names a model.
      *
      * @return list<class-string>
      */
     public static function coveredTenantModels(): array
     {
-        return [];
+        return [
+            Role::class,
+            RoleAssignment::class,
+        ];
     }
 
     /**

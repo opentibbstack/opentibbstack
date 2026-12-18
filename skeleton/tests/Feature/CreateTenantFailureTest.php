@@ -394,7 +394,14 @@ it('leaves a complete but suspended tenant when the activation cannot be audited
         // which a platform admin makes with a state command (task T11). No code
         // path deletes a tenant database (decision 0008).
         ->and($this->databaseExists($this->expectedDatabase()))->toBeTrue()
-        ->and($this->tablesIn($this->expectedDatabase()))->toBe(['migrations'])
+        // The migrator's table and the tenant schema task T4 ships: the
+        // migrations ran, which is what "the tenant works" means here.
+        ->and($this->tablesIn($this->expectedDatabase()))->toBe([
+            'migrations',
+            'role_assignments',
+            'role_permissions',
+            'roles',
+        ])
         ->and($this->accountExists($this->expectedAccount()))->toBeTrue();
 
     $tenant->makeCurrent();
