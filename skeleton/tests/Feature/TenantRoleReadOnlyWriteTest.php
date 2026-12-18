@@ -206,7 +206,11 @@ it('still lets a read-only practice read its own roles', function (): void {
     // writes, so the models read and the grant filter works.
     $role = Role::query()->where('name', 'readonly-existing')->firstOrFail();
 
-    expect(Role::query()->count())->toBe(1)
+    // Four roles: the three a created tenant now arrives with, seeded by step 7
+    // (task T5), and this file's own fixture role, which is the only one that is
+    // not built in.
+    expect(Role::query()->count())->toBe(4)
+        ->and(Role::query()->where('built_in', false)->count())->toBe(1)
         ->and($role->grantedPermissionNames())->toBe(['core.roles.view'])
         ->and($role->assignments()->count())->toBe(1);
 });
@@ -230,10 +234,12 @@ it('writes through the same model calls when the practice is active', function (
     // are broken rather than because the gate refused them.
     expect(array_unique(array_values(readOnlyRoleWriteOutcomes($roleId))))->toBe(['wrote']);
 
-    // What the sequence leaves behind: the role it inserted, with every
-    // assignment and grant deleted and the original role deleted last.
+    // What the sequence leaves behind: the three seeded roles (task T5) plus the
+    // role it inserted, with every assignment and grant deleted — the seeded
+    // grants included, because two of the shapes delete every row in their
+    // table — and the original fixture role deleted last.
     expect(readOnlyRoleRowCounts())->toBe([
-        Role::TABLE => 1,
+        Role::TABLE => 4,
         Role::TABLE_PERMISSIONS => 0,
         RoleAssignment::TABLE => 0,
     ]);

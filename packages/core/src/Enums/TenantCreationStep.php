@@ -14,9 +14,10 @@ namespace OpenTibbStack\Core\Enums;
  * The steps of creating a tenant, in the order they run (Phase 1 deliverable 4,
  * task T6).
  *
- * Creating a tenant is six things that cannot share a transaction: one landlord
- * transaction, then three statements on a MySQL server that does not roll back
- * DDL, then a migration run, then a second landlord transaction. So a failure
+ * Creating a tenant is seven things that cannot share a transaction: one
+ * landlord transaction, then three statements on a MySQL server that does not
+ * roll back DDL, then a migration run, then the seeding of the tenant's
+ * defaults in its own database, then a second landlord transaction. So a failure
  * has to say *where* it stopped, because what is left behind differs at every
  * step and an operator's next move differs with it.
  *
@@ -57,6 +58,20 @@ enum TenantCreationStep: string
      * The tenant migrations, run inside the new database as its own account.
      */
     case Migrations = 'migrations';
+
+    /**
+     * Seeding the tenant's defaults: the three built-in roles and their
+     * permission grants, written inside the new database while the tenant is
+     * still `suspended` (decision 0019, MASTERPLAN Phase 2 deliverable 15,
+     * task T5).
+     *
+     * A failure here leaves the same thing a failed migration leaves: the
+     * rollback drops the tables — which takes the seeded rows with them, so no
+     * un-audited role row survives — and drops the account, the database is
+     * left in place and empty, and the tenant stays `suspended`. No code path
+     * deletes a tenant database (decision 0008).
+     */
+    case Seeding = 'seeding';
 
     /**
      * The landlord transaction that flips the tenant to `active` and writes

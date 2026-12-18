@@ -1,6 +1,6 @@
 # 0002 — Let the test harness drop its own throwaway tenant databases
 
-Status: Proposed
+Status: Accepted — Option D, 2026-12-09. No decision file; recorded in this file's Decision section.
 Date: 2026-12-08
 Affects: no agreed decision file. It changes an invariant stated in `packages/core/src/Database/StatementPolicy.php`, `packages/core/src/Enums/BypassPurpose.php` and `packages/core/src/Exceptions/StatementRefused.php`, and repeated in `packages/core/src/Tenancy/TenantConnection.php`, `CreateTenant.php`, `TenantNames.php`, `packages/core/src/Console/TenantOrphansCommand.php` and `skeleton/README.md`.
 Raised by: Phase 1 task T9 (tenant-aware iteration, jobs and schedule)

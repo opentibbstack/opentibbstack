@@ -7,21 +7,32 @@ declare(strict_types=1);
 // raises a PHP warning.
 
 /**
- * Proves that only the code allowed to open the tenant write gate's maintenance
- * window can name its key (decision 0008, Phase 1 task T10).
+ * Proves that only the code allowed to open a tenant write gate maintenance
+ * window can name its key (decision 0008, Phase 1 task T10; decision 0019,
+ * Phase 2 task T5).
  *
- * A tenant whose state refuses writes refuses every statement but a read. The
- * window widens that, inside one closure, to the statements a reviewed tenant
- * migration makes: CREATE, ALTER, DROP and RENAME, an INSERT whose target is the
- * migrator's own table, a DELETE in its plain single-table form against that
- * table, and the two literal `SET FOREIGN_KEY_CHECKS` statements Laravel's MySQL
- * grammar emits. Never UPDATE, never a multi-table DELETE, never a verb a
- * migration does not need, never a multi-statement string, and never anything at
- * all for an active tenant, which the gate does not restrict.
+ * A tenant whose state refuses writes refuses every statement but a read. Two
+ * windows widen that, inside one closure each, and their permitted sets are
+ * disjoint:
  *
- * One job needs it: running the tenant migrations, which happens inside a tenant
- * that is still `suspended` because it is being created, and inside a
- * `read-only` tenant that `ots:migrate-tenants` covers by default.
+ *  - the **schema** window, to the statements a reviewed tenant migration
+ *    makes: CREATE, ALTER, DROP and RENAME, an INSERT whose target is the
+ *    migrator's own table, a DELETE in its plain single-table form against that
+ *    table, and the two literal `SET FOREIGN_KEY_CHECKS` statements Laravel's
+ *    MySQL grammar emits;
+ *  - the **seeding** window, to one plain `INSERT ... VALUES` into `roles` or
+ *    `role_permissions` and nothing else at all — not `role_assignments`, and no
+ *    DDL.
+ *
+ * Never UPDATE, never a multi-table DELETE, never a verb neither job needs,
+ * never a multi-statement string, and never anything at all for an active
+ * tenant, which the gate does not restrict.
+ *
+ * Two jobs need one each: running the tenant migrations, which happens inside a
+ * tenant that is still `suspended` because it is being created and inside a
+ * `read-only` tenant that `ots:migrate-tenants` covers by default; and seeding
+ * a new practice's built-in roles, which happens inside that same suspended
+ * tenant at `CreateTenant` step 7.
  *
  * The allow-list is this file, in the shape `BypassAllowlistTest` already uses
  * and for the same reasons: whoever adds a second caller has to change it, which
@@ -43,8 +54,18 @@ $allowed = [
     'packages/core/src/Tenancy/TenantMaintenanceKey.php' => 'the key',
     'packages/core/src/Tenancy/TenantWriteGate.php' => 'the gate that takes one',
 
-    // The one caller.
+    // The two callers, one purpose each.
     'packages/core/src/Tenancy/TenantMigrations.php' => 'runs the tenant migrations',
+    'packages/core/src/Tenancy/SeedTenantDefaults.php' => 'seeds a new tenant\'s built-in roles (decision 0019)',
+
+    // Proves what the seeding key permits. The schema window can be proved
+    // through a fixture migration, because TenantMigrations runs whatever SQL a
+    // migration holds; the seeding window has no such indirection, because
+    // SeedTenantDefaults writes two fixed statements. So the bound is proved by
+    // opening the window in a test, which is a line in this reviewed list
+    // rather than a seam in shipped code — the entry BypassAllowlistTest
+    // already carries for StatementPolicyTest.
+    'skeleton/tests/Feature/TenantSeedWindowTest.php' => 'proves what the seeding key permits',
 
     // This allow-list, which names the type in order to scan for it.
     'skeleton/tests/Architecture/TenantMaintenanceAllowlistTest.php' => 'this allow-list',

@@ -6,6 +6,7 @@ use Illuminate\Console\OutputStyle;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Facades\DB;
+use OpenTibbStack\Core\Access\RoleGrants;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\ProvisioningConnection;
@@ -17,6 +18,7 @@ use OpenTibbStack\Core\Exceptions\TenantCreationFailed;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
+use OpenTibbStack\Core\Tenancy\SeedTenantDefaults;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantMigrations;
 use OpenTibbStack\Core\Tenancy\TenantWriteGate;
@@ -41,6 +43,10 @@ use Tests\Support\RefreshesLandlordDatabase;
  *                 a test must not do.
  *  - migrations:  substituted. Phase 1 ships no tenant migration, so there is
  *                 nothing that could fail; task T3a is what adds the first one.
+ *  - seeding:     substituted, two ways (task T5). A seeder that throws, and a
+ *                 real seeder whose audit entry is refused — the second is the
+ *                 shape rule 18 cares about, because the rows commit before the
+ *                 entries are written.
  *  - activation:  a substituted audit log that refuses the completion entry.
  *                 Real in shape: an audit write inside the transaction is
  *                 exactly what can fail there.
@@ -99,6 +105,24 @@ final class T6QueryFailingTenantMigrations extends TenantMigrations
 }
 
 /**
+ * A seeding step that fails (task T5).
+ *
+ * Step 7 writes rows inside the new tenant's database, so what it leaves behind
+ * is the migration step's story with one more thing in it: the seeded rows go
+ * with the tables the rollback drops, which is what keeps `AGENTS.md` rule 18
+ * true when the audit write is the thing that failed.
+ */
+final class T5FailingSeedTenantDefaults extends SeedTenantDefaults
+{
+    public const string MESSAGE = 'seeding the tenant defaults failed';
+
+    public function seed(Tenant $tenant): void
+    {
+        throw new RuntimeException(self::MESSAGE);
+    }
+}
+
+/**
  * An audit log that refuses one action and writes every other one for real.
  */
 final class T6RefusingAudit implements WritesAudit
@@ -140,8 +164,12 @@ afterEach(function (): void {
 /**
  * Replace one collaborator and rebuild the action around it.
  */
-function creationWith(?TenantDatabaseProvisioner $provisioner = null, ?TenantMigrations $migrations = null, ?WritesAudit $audit = null): CreateTenant
-{
+function creationWith(
+    ?TenantDatabaseProvisioner $provisioner = null,
+    ?TenantMigrations $migrations = null,
+    ?WritesAudit $audit = null,
+    ?SeedTenantDefaults $defaults = null,
+): CreateTenant {
     if ($provisioner !== null) {
         app()->instance(TenantDatabaseProvisioner::class, $provisioner);
     }
@@ -154,9 +182,26 @@ function creationWith(?TenantDatabaseProvisioner $provisioner = null, ?TenantMig
         app()->instance(WritesAudit::class, $audit);
     }
 
+    if ($defaults !== null) {
+        app()->instance(SeedTenantDefaults::class, $defaults);
+    }
+
     app()->forgetInstance(CreateTenant::class);
 
     return app(CreateTenant::class);
+}
+
+/**
+ * A seeding step that fails, built with the real collaborators (task T5).
+ */
+function failingSeeder(): T5FailingSeedTenantDefaults
+{
+    return new T5FailingSeedTenantDefaults(
+        app(WritesAudit::class),
+        app(RoleGrants::class),
+        app(TenantWriteGate::class),
+        app(DatabaseManager::class),
+    );
 }
 
 function failingGrantProvisioner(): T6FailingGrantProvisioner
@@ -347,6 +392,50 @@ it('drops the account and empties the database when the migrations fail', functi
             'db_username' => $this->expectedAccount(),
             'cleaned' => ['account'],
         ]);
+});
+
+it('drops the account, the tables and the seeded rows when seeding fails', function (): void {
+    expect(fn (): Tenant => creationWith(defaults: failingSeeder())->create('Unseeded Practice', 'unseeded'))
+        ->toThrow(TenantCreationFailed::class, 'at the [seeding] step');
+
+    $tenant = Tenant::query()->sole();
+
+    expect($tenant->getAttribute('state'))->toBe(TenantState::Suspended)
+        ->and($this->databaseExists($this->expectedDatabase()))->toBeTrue()
+        // The tables the migrations created are gone, and with them any role row
+        // a half-finished seeding had committed: that is what keeps rule 18 true
+        // when the thing that failed is the audit write (task T5).
+        ->and($this->tablesIn($this->expectedDatabase()))->toBe([])
+        ->and($this->accountExists($this->expectedAccount()))->toBeFalse()
+        ->and(lastAuditEntry()?->getAttribute('context'))->toBe([
+            'step' => TenantCreationStep::Seeding->value,
+            'subdomain' => 'unseeded',
+            'database' => $this->expectedDatabase(),
+            'db_username' => $this->expectedAccount(),
+            // The migrations ran before this step, so there were tables to drop
+            // as well as an account. It says what it removed, never what it
+            // meant to.
+            'cleaned' => ['tables', 'account'],
+        ]);
+});
+
+it('fails the creation when a seeded role cannot be audited', function (): void {
+    // Rule 18, the other direction: the role rows commit before the entries are
+    // written, so an audit write that fails has to take the whole creation with
+    // it. The rows go with the tables the rollback drops, so no un-audited role
+    // row survives.
+    $audit = new T6RefusingAudit(app(WritesAudit::class), SeedTenantDefaults::AUDIT_ACTION_ROLE_CREATED);
+
+    expect(fn (): Tenant => creationWith(audit: $audit)->create('Unaudited Practice', 'unaudited'))
+        ->toThrow(TenantCreationFailed::class, 'at the [seeding] step');
+
+    $tenant = Tenant::query()->sole();
+
+    expect($tenant->getAttribute('state'))->toBe(TenantState::Suspended)
+        ->and($this->tablesIn($this->expectedDatabase()))->toBe([])
+        ->and($this->accountExists($this->expectedAccount()))->toBeFalse()
+        ->and(AuditEntry::query()->where('action', SeedTenantDefaults::AUDIT_ACTION_ROLE_CREATED)->count())
+        ->toBe(0);
 });
 
 it('carries nothing from the driver out of a step that failed in the database', function (): void {

@@ -10,6 +10,7 @@ use OpenTibbStack\Core\Exceptions\TenantCreationFailed;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
+use OpenTibbStack\Core\Tenancy\SeedTenantDefaults;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use Tests\Support\CreatesTenantsForReal;
 use Tests\Support\RefreshesLandlordDatabase;
@@ -179,20 +180,38 @@ it('refuses each tenant account on the other tenant database', function (): void
     expect(DB::connection(TenantConnection::NAME)->select('select 1 as ok'))->not->toBeEmpty();
 });
 
-it('audits the start and the completion, and nothing in between', function (): void {
+it('audits the start, the three seeded roles and the completion, in that order', function (): void {
     $tenant = app(CreateTenant::class)->create('Audited Practice', 'audited');
 
     $entries = auditEntriesAfterBaseline($this->landlordAuditBaseline);
 
-    expect($entries)->toHaveCount(2);
+    // Five, and only five: the two this class writes, and one per role that
+    // step 7 seeded (task T5). A sixth would mean a step audited something
+    // nobody reviewed.
+    expect($entries)->toHaveCount(5)
+        ->and(array_map(
+            static fn (AuditEntry $entry): string => (string) $entry->getAttribute('action'),
+            $entries,
+        ))->toBe([
+            CreateTenant::AUDIT_ACTION_STARTED,
+            SeedTenantDefaults::AUDIT_ACTION_ROLE_CREATED,
+            SeedTenantDefaults::AUDIT_ACTION_ROLE_CREATED,
+            SeedTenantDefaults::AUDIT_ACTION_ROLE_CREATED,
+            CreateTenant::AUDIT_ACTION_CREATED,
+        ]);
 
     $started = $entries[0];
-    $created = $entries[1];
+    $created = $entries[4];
 
-    expect($started->getAttribute('action'))->toBe(CreateTenant::AUDIT_ACTION_STARTED)
-        ->and($created->getAttribute('action'))->toBe(CreateTenant::AUDIT_ACTION_CREATED);
+    // The seeded roles are audited as roles, by role id, and never as the
+    // tenant: what was created there is a role row (task T5).
+    foreach (array_slice($entries, 1, 3) as $seeded) {
+        expect($seeded->getAttribute('subject_type'))->toBe(SeedTenantDefaults::AUDIT_SUBJECT)
+            ->and($seeded->getAttribute('tenant_id'))->toBe((int) $tenant->getKey())
+            ->and($seeded->getAttribute('subject_id'))->not->toBe((string) $tenant->getKey());
+    }
 
-    foreach ($entries as $entry) {
+    foreach ([$started, $created] as $entry) {
         expect($entry->getAttribute('subject_type'))->toBe(CreateTenant::AUDIT_SUBJECT)
             ->and($entry->getAttribute('subject_id'))->toBe((string) $tenant->getKey())
             ->and($entry->getAttribute('tenant_id'))->toBe((int) $tenant->getKey());

@@ -326,10 +326,15 @@ it('takes a role\'s grants with it, and refuses to delete a role somebody holds'
     $granted = TenantRoleRowsInTests::role('shape-cascade');
     TenantRoleRowsInTests::grant($granted, 'core.roles.view');
 
-    // A role's grants are part of the role, so they go with it.
+    // A role's grants are part of the role, so they go with it. Counted for
+    // this role alone: a created tenant now arrives already seeded with the
+    // three built-in roles and their six grants (task T5).
     $granted->delete();
 
-    expect(DB::connection(TenantConnection::NAME)->table(Role::TABLE_PERMISSIONS)->count())->toBe(0);
+    expect(DB::connection(TenantConnection::NAME)
+        ->table(Role::TABLE_PERMISSIONS)
+        ->where('role_id', $granted->getKey())
+        ->count())->toBe(0);
 
     $held = TenantRoleRowsInTests::role('shape-restrict');
     TenantRoleRowsInTests::assign($held, 4242);

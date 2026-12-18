@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Enums\StatementVerb;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use OpenTibbStack\Core\Models\Tenant\Role;
 use Throwable;
 
 /**
@@ -59,15 +60,26 @@ use Throwable;
  *  1. Nothing at all, unless the connection is the tenant connection.
  *  2. Nothing at all, if the current tenant's state permits writes. **An active
  *     tenant is never restricted by this class**, which is also why the
- *     maintenance window below can only ever add permission.
+ *     maintenance windows below can only ever add permission.
  *  3. Any string holding more than one statement. The gate reads the verb of the
  *     first statement, and `unprepared()` reaches `PDO::exec()`, which runs them
  *     all — so `select 1; delete from x` is refused on the string rather than on
  *     its first verb. Refused inside the window as well.
  *  4. Nothing, if the statement is a plain SELECT. A practice in read-only is
  *     never cut off from its own records (decision 0008).
- *  5. Everything else — unless the call stack is inside the schema maintenance
- *     window, which permits a reviewed migration's own statements: CREATE,
+ *  5. Everything else — unless the call stack is inside a maintenance window,
+ *     of which there are two and whose permitted sets are **disjoint**
+ *     (decision 0019). The purpose on the {@see TenantMaintenanceKey} that
+ *     opened the window decides which applies.
+ *
+ *     The **seeding** window permits exactly one shape: a plain
+ *     `INSERT ... VALUES` into `roles` or `role_permissions`, with no modifier
+ *     between `INSERT` and `INTO`, no schema qualifier on the target, no
+ *     `SELECT` at any depth and no `ON DUPLICATE KEY UPDATE`. No DDL, no
+ *     DELETE, no `role_assignments`, nothing else at all. See
+ *     {@see guardTheSeedWindow()}.
+ *
+ *     The **schema** window permits a reviewed migration's own statements: CREATE,
  *     ALTER, DROP and RENAME; an INSERT whose target, the identifier after
  *     `INTO`, is the migrator's own table — read with any schema qualifier it
  *     carries, so `migrations.some_table` is a different table and is refused;
@@ -193,9 +205,30 @@ final class TenantWriteGate implements InspectsStatements
     ];
 
     /**
-     * Whether the call stack is inside the schema maintenance window.
+     * The only tables a plain INSERT may name inside the seeding window
+     * (decision 0019, bound 2).
+     *
+     * Two names, here in core and not in a caller's argument, which is what
+     * makes the widening bounded: growing this list is a visible diff in core
+     * and needs a new decision. `role_assignments` is deliberately absent —
+     * seeding creates the built-in roles and their permissions and **no
+     * users** — and so is every other table in a practice's database.
+     *
+     * @var list<string>
      */
-    private bool $maintaining = false;
+    private const array SEED_WINDOW_TABLES = [
+        Role::TABLE,
+        Role::TABLE_PERMISSIONS,
+    ];
+
+    /**
+     * The purpose of the maintenance window the call stack is inside, or null
+     * when it is inside none.
+     *
+     * One property rather than one flag per purpose: a statement is inside at
+     * most one window, and two booleans could disagree about that.
+     */
+    private ?string $window = null;
 
     /**
      * Whether this unit of work has already written its audit entry.
@@ -218,15 +251,18 @@ final class TenantWriteGate implements InspectsStatements
     ) {}
 
     /**
-     * Run $work with the schema maintenance window open, and shut it again.
+     * Run $work with the maintenance window the key names open, and shut it
+     * again.
      *
-     * Only {@see TenantMigrations} may call this. The window is shut in a
-     * `finally`, so a migration that throws does not leave it open, and it is
-     * per-call-stack rather than a counter nobody resets.
+     * Only {@see TenantMigrations} and {@see SeedTenantDefaults} may call this,
+     * each with its own purpose. The window is shut in a `finally`, so work
+     * that throws does not leave it open, and it is per-call-stack rather than
+     * a counter nobody resets.
      *
-     * Nested calls are not a thing a migration does, and the previous value is
-     * restored rather than assumed to be false, so a nested call could not shut
-     * an outer window early.
+     * Nested calls are not a thing either caller does, and the previous value
+     * is restored rather than assumed to be null, so a nested call could not
+     * shut an outer window early — nor could it leave the outer window reading
+     * as the inner one's purpose.
      *
      * @template TReturn
      *
@@ -235,13 +271,13 @@ final class TenantWriteGate implements InspectsStatements
      */
     public function during(TenantMaintenanceKey $key, Closure $work): mixed
     {
-        $previous = $this->maintaining;
-        $this->maintaining = true;
+        $previous = $this->window;
+        $this->window = $key->purpose;
 
         try {
             return $work();
         } finally {
-            $this->maintaining = $previous;
+            $this->window = $previous;
         }
     }
 
@@ -313,7 +349,7 @@ final class TenantWriteGate implements InspectsStatements
             return;
         }
 
-        if (! $this->maintaining) {
+        if ($this->window === null) {
             throw $this->refuse(TenantWriteRefused::stateRefusesWrites(
                 $connection,
                 $verb,
@@ -323,7 +359,113 @@ final class TenantWriteGate implements InspectsStatements
             ));
         }
 
+        if ($this->window === TenantMaintenanceKey::PURPOSE_SEED) {
+            $this->guardTheSeedWindow($connection, $text, $verb, $tenantId, $state);
+
+            return;
+        }
+
         $this->guardTheWindow($connection, $sql, $text, $verb, $tenantId, $state);
+    }
+
+    /**
+     * Decide one statement inside the seeding window (decision 0019).
+     *
+     * The window permits **one verb into two tables** and nothing else, so this
+     * is a list of conditions a plain INSERT satisfies and every other form
+     * fails. It shares nothing with the schema window: no DDL, no
+     * `SET FOREIGN_KEY_CHECKS`, no statement against the migrator's own table,
+     * no DELETE. Bound 4 of the decision: the two sets are disjoint, so neither
+     * purpose can be used to do the other's job.
+     *
+     * The conditions, all of them:
+     *
+     *  1. the verb is INSERT — `REPLACE` is its own verb and is refused here
+     *     with every other one;
+     *  2. nothing sits between `INSERT` and `INTO`, which refuses `INSERT
+     *     IGNORE`, `INSERT LOW_PRIORITY` and `INSERT DELAYED` on the statement's
+     *     own text rather than on a modifier list somebody can grow;
+     *  3. the identifier after `INTO` is one of {@see SEED_WINDOW_TABLES}, read
+     *     with any schema qualifier it carries (task T11), so `other.roles` is a
+     *     different table and is refused;
+     *  4. `VALUES` appears at depth zero — the plain form. This is what refuses
+     *     `INSERT ... SELECT` and `INSERT ... SET`;
+     *  5. `SELECT` appears nowhere, at **any** depth, so one smuggled into a
+     *     `VALUES` expression is refused too;
+     *  6. neither `UPDATE` nor the phrase `ON DUPLICATE KEY` appears, because an
+     *     `ON DUPLICATE KEY UPDATE` is an UPDATE under another name and UPDATE
+     *     is refused under every circumstance.
+     *
+     * Condition 6 reads whole words: `updated_at` in a column list is the token
+     * `UPDATED_AT`, which is not `UPDATE`, and `TenantSeedWindowTest` asserts
+     * that rather than leaving it to be rediscovered — a future reading of this
+     * rule as a substring search would break seeding everywhere at once.
+     *
+     * @throws TenantWriteRefused
+     */
+    private function guardTheSeedWindow(
+        string $connection,
+        StatementText $text,
+        StatementVerb $verb,
+        int $tenantId,
+        TenantState $state,
+    ): void {
+        if ($verb !== StatementVerb::Insert) {
+            throw $this->refuse(TenantWriteRefused::windowDoesNotPermit(
+                $connection,
+                $verb,
+                $tenantId,
+                $state,
+                sprintf(
+                    'the seeding window permits one verb, a plain INSERT into [%s]. [%s] is not it.',
+                    implode('] or [', self::SEED_WINDOW_TABLES),
+                    $verb->value,
+                ),
+                $text->sanitized(),
+            ));
+        }
+
+        if (! $this->permitsSeedInsert($text)) {
+            throw $this->refuse(TenantWriteRefused::windowDoesNotPermit(
+                $connection,
+                $verb,
+                $tenantId,
+                $state,
+                sprintf(
+                    'an INSERT inside the seeding window is permitted only in its plain VALUES form, with no '
+                    .'IGNORE and no modifier, with no SELECT and no ON DUPLICATE KEY UPDATE, and only into '
+                    .'[%s].',
+                    implode('] or [', self::SEED_WINDOW_TABLES),
+                ),
+                $text->sanitized(),
+            ));
+        }
+    }
+
+    /**
+     * Whether an INSERT inside the seeding window is the plain form against one
+     * of the two seeded tables. See {@see guardTheSeedWindow()} for each
+     * condition and why it is there.
+     */
+    private function permitsSeedInsert(StatementText $text): bool
+    {
+        if ($text->tokensBefore('INTO') !== [StatementVerb::Insert->value]) {
+            return false;
+        }
+
+        if (! in_array($text->identifierAfter('INTO'), self::SEED_WINDOW_TABLES, true)) {
+            return false;
+        }
+
+        if (! $text->containsWordAtTopLevel('VALUES')) {
+            return false;
+        }
+
+        if ($text->containsWord('SELECT') || $text->containsWord('UPDATE')) {
+            return false;
+        }
+
+        return ! $text->containsPhrase('ON DUPLICATE KEY');
     }
 
     /**
