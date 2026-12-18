@@ -55,17 +55,20 @@ use Throwable;
  *  4. CREATE USER
  *  5. GRANT, on that one database
  *  6. tenant migrations, as the tenant's own account
- *  7. seed defaults                              (nothing to seed in Phase 1)
+ *  7. seed defaults: the three built-in roles and their grants (task T5)
  *  8. landlord transaction: state = active, write tenant.created
  * ```
  *
  * Steps 2 and 8 are transactional and carry their audit entry inside the
  * transaction, so a change and its entry land together or not at all. Steps 3
- * to 6 cannot be: MySQL does not roll back DDL, and the tenant schema lives in
- * a different database from the audit log, which means a different connection
- * and a different transaction. That is why there are two entries rather than
- * one — the first says the work started, the second says how it ended, and
- * neither claims an outcome it could not see.
+ * to 7 cannot be: MySQL does not roll back DDL, and the tenant schema and its
+ * seeded rows live in a different database from the audit log, which means a
+ * different connection and a different transaction. That is why there are two
+ * entries rather than one — the first says the work started, the second says
+ * how it ended, and neither claims an outcome it could not see. Step 7's own
+ * entries, one per seeded role, are written by
+ * {@see SeedTenantDefaults} after its rows commit, and a failure to write one
+ * fails the step, which drops the rows with the tables.
  *
  * ## What a failure leaves behind
  *
@@ -128,6 +131,7 @@ final class CreateTenant
         private readonly TenantMigrations $migrations,
         private readonly TenantNames $names,
         private readonly DatabaseManager $databaseManager,
+        private readonly SeedTenantDefaults $defaults,
         private readonly Closure $newTenant,
     ) {}
 
@@ -170,10 +174,7 @@ final class CreateTenant
 
         $this->migrate($tenant, $id, $database, $account, $output);
 
-        // Step 7, seeding a tenant's defaults, has nothing to seed in Phase 1:
-        // there are no tenant models, roles or settings until Phase 2, and the
-        // tenant migration folder is empty until task T3a. Carried forward to
-        // Phase 2 rather than faked here.
+        $this->seed($tenant, $id, $database, $account);
 
         $this->activate($tenant, $id, $database, $account);
 
@@ -311,6 +312,39 @@ final class CreateTenant
     }
 
     /**
+     * Step 7: the tenant's defaults, written inside the new database while the
+     * tenant is still `suspended`.
+     *
+     * Phase 1 carried this step as a documented no-op: there were no tenant
+     * models, roles or settings to seed and the tenant migration folder was
+     * empty. From task T5 it writes the three built-in roles and their
+     * permission grants (MASTERPLAN Phase 2 deliverable 15), through the
+     * seeding maintenance window decision 0019 grants it.
+     *
+     * The rollback is the migration step's: the tables go, which takes the
+     * seeded rows with them, and the account goes. The database is left in
+     * place and empty and the tenant stays `suspended`, so a failure here can
+     * never leave a practice reachable with half a permission set — or with a
+     * role row no audit entry records.
+     */
+    private function seed(Tenant $tenant, int $id, string $database, string $account): void
+    {
+        try {
+            $this->defaults->seed($tenant);
+        } catch (Throwable $exception) {
+            throw $this->fail(
+                TenantCreationStep::Seeding,
+                $tenant,
+                $id,
+                $database,
+                $account,
+                $this->rollBack($account, $database, dropTables: true),
+                $exception,
+            );
+        }
+    }
+
+    /**
      * Step 8: active, and audited as created.
      *
      * Nothing is torn down when this fails. The tenant is complete and working;
@@ -418,6 +452,11 @@ final class CreateTenant
      * `PDOException` underneath and never the statement, and one statement on
      * that path is a credential. Replacing those too would throw away the one
      * sentence that says which MySQL object could not be made.
+     *
+     * `TenantSeedingRefused` is in that second group for the same reason: it
+     * carries ids and a `DriverDiagnosis`, never a role name and never the
+     * driver's own message, and it is built that way precisely so it can be
+     * carried out of here.
      */
     private static function safeCause(Throwable $exception): Throwable
     {

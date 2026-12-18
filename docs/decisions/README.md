@@ -20,6 +20,9 @@ These files record what Max agreed on 15 November 2026. They are read-only for A
 | [0014](0014-architecture-layers-and-model-api.md) | Architecture layers, public model API, boundary rules |
 | [0015](0015-tenant-name-classification.md) | Classification of the tenant name column |
 | [0016](0016-audit-actor-label-and-key-ref.md) | Audit actor labels, and which key wrote an audit row |
+| [0017](0017-identity-email-classification.md) | Classification of the identity email column |
+| [0018](0018-roles-and-permissions-in-core.md) | Roles and permissions: no package, built in core |
+| [0019](0019-tenant-seeding-maintenance-window.md) | Seeding a new tenant's defaults in a second maintenance window |
 
 ## Template for a new decision or proposal
 

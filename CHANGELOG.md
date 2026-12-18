@@ -17,6 +17,63 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **Built-in roles, and the first writer of a role row** (task P2-T5). A practice created by
+  `ots:create-tenant` now comes out with `Tenant Admin`, `Doctor` and `Staff`, their permission
+  grants, and **no users** — the Phase 2 acceptance check carried forward from Phase 1
+  deliverable 4 (deliverables 7 and 15, decisions 0004, 0018 and 0019). Step 7 of
+  `OpenTibbStack\Core\Tenancy\CreateTenant`, a documented no-op since Phase 1, is now
+  `OpenTibbStack\Core\Tenancy\SeedTenantDefaults`.
+
+  **Six grant rows, from four permission names.** `Tenant Admin` holds all four core
+  permissions; `Doctor` and `Staff` hold `core.memberships.view` and nothing else. Seeing who
+  works in this practice is the minimum a colleague list needs and touches no clinical data,
+  and everything that would really separate a doctor from a receptionist is a permission no task
+  has approved — inventing one here would be inventing a requirement (`AGENTS.md` rule 3). The
+  consequence for Phase 5 deliverable 6 is recorded rather than discovered: those two roles reach
+  the memberships screen read-only and no roles screen at all, so that screen needs a
+  view-without-manage state. The list lives in `OpenTibbStack\Core\Access\BuiltInRoles`, in code
+  and not in rows, pinned by an exact-list test.
+
+  **A second maintenance window, disjoint from the first** (decision 0019). `CreateTenant` holds
+  a tenant `suspended` for the whole of its work, where the write gate refuses every statement
+  but a plain SELECT, so seeding runs inside `TenantMaintenanceKey::forTenantSeed()`. That window
+  permits **one verb into two tables**: a plain `INSERT ... VALUES` into `roles` or
+  `role_permissions`, with no modifier between `INSERT` and `INTO`, no schema qualifier on the
+  target, no `SELECT` at any depth and no `ON DUPLICATE KEY UPDATE`. Not `role_assignments`:
+  seeding creates no users, and that is enforced rather than intended. The schema window gains
+  nothing — it still refuses a role-table INSERT — so neither purpose can do the other's job, and
+  the table list sits in the gate, in core, where growing it is a reviewed diff and needs its own
+  decision.
+
+  **Five statements, and the ids are read rather than returned.** A multi-row INSERT returns no
+  ids, and every form that would avoid reading them back — `INSERT ... SELECT`,
+  `ON DUPLICATE KEY UPDATE`, `REPLACE`, `INSERT IGNORE` — is a form decision 0019 refuses. A plain
+  SELECT was always permitted, so the seeder reads. `built_in` is read with them: a row carrying a
+  built-in name with `built_in = 0` is a custom role or a hand edit, and seeding refuses rather
+  than granting onto it. Idempotency is on the unique keys, not on the reader's good behaviour.
+
+  **The catch the roles migration said the first writer owed.** MySQL builds its duplicate-key
+  message out of the colliding value, which on `roles.name` is a role name, so no `QueryException`
+  from either role table is rendered, attached or passed to `report()`: it becomes a
+  `TenantSeedingRefused` carrying `DriverDiagnosis`'s SQLSTATE and error number and nothing else.
+  No refusal, log line or audit entry anywhere on this path names a role — ids only, which is
+  Max's standing rule for the plain `roles.name`.
+
+  **Audited, and the audit can fail the creation.** One `tenant_role.created` entry per seeded
+  role, by role id, with `built_in` and the permission names in its context; one
+  `tenant_role.permission_granted` for a grant added to a role that already existed. The rows
+  commit in a tenant transaction and the entries are written in a landlord one, because two
+  databases cannot share a transaction — so a failed audit write fails step 7, and step 7's
+  rollback drops the tables, which takes the committed rows with them. No un-audited role row
+  survives (`AGENTS.md` rule 18). `TenantCreationStep` gains one additive case, `Seeding`.
+
+  **Nothing re-seeds an existing practice.** A tenant created before this release has empty role
+  tables, and no command fixes that: whether a later change to a built-in role's permission set
+  should reach existing practices is the open question the T4 migration already recorded, and T5
+  is not the task that answers it. Nothing is enforced yet either — the permission gate is a later
+  task, so a seeded grant changes no answer, and a permission held by nobody still denies
+  everybody.
+
 - **Tenant roles, and the first tenant migration** (task P2-T4). Each tenant database now holds
   three tables — `roles`, `role_permissions` and `role_assignments` — created by the first
   migrations ever to live in `skeleton/database/migrations/tenant/` (decisions 0004 and 0018,

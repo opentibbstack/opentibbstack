@@ -992,13 +992,26 @@ password are generated.
   primary key. The password is 32 bytes of `random_bytes()` as hexadecimal, stored through
   the encrypted cast, shown nowhere and logged nowhere.
 - **The row goes in `suspended` and is flipped to `active` last**, only once the database,
-  the account, the grants and the tenant migrations have all succeeded. Both state changes
-  share a transaction with their audit entry: `tenant.creation_started`, then
-  `tenant.created`.
+  the account, the grants, the tenant migrations and the seeding of the practice's defaults
+  have all succeeded. Both state changes share a transaction with their audit entry:
+  `tenant.creation_started`, then `tenant.created`.
+- **The practice comes out with its three built-in roles and no users.** Step 7 seeds
+  `Tenant Admin`, `Doctor` and `Staff` with `built_in = 1` and their permission grants —
+  `Tenant Admin` holds all four core permissions, `Doctor` and `Staff` hold
+  `core.memberships.view` — and writes **no** `role_assignments` row: who may enter a
+  practice is a membership in the landlord database (`ots:add-identity-membership`), and what
+  they may do there is a role somebody has to assign. Each seeded role is audited as
+  `tenant_role.created`, by role id, with its permissions in the context and never its name.
+  Nothing re-seeds an existing practice: **a tenant created before this release has empty role
+  tables**, and a re-seeding command is deliberately not built — whether a later change to a
+  built-in role's permissions should reach existing practices is an open question for the task
+  that first makes one.
 
 If any step fails, the command exits non-zero, the tenant row **stays suspended and is
 never deleted**, the rollback removes the MySQL account and any tables a half-finished
-migration left, and `tenant.creation_failed` records the step and what was cleaned up.
+migration left, and `tenant.creation_failed` records the step and what was cleaned up. A
+failure in the seeding step takes the seeded rows with those tables, which is what keeps
+"every write is audited" true when the audit write is the thing that failed.
 
 Two consequences are worth knowing before the first real tenant:
 
@@ -1347,14 +1360,25 @@ per request, per job, or per tenant's turn in a per-tenant command — not one p
 client hammering a read-only practice cannot flood the landlord audit table. Every refusal is
 still logged.
 
-**The one write a non-active tenant still accepts** is its own schema migration, through a
-maintenance window that only `OpenTibbStack\Core\Tenancy\TenantMigrations` may open
-(`tests/Architecture/TenantMaintenanceAllowlistTest.php` fails if a second caller appears).
-The window exists because two ordinary jobs run inside such a tenant: `CreateTenant` migrates
-a tenant while its row is still `suspended`, and `ots:migrate-tenants` covers `read-only`
-tenants by default.
+**The writes a non-active tenant still accepts** are its own schema migration and, during
+creation, the seeding of its built-in roles. Each runs through a maintenance window of its own,
+and only one class may open each: `OpenTibbStack\Core\Tenancy\TenantMigrations` for the schema
+window and `OpenTibbStack\Core\Tenancy\SeedTenantDefaults` for the seeding window
+(`tests/Architecture/TenantMaintenanceAllowlistTest.php` fails if another caller appears).
+The schema window exists because two ordinary jobs run inside such a tenant: `CreateTenant`
+migrates a tenant while its row is still `suspended`, and `ots:migrate-tenants` covers
+`read-only` tenants by default.
 
-The window lets a reviewed tenant migration create, alter, rename or drop schema inside a
+**The seeding window** (decision 0019) permits one verb into two tables: a plain
+`INSERT ... VALUES` into `roles` or `role_permissions`, with no modifier between `INSERT` and
+`INTO`, no schema qualifier on the target, no `SELECT` at any depth and no `ON DUPLICATE KEY
+UPDATE`. Not `role_assignments`: seeding creates the built-in roles and their permissions and
+**no users**. No DDL, no DELETE, no UPDATE. **The two windows permit disjoint sets**, so the
+schema window still refuses a role-table INSERT and the seeding window still refuses every
+schema change; neither purpose can do the other's job. The table list lives in the gate, in
+core, and growing it needs a new decision.
+
+The schema window lets a reviewed tenant migration create, alter, rename or drop schema inside a
 tenant whose state refuses every other write. It is platform maintenance on a practice's
 database while that practice cannot write to it, so **what runs inside it is only as safe as
 the migration being run**. It is not an off-switch: inside it the gate still refuses UPDATE,

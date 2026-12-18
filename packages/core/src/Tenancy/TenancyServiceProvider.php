@@ -21,6 +21,7 @@ use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Queue\QueueManager;
 use Illuminate\Session\SessionManager;
 use Illuminate\Support\ServiceProvider;
+use OpenTibbStack\Core\Access\RoleGrants;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\ChecksSubdomain;
 use OpenTibbStack\Core\Contracts\WritesAudit;
@@ -322,6 +323,19 @@ final class TenancyServiceProvider extends ServiceProvider
             ),
         );
 
+        // Step 7 of tenant creation (task T5). Bound as a singleton beside the
+        // migration runner it follows: both do one job inside one tenant's own
+        // database, and both open a maintenance window to do it.
+        $this->app->singleton(
+            SeedTenantDefaults::class,
+            static fn (Application $app): SeedTenantDefaults => new SeedTenantDefaults(
+                $app->make(WritesAudit::class),
+                $app->make(RoleGrants::class),
+                $app->make(TenantWriteGate::class),
+                $app->make(DatabaseManager::class),
+            ),
+        );
+
         $this->app->singleton(
             CreateTenant::class,
             static fn (Application $app): CreateTenant => new CreateTenant(
@@ -331,6 +345,7 @@ final class TenancyServiceProvider extends ServiceProvider
                 $app->make(TenantMigrations::class),
                 $app->make(TenantNames::class),
                 $app->make(DatabaseManager::class),
+                $app->make(SeedTenantDefaults::class),
                 // Spatie binds IsTenant to the class name in
                 // multitenancy.tenant_model, so this is a fresh, unsaved
                 // instance of the configured model, and boot() has already

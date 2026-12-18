@@ -26,6 +26,10 @@ use Tests\Support\TenantRoleRowsInTests;
  * This file is that condition, asserted on every path task T4 ships: the grant
  * reader, the write gate's refusal and its audit entry. It also asserts the one
  * known gap as a gap, because a gap nobody wrote down is a gap nobody closes.
+ *
+ * The first writer's own paths — seeding's refusals, its audit entries and its
+ * driver-exception catch — are asserted where that writer is, in
+ * `tests/Feature/TenantSeedingTest.php`, against the three built-in names.
  */
 
 uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
@@ -146,13 +150,15 @@ it('leaks a colliding role name through the driver\'s own duplicate-key message,
     // message, not a binding, so `mask_bindings_in_exception_messages` does not
     // touch it.
     //
-    // Task T4 ships no writer, and nothing in core catches, logs or rethrows
-    // this exception, so no code path turns it into a leak today. The writer
-    // that lands in task T5 or T6 owes a catch that replaces it with a refusal
-    // carrying ids only — the shape `DriverDiagnosis` uses for the provisioning
-    // path. This assertion is here so that whoever writes that catch finds the
-    // reason for it, and so the gap cannot be mistaken for a guarantee
-    // (AGENTS.md rule 27: assert the gap, never weaken the test).
+    // Nothing in core catches, logs or rethrows this exception, so no code path
+    // turns it into a leak. The first writer, task T5's `SeedTenantDefaults`,
+    // owes the catch and has it: every `QueryException` from either role table
+    // becomes a `TenantSeedingRefused` carrying `DriverDiagnosis`'s codes and
+    // nothing else, which `TenantSeedingTest` proves on the chain. What stays
+    // open is the shape asserted here — an Eloquent save straight onto the model
+    // by application code, which no writer stands in front of — and it is
+    // asserted so the gap cannot be mistaken for a guarantee (AGENTS.md rule 27:
+    // assert the gap, never weaken the test).
     expect($collision)->not->toBeNull()
         ->and($collision?->getMessage())->toContain(ROLE_NAME_PROBE);
 });
