@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
@@ -132,6 +133,34 @@ function t5Outcome(Closure $probe): string
 }
 
 /**
+ * Whether the gate let a probe through to MySQL, whatever MySQL then made of
+ * it.
+ *
+ * For the one case whose statement is not portable: a table name in a case the
+ * schema does not use. Windows MySQL folds table names and the insert succeeds;
+ * Linux does not and the table is genuinely missing, so the driver refuses it.
+ * Either way the gate's answer is the same, and the gate's answer is what this
+ * file is about — a statement that reached the driver is a statement the gate
+ * permitted.
+ *
+ * `QueryException` is therefore read as "permitted", and only there. Everywhere
+ * else {@see t5Outcome()} lets a driver error fail the test loudly, because a
+ * refusal the gate did not make must never be recorded as one.
+ */
+function t5GateOutcome(Closure $probe): string
+{
+    try {
+        $probe();
+    } catch (TenantWriteRefused) {
+        return 'refused';
+    } catch (QueryException) {
+        return 'permitted';
+    }
+
+    return 'permitted';
+}
+
+/**
  * The tenant connection, with no database or credential named here.
  */
 function seedWindowDb(): Connection
@@ -190,8 +219,15 @@ it('permits exactly the two role-table inserts the grammar emits, and nothing el
             ->insert(['name' => t5Name('qualified'), 'built_in' => false])),
 
         // Case 5a: the comparison is lowercased, so a case the grammar would
-        // never emit still reads as the same table.
-        'insert into mixed-case ROLES' => t5Outcome(fn () => seedWindowDb()
+        // never emit still reads as the same table and is permitted rather than
+        // refused for the wrong reason.
+        //
+        // Judged on the gate's answer alone, because the statement itself is not
+        // portable: MySQL folds table names on Windows and does not on Linux, so
+        // the same INSERT lands on a developer's machine and hits a missing
+        // table in CI. Both outcomes mean the gate permitted it, which is the
+        // claim. See t5GateOutcome().
+        'insert into mixed-case ROLES' => t5GateOutcome(fn () => seedWindowDb()
             ->table(strtoupper(Role::TABLE))
             ->insert([
                 ['name' => t5Name('mixed'), 'built_in' => false, 'created_at' => now(), 'updated_at' => now()],
@@ -281,9 +317,19 @@ it('permits exactly the two role-table inserts the grammar emits, and nothing el
         'two statements, the first permitted' => 'refused',
         'select from roles' => 'permitted',
     ])
-        // The permitted shapes really landed, and the refused ones really did
-        // not: the fixture roles, the seeded three, and the mixed-case probe.
-        ->and(seedWindowDb()->table(Role::TABLE)->whereLike('name', 'ots-t5-window-%')->count())->toBe(3)
+        // The permitted shapes really landed and the refused ones really did
+        // not. Counted by the two rows the portable INSERT wrote: the
+        // mixed-case probe's row is deliberately not counted, because whether
+        // it landed depends on the server's table-name folding and not on the
+        // gate.
+        ->and(seedWindowDb()
+            ->table(Role::TABLE)
+            ->whereIn('name', [t5Name('a'), t5Name('b')])
+            ->count())->toBe(2)
+        ->and(seedWindowDb()
+            ->table(Role::TABLE)
+            ->whereIn('name', [t5Name('qualified'), t5Name('ignore'), t5Name('select'), t5Name('upsert'), t5Name('replace'), t5Name('multi')])
+            ->count())->toBe(0)
         ->and(seedWindowDb()->table(Role::TABLE_PERMISSIONS)->where('role_id', $roleId)->count())->toBe(1)
         ->and(seedWindowDb()->table(RoleAssignment::TABLE)->count())->toBe(0)
         // Case 17: one audit entry for the whole unit of work, however many
