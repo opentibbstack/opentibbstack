@@ -113,7 +113,7 @@ trait RefreshesLandlordDatabase
      * Make sure the landlord schema is there and current, as cheaply as the
      * state of the process allows.
      *
-     * Four outcomes, in order of cost:
+     * Five outcomes, in order of cost:
      *
      *  - already verified in this process and not dirty: nothing at all, no
      *    query;
@@ -122,7 +122,24 @@ trait RefreshesLandlordDatabase
      *  - the `migrations` rows are exactly the migration files: one SELECT, and
      *    the schema is used as it stands;
      *  - anything else — a migration added, a run killed half way through a
-     *    rebuild, no `migrations` table at all: a full rebuild.
+     *    rebuild, no `migrations` table at all: a full rebuild;
+     *  - **and, before all of those, the first landlord contact in this
+     *    process: a full rebuild, whatever the rows say** (task P2-T4).
+     *
+     * That last one closes a hole the row check cannot see. The `migrations`
+     * rows say the schema is current; they say nothing about the rows in every
+     * other table. A run that ends on a test which committed landlord rows — a
+     * real tenant and the `tenant.created` entry beside it, neither of which a
+     * rollback can undo — leaves them in `ots_testing`, and the next process
+     * would read the rows, find the schema current, drop nothing and hand its
+     * first test the previous run's data. That is exactly what happened on the
+     * T4 branch: `AuditEntryAppendOnlyTest` and `AuditLogTest` run first, count
+     * rows absolutely, and failed on one leftover tenant and one leftover audit
+     * entry.
+     *
+     * The cost is one rebuild per process, about 0.6 seconds, and only when the
+     * first landlord test of the run is on this cheap path — a full-refresh
+     * test rebuilds anyway and records that it did, so nothing pays twice.
      *
      * A migration file that is edited after it has run is not detected, and
      * AGENTS.md rule 23 forbids editing a released migration. While a migration
@@ -134,6 +151,14 @@ trait RefreshesLandlordDatabase
         $this->guardLandlordTestDatabase();
 
         $expected = $this->landlordMigrationFiles();
+
+        // Before the row check, because the rows cannot say whose data this is.
+        // See the block above.
+        if (! LandlordSchemaState::hasRebuilt()) {
+            $this->rebuildLandlordSchema();
+
+            return;
+        }
 
         if (LandlordSchemaState::isVerified($expected)) {
             return;
@@ -187,6 +212,11 @@ trait RefreshesLandlordDatabase
         }
 
         LandlordSchemaState::markVerified($this->landlordMigrationFiles());
+
+        // Recorded by the rebuild itself and by nothing else: this is the only
+        // path that drops the tables, and therefore the only one that can say
+        // the rows belong to this process.
+        LandlordSchemaState::markRebuilt();
     }
 
     /**

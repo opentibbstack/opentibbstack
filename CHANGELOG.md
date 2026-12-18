@@ -17,6 +17,40 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **Tenant roles, and the first tenant migration** (task P2-T4). Each tenant database now holds
+  three tables — `roles`, `role_permissions` and `role_assignments` — created by the first
+  migrations ever to live in `skeleton/database/migrations/tenant/` (decisions 0004 and 0018,
+  Phase 2 deliverable 6). `CreateTenant` already ran that folder through `TenantMigrations` inside
+  a tenant that is still `suspended`, so the new tables arrive through the write gate's existing
+  schema maintenance window and nothing about the gate changed.
+
+  **A role's permissions are rows, not a column.** Decision 0018 left that choice to this task.
+  `UNIQUE (role_id, permission)` makes seeding and copy-from-base idempotent in the database rather
+  than in a writer's good behaviour, a grant is a row an audit entry can name, and Phase 4's
+  field-level deny has somewhere to put a column. The grant rows deliberately get no model: the
+  published tenant models are `OpenTibbStack\Core\Models\Tenant\Role` and `…\RoleAssignment`, and
+  `OpenTibbStack\Core\Access\RoleGrants` is the one door onto the grants.
+
+  **A role assignment carries the central identity's id with no foreign key**, because the identity
+  lives in the landlord database, reached by a different MySQL account. The database therefore
+  cannot tell that an `identity_id` names a real person, which is asserted as a gap rather than
+  claimed as a guarantee. There is still no shadow user row in any tenant database.
+
+  **Fail closed in both directions.** `RoleGrants::assertRegistered()` is the check every writer of
+  a grant owes — no writer exists yet, seeding is task T5 — and `Role::grantedPermissionNames()`
+  drops a stored name the installed code no longer offers, so a removed permission denies instead
+  of resolving. The row is left alone and the dead grant is reported once per process per role and
+  name, by id and sanitised permission.
+
+  **A role name stays in its row.** `roles.name` is plain, and a custom name is free text a practice
+  typed, so it may hold a person's name: it never reaches a log line, an exception message, an audit
+  entry or a context bag. One gap is recorded as a gap — MySQL's own duplicate-key message carries
+  the colliding name, and the writer that lands in task T5 or T6 owes the catch that replaces it.
+
+  Nothing is granted and nothing is checked yet: no role exists until tenant seeding, and no
+  permission is enforced until the gate. A permission held by nobody denies everybody, which is the
+  correct state for a schema that ships before its roles.
+
 - **The permission registry** (task P2-T3). Core now holds the set of permissions the installed
   code offers, in code and not in rows (decision 0018, Phase 2 deliverable 9). A permission exists
   because `OpenTibbStack\Core\Contracts\Permission::named()` was called in a provider, so the set

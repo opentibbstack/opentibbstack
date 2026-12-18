@@ -17,8 +17,10 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Access\PermissionCatalogue;
+use OpenTibbStack\Core\Access\RoleGrants;
 use OpenTibbStack\Core\Audit\ActorResolver;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\OsUser;
@@ -134,6 +136,13 @@ final class CoreServiceProvider extends ServiceProvider
      * Core's own permissions are not registered from this file: the catalogue
      * constructs its own provider, which is how the reserved owner `core` is
      * enforced against a string a module could otherwise copy.
+     *
+     * `RoleGrants` (task T4) is bound here as well, and as a singleton on
+     * purpose: it reports a dead grant — a stored permission the installed code
+     * no longer offers — once per role and name rather than once per read, and
+     * one instance is what makes that once per process. Binding it reads the
+     * registry not at all; the registry seals on its first read, and
+     * `RoleGrants` reads it only when a tenant's grant rows are being checked.
      */
     private function registerPermissions(): void
     {
@@ -143,6 +152,16 @@ final class CoreServiceProvider extends ServiceProvider
             PermissionRegistry::class,
             static fn (Application $app): PermissionRegistry => $app->make(PermissionCatalogue::class),
         );
+
+        $this->app->singleton(RoleGrants::class, static fn (Application $app): RoleGrants => new RoleGrants(
+            $app->make(PermissionRegistry::class),
+            // A role name never reaches a log line (task T4): the context the
+            // closure is handed carries the role id and the sanitised
+            // permission name, and RoleGrants reads nothing else.
+            static function (string $message, array $context): void {
+                Log::warning($message, $context);
+            },
+        ));
     }
 
     /**

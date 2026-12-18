@@ -110,6 +110,57 @@ it('rebuilds when a migration is recorded that the schema no longer has', functi
         ->and(Schema::connection(LandlordMigrations::CONNECTION)->hasTable('failed_jobs'))->toBeTrue();
 });
 
+it('rebuilds at the first landlord contact of a process, whatever the rows say', function (): void {
+    // The hole the row check cannot see (task P2-T4). The `migrations` rows say
+    // the schema is current; they say nothing about the rows in it. A previous
+    // run that ended on a test which committed a tenant and its audit entry
+    // leaves both in ots_testing, and a process that trusted the rows would hand
+    // its first test the previous run's data — which is what
+    // AuditEntryAppendOnlyTest and AuditLogTest, both of which count rows
+    // absolutely and both of which run first, failed on.
+    //
+    // forget() is this process pretending it has just started. The rows are
+    // left in perfect agreement on purpose, and the dirty flag is clear, so the
+    // only thing that can cause a rebuild here is the first-contact rule.
+    LandlordSchemaState::forget();
+
+    t0cWriteSentinel();
+
+    expect(t0cRanMigrations())->toBe($this->landlordMigrationFiles())
+        ->and(LandlordSchemaState::isDirty())->toBeFalse()
+        ->and(LandlordSchemaState::hasRebuilt())->toBeFalse();
+
+    $this->ensureLandlordSchema();
+
+    expect(t0cSentinelSurvives())->toBeFalse()
+        ->and(LandlordSchemaState::hasRebuilt())->toBeTrue()
+        ->and(t0cRanMigrations())->toBe($this->landlordMigrationFiles());
+});
+
+it('rebuilds once per process and not once per test', function (): void {
+    // The cost of the rule above is one rebuild per run, not one per test: the
+    // second contact is the warm no-op again, which has to cost zero queries
+    // because the 300-odd tests on this path run through it.
+    $connection = DB::connection(LandlordMigrations::CONNECTION);
+
+    LandlordSchemaState::forget();
+
+    $this->ensureLandlordSchema();
+
+    t0cWriteSentinel();
+
+    $connection->flushQueryLog();
+    $connection->enableQueryLog();
+
+    $this->ensureLandlordSchema();
+
+    $queries = $connection->getQueryLog();
+    $connection->disableQueryLog();
+
+    expect($queries)->toBe([])
+        ->and(t0cSentinelSurvives())->toBeTrue();
+});
+
 it('rebuilds when the process was marked dirty, without reading the rows', function (): void {
     // What the row check cannot see: a full-refresh test that drops a table and
     // deletes its migrations row leaves the rows and the files in agreement
