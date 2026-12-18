@@ -672,6 +672,9 @@ powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1
 
 # Same list, then type YES to drop it.
 powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1 -Drop
+
+# The matched names only, on the success stream too. Drops nothing.
+powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1 -ListOnly
 ```
 
 - It **prompts for the MySQL user** and lets the `mysql` client prompt for the password
@@ -690,6 +693,123 @@ powershell -ExecutionPolicy Bypass -File scripts\clean-test-databases.ps1 -Drop
   and the two the old task T5b harness created, are listed with the `DROP USER` statement
   to run by hand. Reading `mysql.user` needs a privilege a development account does not
   have, so if the listing is refused the script prints the query to run as root instead.
+- `-ListOnly` prints the matched databases and stops: no account listing, no dry-run
+  banner. The names also go to the success stream, so a calling script receives a string
+  array instead of parsing the printed lines. It skips the second `mysql` invocation, so a
+  listing run asks for the password once rather than twice. `-ListOnly` together with
+  `-Drop` is refused before the `mysql` client is even looked for.
+- `-MySqlUser <name>` skips the user prompt. `-Credential <pscredential>` skips both
+  prompts, for a caller that already asked — see **Handing the password over** below.
+
+### Handing the password over
+
+**This is for a local development machine only.** Nothing in the application, in CI or on
+a server uses it.
+
+Without `-Credential`, nothing changed: `clean-test-databases.ps1` prompts for the user,
+the `mysql` client prompts for the password through `-p`, and **no password reaches
+PowerShell at all**. That original statement still holds — but only on this path.
+
+With `-Credential`, `check-task.ps1 -WithDatabaseCheck -MySqlUser <name>` asks for the
+password once (`Read-Host -AsSecureString`, nothing echoed), holds it as a `PSCredential`
+and passes the object in-process to both listing runs, so one prompt covers a whole task.
+Each `mysql` call is then started through `System.Diagnostics.Process` with the password
+written into **that one child's environment block** as `MYSQL_PWD`. It is not on any
+command line, not in a file, not in `$env:` of your session, not in the log, not on screen
+and not in an error message.
+
+What that does **not** cover, stated plainly:
+
+- While each `mysql` call runs — roughly a second, twice per task — another process
+  running as the same user, or an administrator, can read that child's environment block.
+  MySQL's own manual calls `MYSQL_PWD` insecure for this reason.
+- A PowerShell or .NET string cannot be wiped from memory. `SecureString` and
+  `PSCredential` narrow the window; they do not close it. The plaintext exists on the
+  managed heap until the garbage collector gets to it.
+
+Two guards hold the blast radius down, and both refuse before the `mysql` client is looked
+for and before anything is prompted:
+
+- `-Credential` is accepted only when `-MySqlHost` is a loopback address — `127.0.0.1`,
+  `::1` or `localhost`.
+- `-Credential` with `-Drop` is refused outright. The `-Drop` flow keeps the client's own
+  password prompt and is otherwise untouched.
+
+If a listing fails — a wrong password, a server that is not running — the run stops there,
+before the review starts, so a typo costs a second rather than the four minutes the checks
+take.
+
+### Running the review and the database count as one command
+
+`scripts/check-task.ps1` is the single command to run before committing a task. By default
+it runs `scripts/review-task.ps1` and nothing else — that is the whole of it for a task
+with no database code.
+
+```powershell
+# The review only.
+powershell -ExecutionPolicy Bypass -File scripts\check-task.ps1
+
+# The review, plus a count of the leftover test tenant databases before and after it.
+# Two password prompts, one per count.
+powershell -ExecutionPolicy Bypass -File scripts\check-task.ps1 -WithDatabaseCheck
+
+# The same, with one password prompt for the whole task.
+powershell -ExecutionPolicy Bypass -File scripts\check-task.ps1 -WithDatabaseCheck -MySqlUser ots_dev
+
+# This script's own checks. No database, no git, no network.
+powershell -ExecutionPolicy Bypass -File scripts\check-task.ps1 -SelfTest
+```
+
+- `-WithDatabaseCheck` (aliased `-WithDb`; not `-Db`, which PowerShell's own `-Debug`
+  parameter already holds) runs `clean-test-databases.ps1 -ListOnly` before the review
+  (N1) and again after it (N2), compares the two name sets itself and prints either
+  `N1 == N2  (Matched: 7 database(s))` or the difference, naming what the run left behind.
+- It **drops nothing.** It passes `-ListOnly` and never `-Drop`. The `-Drop` flow stays a
+  separate command and is unchanged.
+- **Without `-MySqlUser` it handles no password.** Each listing run lets the `mysql`
+  client prompt for the password itself, as running the script by hand does. That is two
+  prompts for a whole task rather than the four the two runs used to cost. With
+  `-MySqlUser <name>` the password is asked once, here, and reused for both counts — one
+  prompt for the whole task. See **Handing the password over** above for what that costs.
+- **The screen stays short.** It shows the review's flags section, the Deptrac report, the
+  Pest tests and duration lines, any failure line from the check run, a `still running,
+  45 s` line every 15 seconds while the review is quiet, and the N1/N2 verdict.
+  Everything else goes to a log under `%LOCALAPPDATA%\OpenTibbStack\check-task\`, outside
+  the repository. Each log line is written and flushed as it arrives and the file is
+  shared for reading, so the run can be watched live with
+  `Get-Content -Wait <log> ` from another terminal. The log path is printed at the start
+  and the end, and a failing run also prints the last 30 log lines, so a line the screen
+  filter does not recognise cannot hide a failure. The heartbeat is screen only and is
+  never written to the log.
+- **The review runs as its own process**, started through `System.Diagnostics.Process`
+  with both streams redirected and read line by line. Its standard error is read from the
+  stream rather than merged with PowerShell's `2>&1`, which turns each stderr line into an
+  error record and, under `$ErrorActionPreference = 'Stop'`, makes the first one
+  terminating — composer echoes every script line it runs to standard error, so that
+  mattered on the very first check. The CLIXML envelope a child PowerShell adds to a
+  redirected error stream is dropped; native text is untouched.
+- **Both child streams are decoded as UTF-8 and the log is written as UTF-8 without a
+  byte order mark**, so `Get-Content -Encoding UTF8` reads back exactly what the checks
+  printed. Without the decode, .NET uses the parent console's OEM code page: Pest's check
+  mark arrives as the UTF-8 bytes `E2 9C 93`, is read as three CP850 characters and is
+  stored as those three characters, so the log itself is wrong and not only its display.
+  On screen the script also sets `[Console]::OutputEncoding` to UTF-8 for the run and puts
+  the original back afterwards; a console font without the glyph still shows a box, which
+  is a font matter and not a log matter. The heartbeat and every allowlist pattern are
+  ASCII, so none of this changes which lines are kept.
+- **A line is matched with its colouring and indentation ignored**, and kept, logged and
+  printed as it arrived. Pest colours its output through Termwind, which emits ANSI
+  whether or not standard output is a terminal, so its summary lines reach the filter as
+  an escape sequence followed by three spaces; Deptrac and PHPStan go through Symfony
+  Console, which drops colour when output is redirected. Every pattern therefore allows
+  leading whitespace, and escape sequences are stripped before matching: PHPStan's
+  verdict is indented by a space, Deptrac's table by two and Pest's summary by three.
+- **It never kills the review.** If the wrapper itself fails while the review is still
+  running, it waits for the review to end, says so, counts the leftover databases anyway
+  and reports the error last.
+- **Exit code 0 when the checks pass**, even with items flagged for review: a normal task
+  review carries expected flags. Non-zero only when the check command failed, `php` is not
+  on `PATH`, N1 and N2 differ, or the script itself failed.
 
 `php artisan ots:tenant-orphans` reports leftovers like these from inside the application:
 an empty database with no tenant row comes out as `database_without_row`, and one of these
