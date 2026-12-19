@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
+use OpenTibbStack\Core\Access\PublicRoute;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Enums\TenantJobRefusalReason;
 use OpenTibbStack\Core\Enums\TenantState;
@@ -95,14 +96,18 @@ beforeEach(function (): void {
     // The probe routes. The two tenant-only ones carry the tenant middleware;
     // the api ones are under `api/`, which is what makes the exception renderer
     // answer them as JSON (see bootstrap/app.php).
-    Route::middleware(RequireTenant::ALIAS)->get('/t10/read', static fn (): string => 'rows:'.t10MatrixRows());
-    Route::middleware(RequireTenant::ALIAS)->get('/t10/write', static function (): string {
+    //
+    // Each also declares ots.public since Phase 2 task T7: every route declares
+    // exactly one access rule, and what these probe is the tenant state, which
+    // answers before a permission would be asked for.
+    Route::middleware([PublicRoute::ALIAS, RequireTenant::ALIAS])->get('/t10/read', static fn (): string => 'rows:'.t10MatrixRows());
+    Route::middleware([PublicRoute::ALIAS, RequireTenant::ALIAS])->get('/t10/write', static function (): string {
         t10MatrixWrite('ots-t10-web');
 
         return 'written';
     });
-    Route::middleware(RequireTenant::ALIAS)->get('/api/t10/read', static fn (): array => ['rows' => t10MatrixRows()]);
-    Route::middleware(RequireTenant::ALIAS)->get('/api/t10/write', static function (): array {
+    Route::middleware([PublicRoute::ALIAS, RequireTenant::ALIAS])->get('/api/t10/read', static fn (): array => ['rows' => t10MatrixRows()]);
+    Route::middleware([PublicRoute::ALIAS, RequireTenant::ALIAS])->get('/api/t10/write', static function (): array {
         t10MatrixWrite('ots-t10-api');
 
         return ['written' => true];
@@ -111,7 +116,7 @@ beforeEach(function (): void {
     // The login stand-in. It records that the handler was entered at all, which
     // is the assertion for "no logins": a refused state must answer before this
     // can run.
-    Route::get('/t10/login', static function (): string {
+    Route::middleware(PublicRoute::ALIAS)->get('/t10/login', static function (): string {
         $GLOBALS['ots_t10_login_reached'] = true;
 
         return 'login-handler';

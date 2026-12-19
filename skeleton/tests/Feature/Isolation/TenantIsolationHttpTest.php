@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Session;
+use OpenTibbStack\Core\Access\PublicRoute;
 use OpenTibbStack\Core\Exceptions\TenantDatabaseUnusable;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
@@ -87,7 +88,9 @@ beforeEach(function (): void {
 
     $case = new TenantRowsIsolationCase;
 
-    Route::middleware(RequireTenant::ALIAS)->get(T7_MARKERS_PATH, static function () use ($case): string {
+    // ots.public beside ots.tenant since Phase 2 task T7: every route declares
+    // exactly one access rule, and this probe needs a tenant and no permission.
+    Route::middleware([PublicRoute::ALIAS, RequireTenant::ALIAS])->get(T7_MARKERS_PATH, static function () use ($case): string {
         $tenant = Tenant::current();
 
         return $tenant === null ? 'no-tenant' : implode(',', $case->readAll($tenant));
@@ -219,7 +222,7 @@ it('writes a tenant request\'s session under that tenant\'s prefix, not the cent
     $subdomainA = (string) $tenantA->getAttribute('subdomain');
     $marker = $this->markerFor($tenantA);
 
-    Route::middleware(['web', RequireTenant::ALIAS])
+    Route::middleware(['web', PublicRoute::ALIAS, RequireTenant::ALIAS])
         ->get(T9_SESSION_PATH, static function () use ($marker): string {
             session()->put(T9_SESSION_KEY, $marker);
 

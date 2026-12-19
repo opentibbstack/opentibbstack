@@ -12,15 +12,26 @@ namespace OpenTibbStack\Core;
 
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Auth\Access\Gate;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
+use OpenTibbStack\Core\Access\CentralRoute;
 use OpenTibbStack\Core\Access\PermissionCatalogue;
+use OpenTibbStack\Core\Access\PublicRoute;
+use OpenTibbStack\Core\Access\RefuseUndeclaredRoutes;
+use OpenTibbStack\Core\Access\RequirePermission;
 use OpenTibbStack\Core\Access\RoleGrants;
+use OpenTibbStack\Core\Access\RouteDeclarations;
+use OpenTibbStack\Core\Access\TenantKey;
+use OpenTibbStack\Core\Access\TenantMembership;
+use OpenTibbStack\Core\Access\TenantPermissions;
 use OpenTibbStack\Core\Audit\ActorResolver;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\OsUser;
@@ -42,7 +53,9 @@ use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Database\StatementRule;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
+use OpenTibbStack\Core\Tenancy\NeutralNotFound;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
+use Spatie\Multitenancy\Contracts\IsTenant;
 
 /**
  * Service provider for the framework core package.
@@ -72,12 +85,18 @@ final class CoreServiceProvider extends ServiceProvider
 
         $this->registerPermissions();
 
+        $this->registerAccess();
+
         $this->app->register(TenancyServiceProvider::class);
     }
 
     public function boot(): void
     {
         $this->guardStatements();
+
+        $this->refuseUndeclaredRoutes();
+
+        $this->answerAbilities();
 
         if ($this->app->runningInConsole()) {
             $this->registerCommands();
@@ -162,6 +181,145 @@ final class CoreServiceProvider extends ServiceProvider
                 Log::warning($message, $context);
             },
         ));
+    }
+
+    /**
+     * Bind deny-by-default for routes (Phase 2 deliverable 10, task T7).
+     *
+     * The three declaration middlewares, the parser both halves of the rule
+     * read, the listener that refuses an undeclared route, and the resolver that
+     * turns a tenant's rows into an answer.
+     *
+     * `TenantPermissions` is **scoped**, not a singleton: it memoises the answer
+     * for a `(tenant, identity)` pair for the life of the instance, which is
+     * exactly one request or one job, and a container that resets scoped
+     * instances between requests is what keeps that true in a long-running
+     * process. Every other binding here is stateless and a singleton.
+     *
+     * Nothing here reads the permission registry. The registry seals on its
+     * first read, and sealing it while providers are still registering is how a
+     * module's permissions end up half registered (task T3). The first read is
+     * the first matched request or the first ability check.
+     */
+    private function registerAccess(): void
+    {
+        $this->app->singleton(TenantMembership::class);
+
+        $this->app->scoped(
+            TenantPermissions::class,
+            static fn (Application $app): TenantPermissions => new TenantPermissions(
+                $app->make(TenantMembership::class),
+            ),
+        );
+
+        $this->app->singleton(
+            RouteDeclarations::class,
+            static fn (Application $app): RouteDeclarations => new RouteDeclarations(
+                $app->make(PermissionRegistry::class),
+            ),
+        );
+
+        $this->app->singleton(
+            RefuseUndeclaredRoutes::class,
+            static fn (Application $app): RefuseUndeclaredRoutes => new RefuseUndeclaredRoutes(
+                $app->make(RouteDeclarations::class),
+            ),
+        );
+
+        $this->app->singleton(PublicRoute::class);
+
+        $this->app->singleton(
+            CentralRoute::class,
+            static fn (Application $app): CentralRoute => new CentralRoute(
+                static fn (): IsTenant => $app->make(IsTenant::class),
+                $app->make(NeutralNotFound::class),
+            ),
+        );
+
+        $this->app->singleton(
+            RequirePermission::class,
+            static fn (Application $app): RequirePermission => new RequirePermission(
+                static fn (): IsTenant => $app->make(IsTenant::class),
+                $app->make(TenantPermissions::class),
+                $app->make(NeutralNotFound::class),
+            ),
+        );
+    }
+
+    /**
+     * Refuse any matched route that declares nothing (task T7).
+     *
+     * On the router's own event rather than in middleware, because middleware
+     * cannot see this: global middleware runs before the router dispatches, and
+     * group middleware is a check a later route can be registered outside of.
+     * See `RefuseUndeclaredRoutes` for the argument in full.
+     */
+    private function refuseUndeclaredRoutes(): void
+    {
+        $app = $this->app;
+
+        $this->app->make(Dispatcher::class)->listen(
+            RouteMatched::class,
+            static function (RouteMatched $event) use ($app): void {
+                $app->make(RefuseUndeclaredRoutes::class)->handle($event);
+            },
+        );
+    }
+
+    /**
+     * Answer `$user->can('core.roles.view')` from the tenant's own rows
+     * (task T7).
+     *
+     * One hook, so that a Blade `@can`, a controller `authorize()` call and the
+     * `ots.can` route declaration all reach the same resolver and cannot drift
+     * apart.
+     *
+     * It returns `true` to allow and **`null` to fall through**, never `false`.
+     * Falling through to Laravel's ability list — which core defines nothing in —
+     * denies anyway, so deny-by-default holds either way; returning `false`
+     * would instead veto every ability an application defines for its own
+     * reasons, including ones that have nothing to do with OTS permissions.
+     *
+     * A name the registry does not offer falls through untouched, which is what
+     * keeps `Gate::define('something-of-my-own', …)` working in an application
+     * built on OTS.
+     */
+    private function answerAbilities(): void
+    {
+        $app = $this->app;
+
+        $this->app->make(Gate::class)->before(
+            static function (Authenticatable $user, string $ability) use ($app): ?bool {
+                if (! $app->make(PermissionRegistry::class)->has($ability)) {
+                    return null;
+                }
+
+                $identityId = $user->getAuthIdentifier();
+
+                if (! is_int($identityId) && ! (is_string($identityId) && ctype_digit($identityId))) {
+                    return null;
+                }
+
+                $tenants = $app->make(IsTenant::class);
+
+                if (! $tenants::checkCurrent()) {
+                    return null;
+                }
+
+                $tenantId = TenantKey::of($tenants::current());
+
+                if ($tenantId === null) {
+                    return null;
+                }
+
+                $allowed = $app->make(TenantPermissions::class)
+                    ->allows((int) $identityId, $tenantId, $ability);
+
+                // true to allow, null to fall through. Never false: see the
+                // docblock.
+                return $allowed ? true : null;
+            },
+        );
     }
 
     /**

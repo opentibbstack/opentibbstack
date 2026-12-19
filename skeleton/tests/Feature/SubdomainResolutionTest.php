@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
+use OpenTibbStack\Core\Access\PublicRoute;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
@@ -93,15 +94,18 @@ function t5TenantQueries(Closure $during): array
 }
 
 beforeEach(function (): void {
-    Route::middleware(RequireTenant::ALIAS)->get('/t5/tenant', static fn (): string => Tenant::current()?->subdomain ?? 'none');
+    // ots.public beside ots.tenant on every probe since Phase 2 task T7: every
+    // route declares exactly one access rule, and these need a tenant and no
+    // permission.
+    Route::middleware([PublicRoute::ALIAS, RequireTenant::ALIAS])->get('/t5/tenant', static fn (): string => Tenant::current()?->subdomain ?? 'none');
 
     // What the current tenant's state is *while the request is being served*.
     // Since task T9 the tenant is forgotten when the request ends, so a test
     // that asked Tenant::current() afterwards would be asking nothing: null
     // satisfies "not active" without having resolved anything at all.
-    Route::middleware(RequireTenant::ALIAS)->get('/t5/tenant-state', static fn (): string => Tenant::current()?->state->value ?? 'none');
+    Route::middleware([PublicRoute::ALIAS, RequireTenant::ALIAS])->get('/t5/tenant-state', static fn (): string => Tenant::current()?->state->value ?? 'none');
 
-    Route::get('/t5/open', static fn (): string => 'open');
+    Route::middleware(PublicRoute::ALIAS)->get('/t5/open', static fn (): string => 'open');
 
     t5Tenant('demo');
     t5Tenant('clinic-two');
