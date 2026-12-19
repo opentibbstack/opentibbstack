@@ -1,0 +1,220 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Contracts\Http\Kernel as HttpKernel;
+use Illuminate\Foundation\Http\Kernel as FoundationKernel;
+use Illuminate\Routing\Route as RegisteredRoute;
+use Illuminate\Support\Facades\Route;
+use OpenTibbStack\Core\Access\DeclarationRefusal;
+use OpenTibbStack\Core\Access\PublicRoute;
+use OpenTibbStack\Core\Access\RequirePermission;
+use OpenTibbStack\Core\Access\RouteDeclarations;
+use Tests\TestCase;
+
+/*
+ * CI fails if a route with no declared permission exists (Phase 2 deliverable 10,
+ * acceptance check: "A route with no declared permission is refused, and CI
+ * fails if such a route exists", task T7).
+ *
+ * The second half of that sentence. `RouteDeclarationTest` proves the refusal
+ * over real requests; this file is the half that fails the check command before
+ * anybody serves a request at all.
+ *
+ * It is a Pest architecture test rather than a Deptrac layer or a PHPStan rule
+ * because neither checker can see a route table: Deptrac analyses classes and
+ * does not read routes/ (MASTERPLAN's carried open item), and a declaration is a
+ * value in a middleware list, not a class dependency.
+ *
+ * ## Why this file does not pass by finding nothing
+ *
+ * The application ships two routes today — `/` and the health endpoint — so a
+ * scan on its own would be near enough vacuous, and would stay green through the
+ * whole phase that adds the screens. Four things make it bite now:
+ *
+ *  1. the route table is pinned as an exact list, so a new route is a visible
+ *     diff in this file rather than a silent pass;
+ *  2. probe routes registered here prove the checker refuses each way a
+ *     declaration can be wrong;
+ *  3. the middleware groups and the global stack are checked too, because a
+ *     declaration there would declare for every route at once and make the rule
+ *     pass while checking nothing;
+ *  4. the count of scanned routes is asserted, so an empty table fails.
+ */
+
+uses(TestCase::class);
+
+/**
+ * Every registered route, after the application has booted.
+ *
+ * @return list<RegisteredRoute>
+ */
+function t7RegisteredRoutes(): array
+{
+    return array_values(Route::getRoutes()->getRoutes());
+}
+
+/**
+ * How a route is written in the pin: method, URI and what it declares.
+ */
+function t7RouteSignature(RegisteredRoute $route): string
+{
+    $declarations = array_map(
+        static fn (array $declaration): string => $declaration['alias']
+            .($declaration['arguments'] === [] ? '' : ':'.implode(',', $declaration['arguments'])),
+        RouteDeclarations::declarationsOn($route),
+    );
+
+    return implode('|', $route->methods()).' /'.ltrim($route->uri(), '/')
+        .' => '.($declarations === [] ? 'nothing' : implode(' + ', $declarations));
+}
+
+it('finds a route table to scan', function (): void {
+    // Without this the scan below could pass by finding no routes at all.
+    expect(count(t7RegisteredRoutes()))->toBeGreaterThanOrEqual(2);
+});
+
+it('is the route table this release ships', function (): void {
+    // The pin. Every route the application registers, with its declaration, in
+    // one hand-edited list: adding a route means editing this file, which puts
+    // the question in front of a reviewer. The health endpoint is Laravel's own
+    // and declares nothing, which is the one exemption.
+    //
+    // A third and fourth route were here when this file was written: GET and PUT
+    // `/storage/{path}`, registered by the filesystem service provider because
+    // `filesystems.disks.local.serve` defaulted to true, reading and writing
+    // `storage/app/private` with no declaration and no way to add one. They are
+    // gone because that option is now false; see config/filesystems.php.
+    expect(array_map(t7RouteSignature(...), t7RegisteredRoutes()))->toBe([
+        'GET|HEAD /up => nothing',
+        'GET|HEAD / => ots.public',
+    ]);
+});
+
+it('has a declaration on every route but the health endpoint', function (): void {
+    $declarations = app(RouteDeclarations::class);
+
+    $offenders = [];
+
+    foreach (t7RegisteredRoutes() as $route) {
+        $refusal = $declarations->refusalFor($route);
+
+        if ($refusal !== null) {
+            $offenders[] = $route->uri().': '.$refusal->reason();
+        }
+    }
+
+    expect($offenders)->toBe([]);
+});
+
+it('exempts the health endpoint and nothing else', function (): void {
+    $exempt = array_values(array_filter(
+        array_map(static fn (RegisteredRoute $route): string => $route->uri(), t7RegisteredRoutes()),
+        static fn (string $uri): bool => $uri === RouteDeclarations::HEALTH_URI,
+    ));
+
+    expect($exempt)->toBe([RouteDeclarations::HEALTH_URI]);
+});
+
+it('keeps every declared permission in the registry', function (): void {
+    $declarations = app(RouteDeclarations::class);
+
+    $unknown = [];
+
+    foreach (t7RegisteredRoutes() as $route) {
+        if ($declarations->refusalFor($route) === DeclarationRefusal::UnregisteredPermission) {
+            $unknown[] = $route->uri();
+        }
+    }
+
+    // A misspelt or renamed permission on a route fails here rather than
+    // becoming a guard nobody can satisfy. The registry answers with no
+    // database and no tenant, which is why this can be a test (task T3).
+    expect($unknown)->toBe([]);
+});
+
+it('declares nothing in a middleware group or in the global stack', function (): void {
+    /** @var FoundationKernel $kernel */
+    $kernel = app(HttpKernel::class);
+
+    $offenders = [];
+
+    foreach ($kernel->getMiddlewareGroups() as $group => $middleware) {
+        $found = RouteDeclarations::declarationAliasesIn((array) $middleware);
+
+        if ($found !== []) {
+            $offenders[] = 'group '.$group.': '.implode(', ', $found);
+        }
+    }
+
+    $global = RouteDeclarations::declarationAliasesIn($kernel->getGlobalMiddleware());
+
+    if ($global !== []) {
+        $offenders[] = 'global: '.implode(', ', $global);
+    }
+
+    // A declaration in `web`, in `api` or in the global stack would declare for
+    // every route at once. Every route would then pass this file, and nothing
+    // would be declared per route — which is the whole rule.
+    expect($offenders)->toBe([]);
+});
+
+it('finds a declaration pushed into a middleware group', function (): void {
+    // The probe for the check above: it asserts on an empty list, so without
+    // this it could pass by reading groups it cannot see.
+    $groups = ['web' => ['web-middleware', PublicRoute::ALIAS], 'api' => ['throttle:api']];
+
+    $offenders = [];
+
+    foreach ($groups as $group => $middleware) {
+        $found = RouteDeclarations::declarationAliasesIn($middleware);
+
+        if ($found !== []) {
+            $offenders[] = 'group '.$group.': '.implode(', ', $found);
+        }
+    }
+
+    expect($offenders)->toBe(['group web: '.PublicRoute::ALIAS]);
+});
+
+it('refuses each way a route declaration can be wrong', function (array $middleware, DeclarationRefusal $expected): void {
+    // Probe routes, in the pattern `TenantStateMatrixTest` uses for a surface
+    // that does not exist yet. They prove the checker fails, rather than proving
+    // that the repository happens to be clean today.
+    Route::middleware($middleware)->get('/t7/checker-probe', static fn (): string => 'probe');
+
+    $probe = collect(t7RegisteredRoutes())
+        ->first(static fn (RegisteredRoute $route): bool => $route->uri() === 't7/checker-probe');
+
+    expect($probe)->not->toBeNull()
+        ->and(app(RouteDeclarations::class)->refusalFor($probe))->toBe($expected);
+})->with([
+    'nothing' => [[], DeclarationRefusal::Missing],
+    'unrelated middleware only' => [['web', 'ots.tenant'], DeclarationRefusal::Missing],
+    'two declarations' => [
+        [PublicRoute::ALIAS, RequirePermission::ALIAS.':core.roles.view'],
+        DeclarationRefusal::Several,
+    ],
+    'ots.can with no name' => [[RequirePermission::ALIAS.':'], DeclarationRefusal::PermissionNameMissing],
+    'ots.can with two names' => [
+        [RequirePermission::ALIAS.':core.roles.view,core.roles.manage'],
+        DeclarationRefusal::SeveralPermissionNames,
+    ],
+    'a permission the code does not offer' => [
+        [RequirePermission::ALIAS.':core.roles.veiw'],
+        DeclarationRefusal::UnregisteredPermission,
+    ],
+]);
+
+it('accepts each legal declaration', function (array $middleware): void {
+    Route::middleware($middleware)->get('/t7/checker-ok', static fn (): string => 'probe');
+
+    $probe = collect(t7RegisteredRoutes())
+        ->first(static fn (RegisteredRoute $route): bool => $route->uri() === 't7/checker-ok');
+
+    expect(app(RouteDeclarations::class)->refusalFor($probe))->toBeNull();
+})->with([
+    'public' => [[PublicRoute::ALIAS]],
+    'central' => [['ots.central']],
+    'a permission' => [[RequirePermission::ALIAS.':core.memberships.manage']],
+]);

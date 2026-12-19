@@ -17,6 +17,65 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **Deny by default for routes, and the gate that answers a permission** (task P2-T7). A route is
+  reachable because it declares exactly one of three things — `ots.public`, `ots.central` or
+  `ots.can:<permission>` — and the first code in OTS that reads a grant row to permit or refuse
+  anything (deliverable 10, acceptance check "a route with no declared permission is refused, and
+  CI fails if such a route exists", decisions 0004 and 0018). Until this task a permission
+  existed, a built-in role held it, and nothing asked.
+
+  **The refusal is on the router's event, not in middleware.**
+  `OpenTibbStack\Core\Access\RefuseUndeclaredRoutes` listens to `RouteMatched`, so the check runs
+  for every route the router matches — whatever its group, prefix, priority or package, and
+  before the middleware pipeline is built. Middleware cannot ask this question: global middleware
+  runs before the router dispatches, so there is no matched route to read, and group middleware is
+  "a check a later route can be added outside of", which is the failure `ResolveTenant` already
+  names for the host rule. A declaration is read through `gatherMiddleware()` **minus** the
+  route's exclusions, so `->withoutMiddleware('ots.can')` counts as declaring nothing: excluding
+  the check is not a way to pass it. A controller's own middleware is read the same way, which is
+  what makes "routes and controllers" one mechanism.
+
+  **Five refusals, and one of them is a 403.** Signed in, inside the practice and short the
+  permission answers 403 through the new published `OpenTibbStack\Core\Exceptions\AccessDenied`:
+  that requester is already known to belong here, and "not found" would send a colleague to the
+  wrong question. No identity, no current practice, a central screen reached on a practice
+  subdomain, and a route that declares nothing or two things all answer with the byte-identical
+  neutral page. `ots.can` refuses before it reads anything when no practice is current, so no
+  tenant model ever falls back to whatever connection happens to be configured.
+
+  **The central membership is asked first.** `TenantPermissions` resolves an identity's
+  permissions in two steps: the landlord `identity_tenant` row, then the practice's own
+  assignments and grants. No membership row means no permissions and the practice's database is
+  not read at all — which is what makes a dangling `role_assignments.identity_id` grant nothing,
+  the gap the T4 migration and `RoleAssignment` both recorded and both said this task would close.
+  Roles are additive, a grant naming a permission the installed code no longer offers is dropped
+  on the read and therefore denies, and the answer is memoised per `(practice, identity)` for the
+  request and **not cached further**: nothing writes a role, a grant or a membership yet, so a
+  cache entry could not be invalidated by anything.
+
+  **One hook for every ability check.** `Gate::before` answers a registered permission from the
+  same resolver, so `Gate::allows()`, Blade's `@can` and `authorize()` cannot drift from
+  `ots.can`. It returns true or falls through, never false, so an ability an application defines
+  for its own reasons is untouched. The registry is read at the first check and never at boot,
+  which is where task T3 wants it sealed.
+
+  **Two checks in the check command.** `RouteTableDeclarationTest` fails when a registered route
+  declares nothing, two things, or a permission the registry does not offer — and when a
+  declaration is found in a middleware group or in the global stack, which would declare for
+  every route at once and make the whole rule pass while checking nothing. It pins the route
+  table as an exact list and proves each refusal on probe routes, because a scan over two routes
+  would otherwise be vacuous. `RoutesConfigCoreInternalTest` closes the open item MASTERPLAN
+  carries from the Phase 1 security review: a file under `routes/`, `config/` or `bootstrap/`
+  that names a core internal class outside a short reviewed list now fails the check command,
+  where Deptrac reads none of those folders. The published namespaces — including
+  `Models\Landlord`, which `config/auth.php` names on purpose — are matched by the same
+  expression Deptrac's `CoreInternal` collector uses.
+
+  **Two undeclared framework routes found and closed.** `filesystems.disks.local.serve` defaulted
+  to true, which registered GET and PUT `/storage/{path}` over `storage/app/private` with no
+  declaration and no way to add one. Nothing in OTS has ever used them; the option is now false,
+  and file storage is Phase 7 (decision 0010).
+
 - **Built-in roles, and the first writer of a role row** (task P2-T5). A practice created by
   `ots:create-tenant` now comes out with `Tenant Admin`, `Doctor` and `Staff`, their permission
   grants, and **no users** — the Phase 2 acceptance check carried forward from Phase 1

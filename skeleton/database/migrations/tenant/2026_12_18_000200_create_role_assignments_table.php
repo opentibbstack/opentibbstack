@@ -47,8 +47,11 @@ use OpenTibbStack\Core\Models\Tenant\RoleAssignment;
  * One unique key, `(identity_id, role_id)`: a person holds a role once. Its
  * leftmost prefix is `identity_id`, which is the only read Phase 2 makes —
  * "which roles does this person hold here", asked once per request by the
- * resolver task T5 builds. The foreign key on `role_id` carries its own index,
- * which answers "who holds this role" for task T6.
+ * resolver task T7 builds (`OpenTibbStack\Core\Access\TenantPermissions`). This
+ * block said task T5 when it was written; T5 built tenant seeding and no
+ * resolver, and task T7 corrected the comment and nothing else. The foreign key
+ * on `role_id` carries its own index, which answers "who holds this role" for
+ * task T6.
  *
  * ## What is deliberately not here
  *

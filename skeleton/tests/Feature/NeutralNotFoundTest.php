@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
+use OpenTibbStack\Core\Access\PublicRoute;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
@@ -53,7 +54,9 @@ function neutralHeaders(array $headers): array
 }
 
 beforeEach(function (): void {
-    Route::middleware(RequireTenant::ALIAS)->get('/t5/tenant', static fn (): string => 'tenant');
+    // ots.public beside ots.tenant since Phase 2 task T7: every route declares
+    // exactly one access rule, and this probe needs a tenant and no permission.
+    Route::middleware([PublicRoute::ALIAS, RequireTenant::ALIAS])->get('/t5/tenant', static fn (): string => 'tenant');
 
     $tenant = new Tenant;
 

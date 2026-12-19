@@ -1651,6 +1651,85 @@ remove the record of who had access: what happens to that record when a practice
 a question Phase 8 answers in writing. Per-tenant suspension is task T15 and adds a column to
 the membership row rather than deleting it.
 
+## Access: every route declares one rule
+
+Deny by default (Phase 2 deliverable 10, `AGENTS.md` rule 15). A route is reachable because
+it says so. Every route declares **exactly one** of three things, as middleware:
+
+| Declaration | Means | What it enforces |
+| --- | --- | --- |
+| `ots.public` | open to anyone | nothing — it is the declaration itself |
+| `ots.central` | a central screen for a signed-in person | an identity, and no current practice |
+| `ots.can:<permission>` | a page inside a practice | the permission, in the current practice |
+
+```php
+Route::get('/', fn () => view('welcome'))->middleware('ots.public');
+Route::get('/roles', [RoleController::class, 'index'])->middleware('ots.can:core.roles.view');
+```
+
+The declaration may sit on the route or on its controller (`HasMiddleware`); both are read the
+same way. Exactly one: two declarations is a route nobody reviewed, and is refused.
+`ots.can` takes one permission name, never a list.
+
+### A route that declares nothing is refused
+
+Not by middleware. Core listens to the router's own `RouteMatched` event, so the check happens
+for every route the router matches, whatever group or package it came from, before the
+middleware pipeline is built. A route cannot opt out of it, and
+`->withoutMiddleware('ots.can')` counts as declaring nothing rather than as passing the check.
+
+`/up`, the health endpoint, is the one exemption, by exact path. It is Laravel's own route and
+nothing can declare an alias on it.
+
+### What each refusal looks like
+
+| Cause | Answer |
+| --- | --- |
+| the route declares nothing, two things, or an unknown permission | neutral not-found page |
+| no identity on an `ots.can` or `ots.central` route | neutral not-found page |
+| no current practice on an `ots.can` route | neutral not-found page |
+| a current practice on an `ots.central` route | neutral not-found page |
+| signed in, in this practice, and short the permission | **403**, `errors/denied` |
+
+Only the last one is answered honestly, and only because the requester is already known to
+belong here. Everything else gets the page that says nothing, for the reason the neutral page
+exists at all: a different answer per cause is an oracle.
+
+### Where the answer comes from
+
+`core.roles.view` is held by a role, a role is held by a person, and both of those are rows in
+the practice's own database. Resolving one asks the landlord database first — does this
+identity hold a membership of this practice at all — and only then reads the practice's
+assignments and grants. No membership, no permissions, and the practice's database is not read.
+
+A grant naming a permission the installed code no longer offers is dropped on the read, so it
+denies. Several roles are additive. The answer is held for the request and is not cached
+further: nothing writes a role, a grant or a membership yet, so there is nothing that could
+clear a cache.
+
+`Gate::allows('core.roles.view')`, Blade's `@can` and a controller's `authorize()` all reach
+the same resolver as `ots.can`.
+
+### CI
+
+`tests/Architecture/RouteTableDeclarationTest.php` fails the check command when a registered
+route declares nothing, declares two things, or names a permission the registry does not
+offer — and when a declaration is found in a middleware group or in the global stack, which
+would declare for every route at once. It also pins the whole route table, so a new route is a
+visible diff.
+
+`tests/Architecture/RoutesConfigCoreInternalTest.php` fails the check command when a file under
+`routes/`, `config/` or `bootstrap/` names a core internal class outside a short reviewed list.
+
+### What is not wired yet
+
+Nothing signs in: central sign-in, the handoff token and the tenant picker are later Phase 2
+tasks, so `ots.central` has no route today and `ots.can` is proved on probe routes. There are
+no admin screens (Phase 5), no Livewire hook (Phase 5), no procedural pages (Phase 5), no MFA
+or suspension check on the access path, and no field-level deny (Phase 4). Serving files over
+HTTP from the local disk is off (`filesystems.disks.local.serve`): those are framework routes
+that cannot declare anything, and file storage is Phase 7.
+
 ## Wildcard subdomains
 
 Every tenant lives on its own subdomain, and the tenant is resolved from that subdomain

@@ -35,7 +35,25 @@ return [
         'local' => [
             'driver' => 'local',
             'root' => storage_path('app/private'),
-            'serve' => true,
+
+            /*
+             * Off since Phase 2 task T7 (deny by default).
+             *
+             * Laravel's default is true, and with it the filesystem service
+             * provider registers GET and PUT routes at `/storage/{path}` that
+             * read and write this disk — whose root is `storage/app/private`.
+             * They are framework routes: nothing in the application registers
+             * them, so nothing can declare an access rule on them, and two
+             * undeclared routes over a private disk is exactly what deliverable
+             * 10 and AGENTS.md rule 15 refuse. They were reachable from the
+             * Phase 0 skeleton onwards; nothing in OTS has ever used them.
+             *
+             * File storage is Phase 7 (decision 0010), and the task that ships
+             * it decides how a file is served and which permission that needs.
+             * Until then the disk is reachable from the application only.
+             */
+            'serve' => false,
+
             'throw' => false,
             'report' => false,
         ],
