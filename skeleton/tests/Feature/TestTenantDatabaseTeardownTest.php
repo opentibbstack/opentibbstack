@@ -12,8 +12,8 @@ use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\TenantNames;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\TestTenantDatabases;
 
 /*
@@ -34,7 +34,7 @@ use Tests\Support\TestTenantDatabases;
  * than passing silently.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();

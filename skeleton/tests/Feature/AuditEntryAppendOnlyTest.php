@@ -203,7 +203,13 @@ it('still allows a plain read', function (): void {
     // platform admin screens all have to read this table.
     $entry = writtenEntry();
 
-    expect(AuditEntry::query()->where('action', 'tenant.created')->count())->toBe(1)
+    // After this test's own baseline: `tenant.created` is what every real tenant
+    // creation audits, and since task P2-T0d those files no longer drop the table
+    // between tests, so entries from an earlier file are still here.
+    expect(AuditEntry::query()
+        ->where('id', '>', $this->landlordAuditBaseline)
+        ->where('action', 'tenant.created')
+        ->count())->toBe(1)
         ->and(AuditEntry::query()->find($entry->getKey()))->not->toBeNull();
 });
 

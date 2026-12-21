@@ -17,7 +17,7 @@ use Spatie\Multitenancy\Contracts\IsTenant;
 use Spatie\Multitenancy\Tasks\SwitchTenantTask;
 use Spatie\Multitenancy\Tasks\TasksCollection;
 use Tests\Isolation\CreatesIsolatedTenants;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\CleansLandlordRows;
 
 /*
  * The tenant database connection, against two real tenant databases (Phase 1
@@ -45,7 +45,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * narrow: it is about the switch-tenant task.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesIsolatedTenants::class);
+uses(CleansLandlordRows::class, CreatesIsolatedTenants::class);
 
 /**
  * A second switch-tenant task that fails, for the unwinding test. A named class

@@ -13,8 +13,8 @@ use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\OrphanReport;
 use OpenTibbStack\Core\Tenancy\TenantNames;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 
 /*
  * `ots:tenant-orphans` against real tenant databases and real MySQL accounts
@@ -48,7 +48,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * report.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();

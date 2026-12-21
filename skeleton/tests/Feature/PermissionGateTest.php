@@ -16,8 +16,8 @@ use OpenTibbStack\Core\Models\Landlord\IdentityTenant;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Models\Tenant\Role;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\TenantRoleRowsInTests;
 
 /*
@@ -39,7 +39,7 @@ use Tests\Support\TenantRoleRowsInTests;
  * login screen and the handoff exchange stay owed by that task.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();

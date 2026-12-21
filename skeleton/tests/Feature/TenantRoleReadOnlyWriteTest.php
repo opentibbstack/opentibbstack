@@ -9,8 +9,8 @@ use OpenTibbStack\Core\Models\Tenant\Role;
 use OpenTibbStack\Core\Models\Tenant\RoleAssignment;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\TenantRoleRowsInTests;
 
 /*
@@ -41,7 +41,7 @@ use Tests\Support\TenantRoleRowsInTests;
  * shape that got through. One tenant per shape would have cost eight.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();

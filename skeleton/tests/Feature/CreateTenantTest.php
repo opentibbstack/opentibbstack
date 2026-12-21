@@ -12,8 +12,8 @@ use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\SeedTenantDefaults;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 
 /*
  * Creating a tenant, against the real MySQL server (Phase 1 deliverable 4,
@@ -26,7 +26,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * so.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();

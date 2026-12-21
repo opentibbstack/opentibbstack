@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Schema;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use Tests\Isolation\CreatesIsolatedTenants;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\TenantMigrationFixture;
 use Tests\Support\UsesFixtureTenantMigrations;
 
@@ -30,7 +30,7 @@ use Tests\Support\UsesFixtureTenantMigrations;
  * tests/Feature/MigrateTenantsTest.php for why that is the budget.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesIsolatedTenants::class, UsesFixtureTenantMigrations::class);
+uses(CleansLandlordRows::class, CreatesIsolatedTenants::class, UsesFixtureTenantMigrations::class);
 
 afterEach(function (): void {
     $this->restoreDatabasePath();

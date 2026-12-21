@@ -19,11 +19,11 @@ use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantQueue;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\Console\ProbeForEachTenantCommand;
 use Tests\Support\CreatesTenantsForReal;
 use Tests\Support\Jobs\TenantWritingProbeJob;
 use Tests\Support\QueuesTenantJobs;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\RequiresRedis;
 use Tests\Support\TestTenantAccounts;
 use Tests\Support\TestTenantDatabases;
@@ -65,7 +65,7 @@ use Tests\Support\TestTenantDatabases;
  */
 
 uses(
-    RefreshesLandlordDatabase::class,
+    CleansLandlordRows::class,
     CreatesTenantsForReal::class,
     RequiresRedis::class,
     QueuesTenantJobs::class,
@@ -188,15 +188,25 @@ function t10MatrixRowsFor(Tenant $tenant): int
 }
 
 /**
- * Every refusal reason in the central audit log, for queued jobs.
+ * Every refusal reason this test wrote to the central audit log, for queued
+ * jobs.
+ *
+ * Scoped to the entries after the test's own baseline. The audit log is
+ * append-only, so an earlier test's refusal entries are still in the table
+ * (task P2-T0d), and the exact lists asserted below are about this test's job.
  *
  * @return list<string>
  */
-function t10MatrixJobRefusals(): array
+function t10MatrixJobRefusals(int $baseline): array
 {
     $reasons = [];
 
-    foreach (AuditEntry::query()->where('action', TenantJobGate::AUDIT_ACTION)->get() as $entry) {
+    $entries = AuditEntry::query()
+        ->where('id', '>', $baseline)
+        ->where('action', TenantJobGate::AUDIT_ACTION)
+        ->get();
+
+    foreach ($entries as $entry) {
         $context = $entry->context;
 
         if (is_array($context) && is_string($context['reason'] ?? null)) {
@@ -374,7 +384,7 @@ it('runs a queued job for active and read-only, and refuses the write inside a r
         // The job failed rather than vanishing, and it failed on the write
         // rather than at the gate: no job refusal was recorded.
         ->and(t10MatrixFailedJobs())->toBe(1)
-        ->and(t10MatrixJobRefusals())->toBe([]);
+        ->and(t10MatrixJobRefusals($this->landlordAuditBaseline))->toBe([]);
 });
 
 it('never starts a job for a suspended or an exited tenant', function (TenantState $state): void {
@@ -389,7 +399,8 @@ it('never starts a job for a suspended or an exited tenant', function (TenantSta
 
     expect(t10MatrixRowsFor($this->tenant))->toBe(0)
         ->and(t10MatrixFailedJobs())->toBe(1)
-        ->and(t10MatrixJobRefusals())->toBe([TenantJobRefusalReason::StateNotServable->value]);
+        ->and(t10MatrixJobRefusals($this->landlordAuditBaseline))
+        ->toBe([TenantJobRefusalReason::StateNotServable->value]);
 })->with([
     'suspended' => TenantState::Suspended,
     'exited' => TenantState::Exited,

@@ -481,21 +481,28 @@ creation path.
 
 Dropping and migrating the whole landlord schema before every test cost about 0.57 seconds
 a test, paid by roughly 500 tests, and grew by about a minute of suite time for every
-landlord migration added. So task P2-T0c split it into three traits, and a test file picks
-the cheapest one it can honestly use:
+landlord migration added. So task P2-T0c split it into three traits, task P2-T0d added the
+fourth for the real-tenant files, and a test file picks the cheapest one it can honestly
+use:
 
 | Trait | What it does per test | For |
 | --- | --- | --- |
 | `Tests\Support\MigratesLandlordOnce` | nothing | tests that read the schema and write nothing |
 | `Tests\Support\RollsBackLandlordRows` | opens a transaction, rolls it back | tests that write landlord rows and run no DDL |
-| `Tests\Support\RefreshesLandlordDatabase` | drops every table, migrates again | tests that re-migrate, damage the schema, create real tenants or own the migration lock |
+| `Tests\Support\CleansLandlordRows` | deletes the rows of the four tables the suite writes | tests that provision real tenants, which run DDL and so cannot hold a transaction |
+| `Tests\Support\RefreshesLandlordDatabase` | drops every table, migrates again | tests that re-migrate, damage the schema or own the migration lock |
 
-The first two build the schema once for the whole process. They check on the first test
+The first three build the schema once for the whole process. They check on the first test
 whether the `migrations` rows are exactly the landlord migration files, and rebuild when
 they are not — so adding a migration, or a run killed half way through a rebuild, rebuilds
-by itself. A file on the third trait marks the process dirty when it finishes, because
+by itself. A file on the last trait marks the process dirty when it finishes, because
 dropping a table and deleting its migrations row leaves the rows looking correct over a
 schema that is missing a table; the next test then rebuilds rather than trusting the rows.
+
+`CleansLandlordRows` never touches `landlord_audit`, because the audit log is append-only
+(`AGENTS.md` rule 20) and a test harness is no exception to it. Audit entries therefore
+accumulate for the life of the process, and a test that asserts what it audited counts the
+entries after its own `$landlordAuditBaseline` rather than the rows in the table.
 
 Two things to know:
 

@@ -57,18 +57,30 @@ afterEach(function (): void {
 });
 
 /**
- * Every refusal recorded in the central audit log, with its reason.
+ * Every refusal this test recorded in the central audit log, with its reason.
  *
  * Read through the model, because `context` is encrypted (decision 0016) and the
  * `EncryptedJson` cast is the only thing that may decrypt it.
  *
+ * Scoped to the entries after the test's own baseline. The audit log is
+ * append-only, so since task P2-T0d — when the real-tenant files stopped dropping
+ * the table between tests — the refusals another file wrote are still there, and
+ * the exact lists asserted below are about this test's own job. Found by the
+ * `--order-by=random` run of that task: Tests\Feature\TenantStateMatrixTest
+ * refuses two queued jobs of its own.
+ *
  * @return list<string>
  */
-function refusalReasons(): array
+function refusalReasons(int $baseline): array
 {
     $reasons = [];
 
-    foreach (AuditEntry::query()->where('action', TenantJobGate::AUDIT_ACTION)->get() as $entry) {
+    $entries = AuditEntry::query()
+        ->where('id', '>', $baseline)
+        ->where('action', TenantJobGate::AUDIT_ACTION)
+        ->get();
+
+    foreach ($entries as $entry) {
         $context = $entry->context;
 
         if (is_array($context) && is_string($context['reason'] ?? null)) {
@@ -128,7 +140,7 @@ it('fails a job whose tenant id is missing from the payload', function (): void 
 
     expect(TenantProbeJob::$ran)->toBe([])
         ->and(failedJobCount())->toBe(1)
-        ->and(refusalReasons())->toBe([TenantJobRefusalReason::NoTenantInPayload->value]);
+        ->and(refusalReasons($this->landlordAuditBaseline))->toBe([TenantJobRefusalReason::NoTenantInPayload->value]);
 });
 
 it('fails a job whose tenant row is gone', function (): void {
@@ -148,7 +160,7 @@ it('fails a job whose tenant row is gone', function (): void {
 
     expect(TenantProbeJob::$ran)->toBe([])
         ->and(failedJobCount())->toBe(1)
-        ->and(refusalReasons())->toBe([TenantJobRefusalReason::TenantNotFound->value]);
+        ->and(refusalReasons($this->landlordAuditBaseline))->toBe([TenantJobRefusalReason::TenantNotFound->value]);
 });
 
 it('fails a job for a suspended tenant', function (): void {
@@ -167,7 +179,7 @@ it('fails a job for a suspended tenant', function (): void {
 
     expect(TenantProbeJob::$ran)->toBe([])
         ->and(failedJobCount())->toBe(1)
-        ->and(refusalReasons())->toBe([TenantJobRefusalReason::StateNotServable->value]);
+        ->and(refusalReasons($this->landlordAuditBaseline))->toBe([TenantJobRefusalReason::StateNotServable->value]);
 });
 
 it('fails a job for an exited tenant', function (): void {
@@ -184,7 +196,7 @@ it('fails a job for an exited tenant', function (): void {
 
     expect(TenantProbeJob::$ran)->toBe([])
         ->and(failedJobCount())->toBe(1)
-        ->and(refusalReasons())->toBe([TenantJobRefusalReason::StateNotServable->value]);
+        ->and(refusalReasons($this->landlordAuditBaseline))->toBe([TenantJobRefusalReason::StateNotServable->value]);
 });
 
 it('fails a job for a tenant that is mid-provisioning', function (): void {
@@ -202,7 +214,7 @@ it('fails a job for a tenant that is mid-provisioning', function (): void {
 
     expect(TenantProbeJob::$ran)->toBe([])
         ->and(failedJobCount())->toBe(1)
-        ->and(refusalReasons())->toBe([TenantJobRefusalReason::StateNotServable->value]);
+        ->and(refusalReasons($this->landlordAuditBaseline))->toBe([TenantJobRefusalReason::StateNotServable->value]);
 });
 
 it('fails a job whose queue name names a different tenant than its payload', function (): void {
@@ -216,7 +228,7 @@ it('fails a job whose queue name names a different tenant than its payload', fun
 
     expect(TenantProbeJob::$ran)->toBe([])
         ->and(failedJobCount())->toBe(1)
-        ->and(refusalReasons())->toBe([TenantJobRefusalReason::QueueTenantMismatch->value]);
+        ->and(refusalReasons($this->landlordAuditBaseline))->toBe([TenantJobRefusalReason::QueueTenantMismatch->value]);
 });
 
 it('refuses a tenant-aware job found on the central queue', function (): void {
@@ -229,7 +241,7 @@ it('refuses a tenant-aware job found on the central queue', function (): void {
 
     expect(TenantProbeJob::$ran)->toBe([])
         ->and(failedJobCount())->toBe(1)
-        ->and(refusalReasons())->toBe([TenantJobRefusalReason::QueueTenantMismatch->value]);
+        ->and(refusalReasons($this->landlordAuditBaseline))->toBe([TenantJobRefusalReason::QueueTenantMismatch->value]);
 });
 
 it('runs a NotTenantAware job on the central queue without gating it', function (): void {
@@ -245,7 +257,7 @@ it('runs a NotTenantAware job on the central queue without gating it', function 
 
     expect(CentralProbeJob::$ran)->toBe([['marker' => $marker, 'tenant' => null]])
         ->and(failedJobCount())->toBe(0)
-        ->and(refusalReasons())->toBe([]);
+        ->and(refusalReasons($this->landlordAuditBaseline))->toBe([]);
 });
 
 it('refuses a pop of another tenant\'s queue', function (): void {

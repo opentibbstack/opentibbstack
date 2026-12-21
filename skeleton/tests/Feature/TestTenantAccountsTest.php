@@ -9,8 +9,8 @@ use OpenTibbStack\Core\Database\ProvisioningConnection;
 use OpenTibbStack\Core\Database\TenantAccountHost;
 use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\TestTenantAccounts;
 use Tests\Support\TestTenantDatabases;
 
@@ -28,7 +28,7 @@ use Tests\Support\TestTenantDatabases;
  * drop, and nothing sweeps the server.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();

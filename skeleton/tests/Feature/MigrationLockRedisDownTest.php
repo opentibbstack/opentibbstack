@@ -74,6 +74,11 @@ function breakRedis(): void
     config([
         'database.redis.'.MigrationLock::CONNECTION.'.host' => '127.0.0.1',
         'database.redis.'.MigrationLock::CONNECTION.'.port' => 1,
+        // Measured in task P2-T0d: predis waits out its default five-second
+        // connect timeout here rather than taking the refusal the comment above
+        // expects, which cost about four seconds a test. The port is still
+        // closed and the refusal path is the same one; only the wait is capped.
+        'database.redis.'.MigrationLock::CONNECTION.'.timeout' => 0.2,
     ]);
 
     app()->forgetInstance('redis');

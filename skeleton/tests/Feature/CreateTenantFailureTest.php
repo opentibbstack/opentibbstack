@@ -22,8 +22,8 @@ use OpenTibbStack\Core\Tenancy\SeedTenantDefaults;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantMigrations;
 use OpenTibbStack\Core\Tenancy\TenantWriteGate;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 
 /*
  * What a failed tenant creation leaves behind (Phase 1 deliverable 4, task T6).
@@ -52,7 +52,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  *                 exactly what can fail there.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 /**
  * A provisioner whose GRANT fails. Everything else is the real thing.
@@ -434,7 +434,13 @@ it('fails the creation when a seeded role cannot be audited', function (): void 
     expect($tenant->getAttribute('state'))->toBe(TenantState::Suspended)
         ->and($this->tablesIn($this->expectedDatabase()))->toBe([])
         ->and($this->accountExists($this->expectedAccount()))->toBeFalse()
-        ->and(AuditEntry::query()->where('action', SeedTenantDefaults::AUDIT_ACTION_ROLE_CREATED)->count())
+        // After this test's own baseline: the audit log is append-only, so the
+        // seeding entries of every earlier test in the process are still in the
+        // table (task P2-T0d).
+        ->and(AuditEntry::query()
+            ->where('id', '>', $this->landlordAuditBaseline)
+            ->where('action', SeedTenantDefaults::AUDIT_ACTION_ROLE_CREATED)
+            ->count())
         ->toBe(0);
 });
 
@@ -514,8 +520,12 @@ it('still reports the creation failure when the failure itself cannot be audited
         // The rollback still ran.
         ->and($this->accountExists($this->expectedAccount()))->toBeFalse()
         // And no failure entry exists, because the write that would have made
-        // it is the one that was refused.
-        ->and(AuditEntry::query()->where('action', CreateTenant::AUDIT_ACTION_FAILED)->count())->toBe(0);
+        // it is the one that was refused. After this test's own baseline, for
+        // the reason in the case above.
+        ->and(AuditEntry::query()
+            ->where('id', '>', $this->landlordAuditBaseline)
+            ->where('action', CreateTenant::AUDIT_ACTION_FAILED)
+            ->count())->toBe(0);
 });
 
 it('refuses a practice name that is empty once trimmed', function (): void {

@@ -338,6 +338,38 @@ roles and access, in progress. Nothing released yet.
   built first and rejected, because MySQL gives a NOT NULL `ENUM` an implicit default of its
   first value.
 
+- **The real-tenant tests stopped rebuilding the landlord schema** (task P2-T0d). The suite runs
+  in 192 seconds instead of 371, measured on the same machine over 2317 tests, with no assertion
+  weakened and none removed. Three changes, each measured on its own:
+
+  **`Tests\Support\CleansLandlordRows`**, the fourth landlord trait. A test that provisions a real
+  tenant runs DDL, so MySQL commits any transaction under it and task P2-T0c's rollback cannot
+  isolate it; those 22 files kept the full refresh, which was 219 tests paying 0.62 seconds each
+  for a drop-every-table and a migration run. The trait replaces it with four DELETEs —
+  `identity_tenant`, `identities`, `tenants`, `failed_jobs`, children first — in both setUp and
+  tearDown, and it needs no statement-policy bypass because none of those tables is protected. It
+  never touches `landlord_audit`, which is append-only (`AGENTS.md` rule 20), and never
+  `migrations`, which would send the next test back to a rebuild. Group B measured 260 seconds
+  before and 139 after.
+
+  **The two unreachable-landlord cases left `SubdomainResolutionTest`** for
+  `tests/Feature/SubdomainLandlordUnreachableTest.php`. They call `DB::purge()`, and holding them
+  held all 51 of that file's tests on the full refresh: 40.5 seconds became 13.8 for the same
+  tests, assertions unchanged.
+
+  **`MigrationLockRedisDownTest` caps the connect timeout** it was already waiting out. Pointing
+  the lock connection at a closed port was documented as an immediate refusal and measured as a
+  four-second wait per test; `timeout => 0.2` on the same configuration call took the file from
+  19.2 seconds to 4.5. The port is still closed and the refusal path is the same one.
+
+  **Seventeen assertions in six files were rescoped, none weakened.** With the audit log no longer dropped between
+  tests, a count over the whole `landlord_audit` table is a count of every earlier test in the
+  process. Each one now counts the entries after the test's own `$landlordAuditBaseline`, which is
+  what the rest of the suite already did; inside one test the only writer after that baseline is
+  the code under test, so every count, list and context assertion is the one that was there. Eight
+  of them were found by a `--order-by=random` run, which is now part of this task's evidence: the
+  suite passes 2317 tests in both the default order and a shuffled one.
+
 - **The landlord test schema is migrated once per run, and each test's rows are rolled back**
   (task P2-T0c). `Tests\Support\RollsBackLandlordRows` wraps a test in a landlord transaction
   instead of rebuilding the schema, `MigratesLandlordOnce` and `LandlordSchemaState` build it

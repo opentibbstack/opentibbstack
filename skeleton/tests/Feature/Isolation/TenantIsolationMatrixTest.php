@@ -8,7 +8,7 @@ use OpenTibbStack\Core\Tenancy\TenantConnection;
 use Tests\Isolation\CreatesIsolatedTenants;
 use Tests\Isolation\IsolationMatrix;
 use Tests\Isolation\IsolationRegistry;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\RequiresRedis;
 
 /*
@@ -33,7 +33,7 @@ use Tests\Support\RequiresRedis;
  * aggregated so one run names every broken surface.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesIsolatedTenants::class, RequiresRedis::class);
+uses(CleansLandlordRows::class, CreatesIsolatedTenants::class, RequiresRedis::class);
 
 beforeEach(function (): void {
     // Two of the three registered cases are the cache and the session, which are

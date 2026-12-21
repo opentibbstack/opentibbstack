@@ -15,8 +15,8 @@ use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantMaintenanceKey;
 use OpenTibbStack\Core\Tenancy\TenantWriteGate;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 
 /*
  * The seeding maintenance window, against the real MySQL server (decision 0019,
@@ -50,7 +50,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * real practice role (AGENTS.md rule 11).
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();
@@ -333,8 +333,13 @@ it('permits exactly the two role-table inserts the grammar emits, and nothing el
         ->and(seedWindowDb()->table(Role::TABLE_PERMISSIONS)->where('role_id', $roleId)->count())->toBe(1)
         ->and(seedWindowDb()->table(RoleAssignment::TABLE)->count())->toBe(0)
         // Case 17: one audit entry for the whole unit of work, however many
-        // statements were refused.
-        ->and(AuditEntry::query()->where('action', TenantWriteGate::AUDIT_ACTION)->count())->toBe(1);
+        // statements were refused. Counted after this test's own baseline: the
+        // audit log is append-only, so an earlier test's refusal entries are
+        // still in the table (task P2-T0d).
+        ->and(AuditEntry::query()
+            ->where('id', '>', $this->landlordAuditBaseline)
+            ->where('action', TenantWriteGate::AUDIT_ACTION)
+            ->count())->toBe(1);
 });
 
 it('does not let a column called updated_at read as an UPDATE', function (): void {
@@ -418,5 +423,9 @@ it('adds nothing for an active tenant, which the gate never restricts', function
     seedWindowDb()->table(Role::TABLE)->where('id', $roleId)->update(['updated_at' => now()]);
 
     expect(seedWindowDb()->table(RoleAssignment::TABLE)->count())->toBe(1)
-        ->and(AuditEntry::query()->where('action', TenantWriteGate::AUDIT_ACTION)->count())->toBe(0);
+        // After this test's own baseline, for the reason in the case above.
+        ->and(AuditEntry::query()
+            ->where('id', '>', $this->landlordAuditBaseline)
+            ->where('action', TenantWriteGate::AUDIT_ACTION)
+            ->count())->toBe(0);
 });
