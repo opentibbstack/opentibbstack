@@ -13,8 +13,8 @@ use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantMigrations;
 use OpenTibbStack\Core\Tenancy\TenantWriteGate;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\T10MigrationFixtures;
 use Tests\Support\UsesFixtureTenantMigrations;
 
@@ -36,7 +36,7 @@ use Tests\Support\UsesFixtureTenantMigrations;
  * not even made up (`AGENTS.md` rule 11).
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class, UsesFixtureTenantMigrations::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class, UsesFixtureTenantMigrations::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();

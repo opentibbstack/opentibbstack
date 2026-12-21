@@ -280,9 +280,15 @@ trait RefreshesLandlordDatabase
      *
      * This trait drops every table it can reach, so it states its own
      * requirements rather than trusting that a caller kept the base guard in
-     * place.
+     * place. The base guard reads the *default* connection; this one reads the
+     * landlord connection, which is the one that gets dropped.
+     *
+     * Protected rather than private since task P2-T0d, so
+     * {@see CleansLandlordRows::cleanLandlordRows()} can state the same
+     * requirements before it deletes a row. Every entry point on both traits
+     * calls it; see Tests\Feature\LandlordRowCleanupTest for the refusal.
      */
-    private function guardLandlordTestDatabase(): void
+    protected function guardLandlordTestDatabase(): void
     {
         $environment = app()->environment();
 

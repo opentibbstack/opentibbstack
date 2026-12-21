@@ -8,8 +8,8 @@ use OpenTibbStack\Core\Models\Tenant\Role;
 use OpenTibbStack\Core\Models\Tenant\RoleAssignment;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\TenantRoleRowsInTests;
 
 /*
@@ -22,7 +22,7 @@ use Tests\Support\TenantRoleRowsInTests;
  * tenant, which is the economy this file can make.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 afterEach(function (): void {
     $this->cleanUpRealTenants();

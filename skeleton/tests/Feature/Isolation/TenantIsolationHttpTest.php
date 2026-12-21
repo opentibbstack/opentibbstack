@@ -16,7 +16,7 @@ use OpenTibbStack\Core\Tenancy\TenantCachePrefix;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use Tests\Isolation\Cases\TenantRowsIsolationCase;
 use Tests\Isolation\CreatesIsolatedTenants;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\TestRedisKeyspace;
 
 /*
@@ -35,7 +35,7 @@ use Tests\Support\TestRedisKeyspace;
  * so Phase 1 ships no tenant route of its own.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesIsolatedTenants::class);
+uses(CleansLandlordRows::class, CreatesIsolatedTenants::class);
 
 /**
  * The path the probe route answers on. Under the tenant middleware, so a

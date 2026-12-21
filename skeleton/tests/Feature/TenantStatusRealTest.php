@@ -8,7 +8,7 @@ use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenantStatusRow;
 use Tests\Isolation\CreatesIsolatedTenants;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\UsesFixtureTenantMigrations;
 
 /*
@@ -39,7 +39,7 @@ use Tests\Support\UsesFixtureTenantMigrations;
  * have to give them the same answer.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesIsolatedTenants::class, UsesFixtureTenantMigrations::class);
+uses(CleansLandlordRows::class, CreatesIsolatedTenants::class, UsesFixtureTenantMigrations::class);
 
 afterEach(function (): void {
     $this->restoreDatabasePath();

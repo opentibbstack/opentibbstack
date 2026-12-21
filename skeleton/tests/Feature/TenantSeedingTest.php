@@ -14,8 +14,8 @@ use OpenTibbStack\Core\Tenancy\SeedingRefusal;
 use OpenTibbStack\Core\Tenancy\SeedTenantDefaults;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantSeedingRefused;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 
 /*
  * A new practice comes out of creation with its three built-in roles, their
@@ -37,7 +37,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * 11).
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();
@@ -89,13 +89,19 @@ function seededGrants(): array
 }
 
 /**
- * The audit entries one action wrote, oldest first.
+ * The audit entries one action wrote in this test, oldest first.
+ *
+ * Scoped to the entries written after the test's own baseline. The audit log is
+ * append-only, so the entries of every earlier test in the process are still in
+ * the table (task P2-T0d); the only writer after the baseline is the code under
+ * test, which is exactly what the counts below mean.
  *
  * @return list<AuditEntry>
  */
-function seedingEntries(string $action): array
+function seedingEntries(string $action, int $baseline): array
 {
     return AuditEntry::query()
+        ->where('id', '>', $baseline)
         ->where('action', $action)
         ->orderBy('id')
         ->get()
@@ -133,7 +139,7 @@ it('audits one entry per seeded role, by id, with no role name anywhere', functi
         ->map(static fn (mixed $id): string => (string) $id)
         ->all();
 
-    $entries = seedingEntries(SeedTenantDefaults::AUDIT_ACTION_ROLE_CREATED);
+    $entries = seedingEntries(SeedTenantDefaults::AUDIT_ACTION_ROLE_CREATED, $this->landlordAuditBaseline);
 
     expect($entries)->toHaveCount(3)
         ->and(array_map(static fn (AuditEntry $entry): ?string => $entry->getAttribute('subject_id'), $entries))
@@ -153,7 +159,8 @@ it('audits one entry per seeded role, by id, with no role name anywhere', functi
         ])
         // No grant entry: a grant written in the same run as its role is part of
         // that role's own entry.
-        ->and(seedingEntries(SeedTenantDefaults::AUDIT_ACTION_PERMISSION_GRANTED))->toBe([]);
+        ->and(seedingEntries(SeedTenantDefaults::AUDIT_ACTION_PERMISSION_GRANTED, $this->landlordAuditBaseline))
+        ->toBe([]);
 
     // Nothing in any column of any entry, encrypted or plain, holds a built-in
     // role name (Max, task T4). Read as raw rows so a cast cannot hide a value.

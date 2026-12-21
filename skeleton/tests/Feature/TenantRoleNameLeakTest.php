@@ -9,8 +9,8 @@ use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Tenant\Role;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 use Tests\Support\TenantRoleRowsInTests;
 
 /*
@@ -32,7 +32,7 @@ use Tests\Support\TenantRoleRowsInTests;
  * `tests/Feature/TenantSeedingTest.php`, against the three built-in names.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();

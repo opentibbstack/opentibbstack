@@ -6,8 +6,8 @@ use Illuminate\Support\Facades\Artisan;
 use OpenTibbStack\Core\Console\CreateTenantCommand;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
-use Tests\Support\RefreshesLandlordDatabase;
 
 /*
  * The operator's way in to tenant creation (Phase 1 deliverable 4, task T6).
@@ -18,7 +18,7 @@ use Tests\Support\RefreshesLandlordDatabase;
  * leaves a tenant current.
  */
 
-uses(RefreshesLandlordDatabase::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();

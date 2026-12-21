@@ -5,18 +5,15 @@ declare(strict_types=1);
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use OpenTibbStack\Core\Access\PublicRoute;
-use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\SubdomainTenantFinder;
-use Pdo\Mysql;
-use Tests\Support\RefreshesLandlordDatabase;
+use Tests\Support\RollsBackLandlordRows;
 
 /*
  * Tenant resolution by subdomain, over real requests (Phase 1 deliverable 2,
@@ -31,9 +28,14 @@ use Tests\Support\RefreshesLandlordDatabase;
  * routes/web.php. Every route has to declare the permission it needs
  * (AGENTS.md rule 15) and permissions arrive in Phase 2, so T5 ships no tenant
  * route of its own.
+ *
+ * The two cases that make the landlord database unreachable moved to
+ * tests/Feature/SubdomainLandlordUnreachableTest.php in task P2-T0d. They call
+ * `DB::purge()`, which throws away the transaction this file is now isolated by,
+ * and holding them here held all 51 tests on the full landlord refresh.
  */
 
-uses(RefreshesLandlordDatabase::class);
+uses(RollsBackLandlordRows::class);
 
 /**
  * Three tenants, one per state that matters here: resolution must not care.
@@ -386,36 +388,6 @@ it('memoises a tenant it found on the request, not on itself', function (): void
     expect($queries)->toBeEmpty();
 });
 
-it('fails closed, and not as a not-found, when the landlord database is unreachable', function (): void {
-    $notFound = $this->get('http://nosuch.ots.test/t5/open');
-    $notFound->assertNotFound();
-
-    // A closed port on the loopback address refuses the connection at once, and
-    // the short timeout caps the wait if anything is listening after all, so a
-    // dead landlord cannot stall the suite.
-    config([
-        'database.connections.'.LandlordMigrations::CONNECTION.'.host' => '127.0.0.1',
-        'database.connections.'.LandlordMigrations::CONNECTION.'.port' => 1,
-        'database.connections.'.LandlordMigrations::CONNECTION.'.options' => [
-            PDO::ATTR_TIMEOUT => 1,
-            Mysql::ATTR_MULTI_STATEMENTS => false,
-        ],
-    ]);
-
-    DB::purge(LandlordMigrations::CONNECTION);
-
-    try {
-        $response = $this->get('http://demo.ots.test/t5/tenant');
-
-        $response->assertStatus(503);
-
-        expect($response->headers->get('Retry-After'))->toBe('60')
-            ->and($response->getContent())->not->toBe($notFound->getContent());
-    } finally {
-        DB::purge(LandlordMigrations::CONNECTION);
-    }
-});
-
 it('says nothing about the host in the outage it reports', function (): void {
     // The message reaches the log on every request for as long as the outage
     // lasts, and a Host header is untrusted input (AGENTS.md rule 11).
@@ -423,58 +395,4 @@ it('says nothing about the host in the outage it reports', function (): void {
 
     expect($message)->not->toContain('ots.test')
         ->and($message)->not->toContain('demo');
-});
-
-it('carries nothing from the driver out of an unreachable lookup', function (): void {
-    // Task T12b. The message was already clean; the chain under it was not.
-    // Whichever exception the driver throws here — a QueryException whose one
-    // binding is the subdomain, or the connector's bare PDOException — it names
-    // the host, the port, the database and the account it tried.
-    config([
-        'database.connections.'.LandlordMigrations::CONNECTION.'.host' => '127.0.0.1',
-        'database.connections.'.LandlordMigrations::CONNECTION.'.port' => 1,
-        'database.connections.'.LandlordMigrations::CONNECTION.'.options' => [
-            PDO::ATTR_TIMEOUT => 1,
-            Mysql::ATTR_MULTI_STATEMENTS => false,
-        ],
-    ]);
-
-    DB::purge(LandlordMigrations::CONNECTION);
-
-    Log::spy();
-
-    $caught = null;
-
-    try {
-        app(SubdomainTenantFinder::class)->findForRequest(Request::create('http://demo.ots.test/'));
-    } catch (TenantLookupUnavailable $exception) {
-        $caught = $exception;
-    } finally {
-        DB::purge(LandlordMigrations::CONNECTION);
-    }
-
-    expect($caught)->toBeInstanceOf(TenantLookupUnavailable::class);
-
-    // Every message in the chain, not only the top one.
-    $messages = [];
-
-    for ($link = $caught; $link !== null; $link = $link->getPrevious()) {
-        $messages[] = $link->getMessage();
-    }
-
-    $chain = implode("\n", $messages);
-
-    expect($messages)->toHaveCount(2)
-        ->and($chain)->not->toContain('demo')
-        ->and($chain)->not->toContain('ots.test')
-        ->and($chain)->not->toContain('127.0.0.1')
-        ->and($chain)->not->toContain((string) config('database.connections.'.LandlordMigrations::CONNECTION.'.database'))
-        ->and($chain)->not->toContain((string) config('database.connections.'.LandlordMigrations::CONNECTION.'.username'))
-        // What is left is the pair an operator diagnoses an outage with.
-        ->and($messages[1])->toContain('The driver reported');
-
-    // And nothing else reached the log on the way: this path reports through the
-    // handler, which the HTTP test above exercises, so the only entries a bare
-    // finder call can produce are its own.
-    Log::shouldNotHaveReceived('error');
 });
