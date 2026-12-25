@@ -1,0 +1,78 @@
+<?php
+
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+declare(strict_types=1);
+
+namespace OpenTibbStack\Core\Contracts;
+
+/**
+ * Checks one typed credential on the central host, and ends a session
+ * (Phase 2 deliverable 3, decision 0004, task T9).
+ *
+ * The published way in to central sign-in, and the only part of it an
+ * application may name. The implementation,
+ * `OpenTibbStack\Core\Identity\VerifyCredentials`, is a core internal
+ * (decision 0014 section 3), and so are the session keys, the account-type rule
+ * and the audit actions — a sign-in screen is a view and a route, and everything
+ * underneath it is a decision the framework makes in one place on the server
+ * (AGENTS.md rules 16 and 17).
+ *
+ * ## Why the answer is a bool and carries no reason
+ *
+ * Because the screen must not be able to say one. Five different things refuse a
+ * sign-in — an address no account holds, a wrong password, an account with no
+ * password yet, an account type that may not sign in, and (task T15) a suspended
+ * account — and every one of them answers the person identically, in the same
+ * bytes and in the same time. A reason handed to the caller is a reason a
+ * template will eventually render, and "no such account" is how a stranger
+ * enumerates who banks here. The reason stays on the server, where the
+ * implementation uses it and nothing else does.
+ *
+ * ## It costs exactly one hash comparison, whatever the answer
+ *
+ * Including for an address no account holds. The implementation compares
+ * against a dummy hash in that case, so that a refusal cannot be told from
+ * another refusal by how long it took.
+ *
+ * ## What a true answer means, and what it does not
+ *
+ * The password was correct, the account may sign in, and the session has been
+ * put into "password verified, second factor pending". It does **not** mean
+ * anybody is signed in: MFA is mandatory for practice users and platform admins
+ * from the first sign-in (Phase 2 deliverable 5) and arrives in tasks T12 to
+ * T14, so nothing calls Laravel's guard yet and `$request->user()` stays null.
+ * Every access rule therefore still refuses, with no second enforcement surface
+ * to keep in step.
+ */
+interface VerifiesCredentials
+{
+    /**
+     * Verify one typed credential and, if it is good, begin the second factor.
+     *
+     * True: the password was correct, the account may sign in, and the pending
+     * state has been stored. False: refused, for a reason the caller is never
+     * told. Costs exactly one hash comparison either way.
+     *
+     * @param  string  $email  Exactly as typed. Folded, checked and never
+     *                         echoed by the implementation; a caller that holds
+     *                         something which is not a string passes an empty
+     *                         one rather than guessing.
+     * @param  string  $password  Exactly as typed. Never logged, never put in a
+     *                            message, never audited.
+     */
+    public function verify(string $email, string $password): bool;
+
+    /**
+     * End whatever this session held, having audited it.
+     *
+     * Safe to call when it held nothing: a sign-out that nobody was signed in
+     * for is not an error, and answering differently would say whether a session
+     * existed.
+     */
+    public function signOut(): void;
+}

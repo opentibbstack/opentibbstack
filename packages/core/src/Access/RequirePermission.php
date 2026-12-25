@@ -35,8 +35,13 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * ## Three refusals, and only one of them is a 403
  *
- *  - **No identity** — the neutral not-found page. There is no sign-in route to
- *    redirect to until task T9, and an anonymous probe is told nothing.
+ *  - **No identity** — the neutral not-found page, and it stays the neutral page
+ *    now that task T9 has shipped a sign-in screen. `CentralRoute` redirects its
+ *    own no-identity case; this one does not, and the reason is the host rather
+ *    than the missing route: an `ots.can` route only ever matches on a practice
+ *    subdomain, so a redirect here would tell a stranger that this subdomain
+ *    resolves to a practice. Reaching a practice from a central session is the
+ *    handoff token (task T10), not a redirect.
  *  - **No current tenant** — the neutral not-found page, and **nothing is
  *    read**. A tenant permission has no meaning outside a practice, and
  *    resolving one with no tenant current would put a tenant model on whatever

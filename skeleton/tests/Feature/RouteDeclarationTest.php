@@ -216,13 +216,51 @@ it('declares the welcome page rather than leaving it out', function (): void {
     $this->get('/')->assertOk();
 });
 
-it('serves a central route to nobody while there is no sign-in', function (): void {
-    // ots.central needs an identity, and nothing can sign in until task T9, so
-    // today every central-declared route answers the neutral page. The positive
-    // case is proved with actingAs in PermissionGateTest.
+it('sends a central route with no identity to the sign-in screen', function (): void {
+    // Until task T9 this answered the neutral page, because there was no
+    // sign-in route to send anybody to. There is one now, and this is the one
+    // refusal of the five that is a redirect: the request is on a central host,
+    // where the sign-in screen is reachable anyway, so a redirect tells a
+    // stranger nothing they could not learn by asking for /sign-in.
     Route::middleware(CentralRoute::ALIAS)->get('/t7/central', t7Handler());
 
-    $this->get('/t7/central')->assertNotFound();
+    $this->get('/t7/central')->assertRedirect('/sign-in');
 
     expect(t7HandlerReached())->toBeFalse();
+});
+
+it('answers a central route with no identity with the neutral page for JSON', function (): void {
+    // A redirect to an HTML form is not an answer an API client can use, and a
+    // second shape of refusal is a second thing to keep identical.
+    Route::middleware(CentralRoute::ALIAS)->get('/api/t7/central', t7Handler());
+
+    $this->getJson('/api/t7/central')
+        ->assertNotFound()
+        ->assertExactJson(['message' => 'Not found.']);
+
+    expect(t7HandlerReached())->toBeFalse();
+});
+
+it('refuses a central route whose mode it does not offer', function (string $declaration): void {
+    // ots.central takes no argument, or the one argument guest. A misspelling
+    // must not be read as either: as a bare ots.central it would lock a sign-in
+    // screen nobody could then reach, and as guest it would unlock a screen that
+    // wanted an identity.
+    Route::middleware($declaration)->get('/t7/mode', t7Handler());
+
+    $this->get('/t7/mode')->assertNotFound();
+
+    expect(t7HandlerReached())->toBeFalse();
+})->with([
+    'a misspelling' => [CentralRoute::ALIAS.':gust'],
+    'an empty mode' => [CentralRoute::ALIAS.':'],
+    'two modes' => [CentralRoute::ALIAS.':guest,guest'],
+]);
+
+it('serves a central route declared guest to nobody at all', function (): void {
+    Route::middleware(CentralRoute::ALIAS.':'.CentralRoute::GUEST_MODE)->get('/t7/guest', t7Handler());
+
+    $this->get('/t7/guest')->assertOk()->assertSee('handler');
+
+    expect(t7HandlerReached())->toBeTrue();
 });

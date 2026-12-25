@@ -60,6 +60,7 @@ it('accepts a route that declares exactly one rule', function (array $middleware
 })->with([
     'public' => [[PublicRoute::ALIAS]],
     'central' => [[CentralRoute::ALIAS]],
+    'central, guest' => [[CentralRoute::ALIAS.':'.CentralRoute::GUEST_MODE]],
     'a permission' => [[RequirePermission::ALIAS.':core.roles.view']],
     'a permission beside unrelated middleware' => [['web', RequirePermission::ALIAS.':core.roles.manage', 'ots.tenant']],
 ]);
@@ -184,4 +185,28 @@ it('finds the declarations in a flat middleware list', function (): void {
 
 it('names the three aliases, and only those three', function (): void {
     expect(RouteDeclarations::aliases())->toBe(['ots.public', 'ots.central', 'ots.can']);
+});
+
+it('refuses an ots.central mode it does not offer', function (string $declaration): void {
+    // The alias takes no argument, or the one argument `guest` (task T9). A
+    // misspelling must fail closed rather than being read as either: as a bare
+    // ots.central it would lock a sign-in screen nobody could then reach, and as
+    // guest it would unlock a screen that wanted an identity.
+    expect(t7Declarations()->refusalFor(t7Route([$declaration])))
+        ->toBe(DeclarationRefusal::UnknownCentralMode);
+})->with([
+    'a misspelling' => [CentralRoute::ALIAS.':gust'],
+    'an empty mode' => [CentralRoute::ALIAS.':'],
+    'two modes' => [CentralRoute::ALIAS.':guest,guest'],
+    'guest and something else' => [CentralRoute::ALIAS.':guest,admin'],
+    'a permission name on the wrong alias' => [CentralRoute::ALIAS.':core.roles.view'],
+]);
+
+it('reads an ots.central mode written on the middleware class', function (): void {
+    // Both spellings are read, for the reason the alias and the class are both
+    // read everywhere else here: a rule that saw only one could be stepped
+    // around by using the other.
+    expect(t7Declarations()->refusalFor(t7Route([CentralRoute::class.':gust'])))
+        ->toBe(DeclarationRefusal::UnknownCentralMode)
+        ->and(t7Declarations()->refusalFor(t7Route([CentralRoute::class.':guest'])))->toBeNull();
 });

@@ -390,8 +390,12 @@ it('refuses a central route reached inside a practice', function (): void {
     expect(p2t7GateReached())->toBeFalse();
 });
 
-it('refuses a central route to nobody', function (): void {
-    $this->get('http://ots.test/t7/picker')->assertNotFound();
+it('sends a central route with no identity to the sign-in screen', function (): void {
+    // Task T7 answered this with the neutral page and said why: "there is no
+    // sign-in route to redirect to until task T9". Task T9 built it, so the
+    // refusal is now the redirect it was always meant to be. The handler is
+    // still never entered, which is what "refused" means.
+    $this->get('http://ots.test/t7/picker')->assertRedirect('/sign-in');
 
     expect(p2t7GateReached())->toBeFalse();
 });

@@ -376,6 +376,7 @@ final class TenancyServiceProvider extends ServiceProvider
         $this->assertCentralDomainIsConfigured($config);
         $this->assertCentralHostsAreConfigured($config);
         $this->assertRedisIsConfigured($config);
+        $this->assertSessionCookieIsHostOnly($config);
 
         // Registered here rather than in register() because it needs the
         // database manager, and nothing should force that to be built while
@@ -478,6 +479,17 @@ final class TenancyServiceProvider extends ServiceProvider
      * are central. It reads the central domain, never the database: the overlap
      * rule is measured against ReservedSubdomains, which is code.
      */
+    /**
+     * The session cookie reaches one host and not a domain (task T9).
+     *
+     * See {@see SessionCookieScope} for why this is a boot refusal and why it
+     * lives in this task rather than in the session-security one.
+     */
+    private function assertSessionCookieIsHostOnly(Repository $config): void
+    {
+        SessionCookieScope::assertHostOnly($config->get(SessionCookieScope::CONFIG_KEY));
+    }
+
     private function assertCentralHostsAreConfigured(Repository $config): void
     {
         CentralHosts::fromConfigValue(

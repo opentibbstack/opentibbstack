@@ -61,6 +61,14 @@ use OpenTibbStack\Core\Tenancy\ResolveTenant;
  * matched request or the first assertion in the checker, which is after every
  * module has had its chance to register (task T3).
  *
+ * ## An `ots.central` mode is checked here too
+ *
+ * The alias takes no argument, or the one argument `guest` (task T9, the
+ * sign-in screen). A third spelling is refused by the same reader, for the same
+ * reason an unregistered permission is: a declaration nobody can satisfy and a
+ * declaration that checks less than it reads look identical from the outside
+ * until one of them is the wrong one.
+ *
  * ## The one exemption: /up
  *
  * The health endpoint is Laravel's own route, registered by `withRouting()`
@@ -125,6 +133,10 @@ final class RouteDeclarations
 
         $declaration = $declarations[0];
 
+        if ($declaration['alias'] === CentralRoute::ALIAS) {
+            return self::centralModeRefusal($declaration['arguments']);
+        }
+
         if ($declaration['alias'] !== RequirePermission::ALIAS) {
             return null;
         }
@@ -144,6 +156,30 @@ final class RouteDeclarations
         }
 
         return null;
+    }
+
+    /**
+     * Why an `ots.central` declaration's mode is wrong, or null when it is not
+     * (task T9).
+     *
+     * The alias takes no argument, or the one argument `guest`. Anything else —
+     * a misspelling, a second mode, an empty argument after the colon — is
+     * refused rather than read as one of the two; see
+     * {@see DeclarationRefusal::UnknownCentralMode}.
+     *
+     * @param  list<string>  $arguments
+     */
+    private static function centralModeRefusal(array $arguments): ?DeclarationRefusal
+    {
+        if ($arguments === []) {
+            return null;
+        }
+
+        if ($arguments === [CentralRoute::GUEST_MODE]) {
+            return null;
+        }
+
+        return DeclarationRefusal::UnknownCentralMode;
     }
 
     /**

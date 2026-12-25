@@ -10,16 +10,23 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Auth\Access\Gate;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Contracts\Session\Session;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\ConnectionEstablished;
+use Illuminate\Hashing\HashManager;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Events\RouteMatched;
+use Illuminate\Routing\UrlGenerator;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Access\CentralRoute;
@@ -44,18 +51,25 @@ use OpenTibbStack\Core\Console\MigrateLandlordCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
 use OpenTibbStack\Core\Console\MigrateTenantsCommand;
+use OpenTibbStack\Core\Console\SetIdentityPasswordCommand;
 use OpenTibbStack\Core\Console\SetTenantStateCommand;
 use OpenTibbStack\Core\Console\TenantOrphansCommand;
 use OpenTibbStack\Core\Console\TenantStatusCommand;
 use OpenTibbStack\Core\Contracts\PermissionRegistry;
+use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Database\StatementRule;
+use OpenTibbStack\Core\Identity\DummyCredential;
+use OpenTibbStack\Core\Identity\PendingSecondFactor;
+use OpenTibbStack\Core\Identity\SetIdentityPassword;
+use OpenTibbStack\Core\Identity\VerifyCredentials;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 use Spatie\Multitenancy\Contracts\IsTenant;
+use Symfony\Component\Routing\Exception\RouteNotFoundException;
 
 /**
  * Service provider for the framework core package.
@@ -86,6 +100,8 @@ final class CoreServiceProvider extends ServiceProvider
         $this->registerPermissions();
 
         $this->registerAccess();
+
+        $this->registerCredentials();
 
         $this->app->register(TenancyServiceProvider::class);
     }
@@ -201,6 +217,77 @@ final class CoreServiceProvider extends ServiceProvider
      * module's permissions end up half registered (task T3). The first read is
      * the first matched request or the first ability check.
      */
+    /**
+     * Bind the credential path: setting a password, and checking one
+     * (Phase 2 deliverable 3, task T9).
+     *
+     * The hasher is injected rather than reached through the `Hash` facade, so
+     * that a test can watch it: `Illuminate\Contracts\Hashing\Hasher` is not
+     * aliased in the container — `Illuminate\Hashing\HashServiceProvider` binds
+     * `hash` and `hash.driver` only — so it has to be named here or nothing
+     * would autowire.
+     */
+    private function registerCredentials(): void
+    {
+        $this->app->singleton(
+            SetIdentityPassword::class,
+            static fn (Application $app): SetIdentityPassword => new SetIdentityPassword(
+                $app->make(WritesAudit::class),
+                $app->make(DatabaseManager::class),
+                $app->make(HashManager::class),
+            ),
+        );
+
+        $this->app->singleton(
+            DummyCredential::class,
+            static fn (Application $app): DummyCredential => new DummyCredential(
+                $app->make(HashManager::class),
+                static fn (): CacheRepository => $app->make(CacheFactory::class)->store(),
+                static function () use ($app): string {
+                    $config = $app->make(ConfigRepository::class);
+
+                    // Driver and cost, so that two hashing configurations are
+                    // two cache entries. See DummyCredential on why the cost is
+                    // part of the key.
+                    $driver = $config->get('hashing.driver');
+                    $rounds = $config->get('hashing.bcrypt.rounds');
+
+                    return (is_string($driver) ? $driver : 'unknown')
+                        .':'.(is_scalar($rounds) ? (string) $rounds : 'unknown');
+                },
+            ),
+        );
+
+        $this->app->singleton(
+            PendingSecondFactor::class,
+            static fn (Application $app): PendingSecondFactor => new PendingSecondFactor(
+                // Illuminate\Contracts\Session\Session is aliased to
+                // `session.store`, so the contract resolves the request's own
+                // store without naming the concrete class.
+                static fn (): Session => $app->make(Session::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
+
+        $this->app->singleton(
+            VerifyCredentials::class,
+            static fn (Application $app): VerifyCredentials => new VerifyCredentials(
+                $app->make(WritesAudit::class),
+                $app->make(HashManager::class),
+                $app->make(DummyCredential::class),
+                $app->make(PendingSecondFactor::class),
+            ),
+        );
+
+        // Through the contract as well, because that is the only name an
+        // application may use (decision 0014 section 2) and the one the sign-in
+        // controller type-hints.
+        $this->app->singleton(
+            VerifiesCredentials::class,
+            static fn (Application $app): VerifiesCredentials => $app->make(VerifyCredentials::class),
+        );
+    }
+
     private function registerAccess(): void
     {
         $this->app->singleton(TenantMembership::class);
@@ -233,6 +320,18 @@ final class CoreServiceProvider extends ServiceProvider
             static fn (Application $app): CentralRoute => new CentralRoute(
                 static fn (): IsTenant => $app->make(IsTenant::class),
                 $app->make(NeutralNotFound::class),
+                static function () use ($app): ?string {
+                    // Relative, so the redirect stays on the central host the
+                    // request arrived on; null when an application has not
+                    // registered a sign-in screen, which the middleware answers
+                    // with the neutral page rather than a 500.
+                    try {
+                        return $app->make(UrlGenerator::class)
+                            ->route(CentralRoute::SIGN_IN_ROUTE, [], absolute: false);
+                    } catch (RouteNotFoundException) {
+                        return null;
+                    }
+                },
             ),
         );
 
@@ -369,6 +468,7 @@ final class CoreServiceProvider extends ServiceProvider
             SetTenantStateCommand::class,
             CreateIdentityCommand::class,
             AddIdentityMembershipCommand::class,
+            SetIdentityPasswordCommand::class,
         ]);
 
         // Laravel's own database commands are replaced rather than hidden, so
