@@ -1,0 +1,98 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Support;
+
+use Illuminate\Contracts\Hashing\Hasher;
+use Illuminate\Hashing\HashManager;
+use OpenTibbStack\Core\Contracts\VerifiesCredentials;
+use OpenTibbStack\Core\Identity\DummyCredential;
+use OpenTibbStack\Core\Identity\VerifyCredentials;
+
+/**
+ * Counts what a sign-in really spends on hashing (Phase 2 task T9).
+ *
+ * The enumeration promise is that every refusal costs **exactly one**
+ * comparison, whatever the cause, so that an address no account holds cannot be
+ * told from a wrong password by how long the answer took. That is a property of
+ * the number of hash operations, and this trait is how a test reads it.
+ *
+ * ## Why not Hash::spy()
+ *
+ * Two reasons, both measured rather than guessed.
+ *
+ *  - A spy answers `info()` with null, and the sign-in path reads
+ *    `info($stored)['algo']` to decide whether a stored value is a hash at all.
+ *    Indexing null is a TypeError, so the spy would crash the very path it was
+ *    brought in to watch.
+ *  - `Hash::spy()` swaps the facade root. `VerifyCredentials` is a singleton
+ *    that is handed its hasher when it is constructed, so whether the spy is
+ *    seen at all depends on whether anything had resolved the service first —
+ *    which is a test that passes or fails for a reason that has nothing to do
+ *    with the code under test.
+ *
+ * A decorator in front of the real hasher has neither problem: every call
+ * behaves exactly as it would in production, and the count is of real work.
+ */
+trait CountsHashOperations
+{
+    /**
+     * Put a counting hasher in front of the real one, for everything the sign-in
+     * path resolves.
+     *
+     * The singletons that were handed the real hasher are forgotten, so the next
+     * resolution takes the decorator. Call this before the request under test.
+     */
+    protected function countHashOperations(): Hasher
+    {
+        $real = $this->app->make(HashManager::class);
+
+        $counting = new class($real) implements Hasher
+        {
+            public int $makes = 0;
+
+            public int $checks = 0;
+
+            public function __construct(private readonly Hasher $inner) {}
+
+            public function info($hashedValue)
+            {
+                return $this->inner->info($hashedValue);
+            }
+
+            public function make(#[\SensitiveParameter] $value, array $options = [])
+            {
+                $this->makes++;
+
+                return $this->inner->make($value, $options);
+            }
+
+            public function check(#[\SensitiveParameter] $value, $hashedValue, array $options = [])
+            {
+                $this->checks++;
+
+                return $this->inner->check($value, $hashedValue, $options);
+            }
+
+            public function needsRehash($hashedValue, array $options = [])
+            {
+                return $this->inner->needsRehash($hashedValue, $options);
+            }
+        };
+
+        // On `hash` and not on HashManager::class: the class name is an alias
+        // for `hash` in the container's own alias map, so make(HashManager::class)
+        // resolves the `hash` singleton and an instance registered under the
+        // class name would never be reached.
+        $this->app->instance('hash', $counting);
+
+        // The sign-in service and the dummy hash were both handed the real
+        // hasher when they were built, and both are singletons.
+        $this->app->forgetInstance(DummyCredential::class);
+        $this->app->forgetInstance(VerifyCredentials::class);
+        $this->app->forgetInstance(VerifiesCredentials::class);
+
+        return $counting;
+    }
+}

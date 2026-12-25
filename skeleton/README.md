@@ -1650,13 +1650,145 @@ row id, null on a refusal; `tenant_id` is the tenant, because unlike an identity
 `duplicate_membership`, `identity_absent`, `tenant_absent`, `tenant_state` or `write_failed`.
 No entry carries an address in any column, encrypted or plain.
 
+### Setting a password
+
+```bash
+php artisan ots:set-identity-password 12
+```
+
+An identity created by `ots:create-identity` has **no password**: the column is null and the
+account cannot sign in. This is the command that gives it one, and there is no other way —
+there is no self-service password reset in OTS (see "No password reset", below).
+
+**The identity is named by its id**, which is what `ots:create-identity` prints. An id is safe in
+a shell history file and in a process list; an address is not (decision 0017), so this command
+never handles one.
+
+**The password is prompted for twice and is never an argument.** Hidden input is not optional: if
+the terminal cannot hide the response the command fails rather than falling back to an echoing
+prompt. On Windows, Symfony hides it by running
+`vendor/symfony/console/Resources/bin/hiddeninput.exe`; elsewhere it uses `stty -echo`.
+Like `ots:create-identity`, it refuses to run under `--no-interaction`.
+
+**What a password must be.** Two rules, and deliberately only two:
+
+| Refused | Why |
+| --- | --- |
+| fewer than 12 characters | the floor. Composition rules, a breach check and reuse are deliverable 14 and are not invented here |
+| more than 72 bytes | bcrypt compares the first 72 bytes and ignores the rest, so a longer passphrase would be silently shortened. Laravel only refuses this when `hashing.bcrypt.limit` is set, and it is not |
+| a NUL byte | `password_hash()` throws a `ValueError` on one, which Laravel rethrows as "Bcrypt hashing not supported." — a sentence that sends an operator looking for a broken PHP build. Measured in `tests/Feature/Identity/NulByteHashingTest.php` |
+| invalid UTF-8 | the value cannot be rendered, compared or retyped reliably |
+
+The value is **never trimmed**: leading and trailing spaces are characters, and folding them
+would store something the person did not choose.
+
+**What is printed.** The identity's id. Never the password, never the hash, never the address, and
+never whether the account already had a password. A length refusal reports the measurement — "is 9
+characters" — and nothing else.
+
+**What is audited.** `identity.password_set`, inside the same landlord transaction as the update, so
+neither lands without the other. `subject_id` is the row id, `tenant_id` is null, and the context
+says only `{"credential":"set"}`. Replacing an existing password is permitted and is audited
+identically: the entry does not say whether it replaced one, because that is a fact about somebody's
+credential and no screen needs it.
+
+### No password reset
+
+There is none, and no Phase 2 deliverable asks for one — deliverable 14 names password *rules*, not
+reset. A self-service reset needs a configured mailer, a token table, throttling, its own audit
+actions and a decision about whether a reset may bypass MFA. Until one exists, an operator resets a
+password with the command above.
+
+Task T9 removed the stock `passwords` broker from `config/auth.php` along with it: it named a
+`password_reset_tokens` table that no migration creates, so the first caller of
+`Password::broker()` would have met a missing table rather than "OTS has no reset flow".
+
 ### What is not built yet
 
-No membership removal, no account-type change, no suspension, no password reset, no MFA and
-no sign-in. Both foreign keys on `identity_tenant` restrict on delete, so nothing can quietly
-remove the record of who had access: what happens to that record when a practice is deleted is
-a question Phase 8 answers in writing. Per-tenant suspension is task T15 and adds a column to
-the membership row rather than deleting it.
+No membership removal, no account-type change, no suspension, no password reset and no MFA. Both
+foreign keys on `identity_tenant` restrict on delete, so nothing can quietly remove the record of
+who had access: what happens to that record when a practice is deleted is a question Phase 8
+answers in writing. Per-tenant suspension is task T15 and adds a column to the membership row
+rather than deleting it.
+
+## Signing in
+
+Central sign-in on the central host (Phase 2 deliverable 3, decision 0004, task T9).
+
+| Route | Declares | What it does |
+| --- | --- | --- |
+| `GET /sign-in` | `ots.central:guest` | the form |
+| `POST /sign-in` | `ots.central:guest` | one attempt |
+| `POST /sign-out` | `ots.central:guest` | ends the session |
+
+`ots.central:guest` is the central host rule with the identity requirement lifted. `ots.public`
+could not carry it: that declaration enforces nothing at all, including no host rule, so the screen
+would also answer on every practice subdomain. The alias takes no argument or the one argument
+`guest`; anything else is refused by the check command and at runtime.
+
+### Nobody is signed in yet
+
+A correct password does **not** sign anybody in. MFA is mandatory for practice users and platform
+admins from the first sign-in (deliverable 5, no grace period and no toggle) and it arrives with
+tasks T12 to T14, so this task stops exactly where the second factor would start: the session is
+left holding "password verified, second factor pending", `$request->user()` stays null, and every
+access rule still refuses. No route reads that state, because no route accepts it.
+
+This is why there is no new enforcement surface. The alternative — signing somebody in and then
+adding a check that refuses every screen until MFA is verified — puts the window between the two at
+the centre of the attack, and `actingAs` in a test would not set the flag.
+
+### Who may sign in
+
+`practice-user` and `platform-admin`. `patient` and `third-party` accounts are created from Phase 2
+but get their screens in Phase 9, and are refused here — with the identical answer, so that the
+refusal does not confirm the address holds an account.
+
+### Every refusal looks and costs the same
+
+Five things refuse a sign-in: an address no account holds, a wrong password, an account whose
+password is still null, a stored value that is not a bcrypt hash at all, and an account type that
+may not sign in. Task T15 adds suspension.
+
+All five answer **one sentence, one status, the same bytes**, and all five cost **exactly one hash
+comparison** — a real hash when there is one, and a cached dummy hash when there is not. Without
+that, the time a refusal takes says which addresses hold accounts, which for a specialist practice
+is close to a patient list.
+
+The dummy hash lives in the cache, keyed by the hashing driver and cost, and is computed once. It is
+a hash of a random string nothing records, so it is a credential for nothing. If the cache is
+unreachable, the attempt computes one and costs two hashes: a timing difference during a Redis
+outage is better than refusing every sign-in.
+
+No timing assertion is made in the test suite — a wall-clock comparison is flaky, and a flaky test
+of a security property gets muted. What is asserted is the number of bcrypt operations.
+
+### What is audited, and what is not
+
+`identity.password_verified` when a password is accepted, and `identity.signed_out`. Both name the
+identity by `subject_id` with `tenant_id` null, and no address reaches any column.
+
+**A refused attempt writes nothing.** Decision 0007 does not require auditing a refusal and
+`AGENTS.md` rule 18 lists a login rather than a refused one, while an unauthenticated POST that
+appends to an append-only table — with no rate limit until task T18, and no way to prune the table
+by design — is an unbounded growth path reachable by anyone who can reach this host. The
+failed-attempt record belongs with the rate limit and the lockout counter, which is task T18.
+
+**An audit write can fail the sign-in.** The entry is written before the pending state is stored, so
+a landlord database that cannot be written leaves the session untouched and the person is told the
+platform is unavailable — never that their details were wrong, which would be a lie and would send
+them to retype a correct password.
+
+### The session cookie is host-only
+
+`SESSION_DOMAIN` must be **unset**. A cookie scoped to a domain is sent to every practice subdomain
+under it, and the central session is cross-practice by nature. OTS refuses to boot when the value is
+set, and an empty value (`SESSION_DOMAIN=`) is refused too: "unset" and "set to nothing" are
+different statements and only one of them asks for the default.
+
+`session.http_only` is true and `session.same_site` is `lax`; `session.secure` is unset, which is
+right for local HTTP and wrong in production — a production-only rule for it belongs with session
+security (deliverable 13, task T17).
 
 ## Access: every route declares one rule
 
@@ -1667,6 +1799,7 @@ it says so. Every route declares **exactly one** of three things, as middleware:
 | --- | --- | --- |
 | `ots.public` | open to anyone | nothing — it is the declaration itself |
 | `ots.central` | a central screen for a signed-in person | an identity, and no current practice |
+| `ots.central:guest` | a central screen anybody may reach, such as sign-in | no current practice; an identity is optional |
 | `ots.can:<permission>` | a page inside a practice | the permission, in the current practice |
 
 ```php
@@ -1692,15 +1825,37 @@ nothing can declare an alias on it.
 
 | Cause | Answer |
 | --- | --- |
-| the route declares nothing, two things, or an unknown permission | neutral not-found page |
-| no identity on an `ots.can` or `ots.central` route | neutral not-found page |
+| the route declares nothing, two things, an unknown permission or an unknown central mode | neutral not-found page |
+| no identity on an `ots.central` route | **302** to `/sign-in` |
+| no identity on an `ots.central` route asking for JSON | neutral not-found page |
+| no identity on an `ots.can` route | neutral not-found page |
 | no current practice on an `ots.can` route | neutral not-found page |
 | a current practice on an `ots.central` route | neutral not-found page |
 | signed in, in this practice, and short the permission | **403**, `errors/denied` |
 
-Only the last one is answered honestly, and only because the requester is already known to
-belong here. Everything else gets the page that says nothing, for the reason the neutral page
-exists at all: a different answer per cause is an oracle.
+Two are answered honestly, and the rest get the page that says nothing, for the reason the neutral
+page exists at all: a different answer per cause is an oracle.
+
+The 403 is honest because the requester is already known to belong here. The redirect is honest
+because it only ever happens on a central host, where the sign-in screen is reachable anyway, so it
+tells a stranger nothing they could not learn by asking for `/sign-in`. The practice check inside
+`ots.central` therefore runs **first**: on a practice subdomain the answer is the neutral page
+whether or not anybody is signed in, because a redirect there would confirm that the subdomain
+resolves to a practice. `ots.can` keeps the neutral page for the same reason — it only ever matches
+on a practice subdomain, and reaching a practice from a central session is the handoff token
+(task T10), not a redirect.
+
+### The two refusing declarations run before the CSRF check
+
+`ots.central` and `ots.can` are ordered ahead of `PreventRequestForgery` in `bootstrap/app.php`.
+Laravel does not put its CSRF middleware in the priority list and `SortedMiddleware` only reorders
+entries that are in it, so until task T9 the CSRF check answered first: a POST with no token on a
+practice subdomain was a **419** where the same POST on an unknown host is the neutral **404**, and
+that difference tells a stranger the subdomain belongs to the platform.
+
+The CSRF check still runs — it moved, it did not go. `tests/Architecture/MiddlewareOrderTest.php`
+pins both facts, because no feature test can see a 419:
+`PreventRequestForgery::handle()` returns early under the test runner.
 
 ### Where the answer comes from
 
@@ -1730,12 +1885,20 @@ visible diff.
 
 ### What is not wired yet
 
-Nothing signs in: central sign-in, the handoff token and the tenant picker are later Phase 2
-tasks, so `ots.central` has no route today and `ots.can` is proved on probe routes. There are
-no admin screens (Phase 5), no Livewire hook (Phase 5), no procedural pages (Phase 5), no MFA
-or suspension check on the access path, and no field-level deny (Phase 4). Serving files over
-HTTP from the local disk is off (`filesystems.disks.local.serve`): those are framework routes
-that cannot declare anything, and file storage is Phase 7.
+Nobody is fully signed in: central sign-in stops at "second factor pending" until MFA exists
+(tasks T12 to T14), and the handoff token and the tenant picker are tasks T10 and T11, so
+`ots.can` is still proved on probe routes. There are no admin screens (Phase 5), no Livewire hook
+(Phase 5), no procedural pages (Phase 5), no MFA or suspension check on the access path, and no
+field-level deny (Phase 4). Serving files over HTTP from the local disk is off
+(`filesystems.disks.local.serve`): those are framework routes that cannot declare anything, and
+file storage is Phase 7.
+
+**`ots.public` still runs after the CSRF check**, and deliberately: it enforces nothing, so its
+position cannot leak anything today. But a future `ots.public` **POST** route that is reachable on
+a practice host would reintroduce the 419-versus-404 difference the section above describes —
+a POST with no token would be refused by CSRF with a 419 on a host where everything else answers
+the neutral 404. The task that adds such a route owns moving `PublicRoute` ahead of
+`PreventRequestForgery` as well. No code exists for it today.
 
 ## Wildcard subdomains
 

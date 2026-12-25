@@ -17,6 +17,99 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **Central sign-in, and the first credential** (task P2-T9). An identity can now be given a
+  password and can type it at a screen (deliverable 3, decisions 0004, 0016 and 0017). Until this
+  task every identity was inert: `ots:create-identity` writes `password = null` and said so —
+  "T9 owes that, or every identity created here stays inert."
+
+  **Nobody is signed in, and that is the design.** MFA is mandatory for practice users and
+  platform admins from the first sign-in, with no grace period and no toggle (deliverable 5), and
+  it arrives with tasks T12 to T14. So a correct password does **not** call Laravel's guard: the
+  session is left holding "password verified, second factor pending",
+  `$request->user()` stays null, and every refusal task T7 built still answers unchanged. No route
+  reads that state, because no route accepts it — which is what keeps this to **zero new
+  enforcement surface**. Signing somebody in and then refusing every screen until MFA is verified
+  was rejected: the window between the two is the attack, and `actingAs` in a test would not set
+  the flag, so every later test would exercise a path production never takes.
+
+  **Five refusals, one answer, one hash.** An address no account holds, a wrong password, an
+  account with no password, a stored value that is not a bcrypt hash, and an account type that may
+  not sign in all answer the same sentence with the same bytes, and all five cost exactly one
+  `check()`. The dummy hash that makes that true lives in the **cache**, keyed by hashing driver
+  and cost: a first draft memoised it on a singleton, which under PHP-FPM is per request, so every
+  refusal would have paid `make()` plus `check()` against one `check()` for a known account — the
+  leak the dummy exists to close, only louder. A cache that cannot be reached computes one and
+  costs two hashes, which is written down rather than discovered. No timing assertion is made
+  anywhere: a wall-clock comparison is flaky, and a flaky test of a security property gets muted,
+  so what is asserted is the number of bcrypt operations.
+
+  **A stored value that is not a hash is not a credential.** `identities.password` is a plain
+  column with no check constraint, and `BcryptHasher::check()` **throws** on a literal string when
+  `hashing.bcrypt.verify` is true — a 500 on a screen a stranger can reach, for an account they
+  could pick. The stored value is read through the hasher's own `info()` first, and anything it
+  does not recognise is treated as no credential at all.
+
+  **Two ordering defects found and closed.** `CentralRoute` checked for an identity before it
+  checked for a current practice, which was harmless while both answers were the neutral page and
+  stopped being harmless the moment the no-identity answer became a redirect: an anonymous request
+  on a practice subdomain would have been sent to the sign-in screen, which confirms the subdomain
+  resolves to a practice. And Laravel's CSRF middleware — now
+  `Illuminate\Foundation\Http\Middleware\PreventRequestForgery` — is not in the framework's
+  middleware priority list, and `SortedMiddleware` only reorders entries that are in it, so it
+  answered **before** `ots.central` and `ots.can`: a POST with no token on a practice host was a
+  419 where an unknown host gives the neutral 404. `bootstrap/app.php` now places both declarations
+  ahead of it. No feature test can see that, because `PreventRequestForgery::handle()` returns
+  early under the test runner, so `MiddlewareOrderTest` reads the priority list and the route's
+  gathered middleware instead. `ots.public` deliberately stays where it is and
+  `skeleton/README.md` records what that costs the first task that adds an `ots.public` POST route.
+
+  **A fourth thing a route may declare, and it is still exactly one.** `ots.central:guest` is the
+  central host rule with the identity requirement lifted, which is what a sign-in screen is.
+  `ots.public` could not serve the screen: it "enforces nothing, and that is its whole job",
+  including no host rule, so the form would have answered on every practice subdomain.
+  `RouteDeclarations` validates the mode, so `ots.central:gust` fails closed instead of quietly
+  reading as a bare `ots.central`.
+
+  **No refused attempt is audited**, which is a decision rather than an omission. Decision 0007
+  does not require it and `AGENTS.md` rule 18 lists a login rather than a refused one, while an
+  unauthenticated POST that appends to an append-only table — with no rate limit until task T18 and
+  no way to prune the table by design — is an unbounded growth path reachable by anyone who can
+  reach the host. The failed-attempt record belongs with the rate limit, which is task T18.
+  `identity.password_verified` is written **before** the pending state is stored, so a landlord
+  database that cannot be written leaves the session untouched and the person is told the platform
+  is unavailable rather than that their correct password was wrong.
+
+  **The session cookie is host-only, enforced at boot.** A cookie scoped to `.ots.test` is sent to
+  every practice subdomain, and the central session is cross-practice by nature. The refusal is in
+  this task rather than in session security (deliverable 13) because of the clock: before now a
+  session cookie carried nothing. An empty `SESSION_DOMAIN=` is refused as well as a domain —
+  measured from `Illuminate\Support\Env`, which special-cases only `true`, `false`, `empty` and
+  `null`, so a bare `KEY=` is the empty string and not null.
+
+  **The first credential is set at a terminal.** `ots:set-identity-password <id>` takes the
+  identity's **id** — tier C, safe in a shell history and a process list, unlike the address — and
+  prompts for the password twice with the hidden-input fallback switched **off**, because that
+  fallback re-asks with the value echoing. Two rules and deliberately only two: 12 characters
+  minimum, and 72 bytes maximum, the second because bcrypt compares the first 72 bytes and Laravel
+  only refuses longer values when `hashing.bcrypt.limit` is set, which it is not. Password rules
+  are deliverable 14. A NUL byte and invalid UTF-8 are refused as well, and
+  `NulByteHashingTest` records what PHP 8.4 really does with the former rather than asserting it
+  from documentation: `password_hash()` throws `ValueError`, `password_verify()` answers false, and
+  `Hash::make()` turns the first into "Bcrypt hashing not supported." — a sentence that would send
+  an operator looking for a broken PHP build. That file started in `tests/Unit`, where Pest binds
+  no application, and one of its assertions passed because every `Hash::` call threw
+  `RuntimeException('A facade root has not been set.')`; measuring nothing and passing is worse
+  than failing, so it is a feature test.
+
+  **One published class**: `OpenTibbStack\Core\Contracts\VerifiesCredentials`. The answer is a
+  bool with no reason, because a reason handed to a caller is a reason a template eventually
+  renders. Everything else — the session keys, the account-type rule, the dummy hash, the audit
+  actions — is internal.
+
+  There is **no password reset**, and the stock `passwords` broker is gone from `config/auth.php`
+  with it: it named a `password_reset_tokens` table no migration creates, so the first caller of
+  `Password::broker()` would have met a missing table rather than an answer.
+
 - **Deny by default for routes, and the gate that answers a permission** (task P2-T7). A route is
   reachable because it declares exactly one of three things — `ots.public`, `ots.central` or
   `ots.can:<permission>` — and the first code in OTS that reads a grant row to permit or refuse

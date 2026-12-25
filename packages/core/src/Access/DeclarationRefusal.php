@@ -66,6 +66,17 @@ enum DeclarationRefusal: string
     case UnregisteredPermission = 'unregistered-permission';
 
     /**
+     * `ots.central:<something>` naming a mode the middleware does not offer
+     * (task T9). The alias takes one optional argument, `guest`, and a
+     * misspelling of it must fail closed: read as a bare `ots.central` it would
+     * silently become a stricter rule on a sign-in screen, which is a screen
+     * nobody could then reach, and read as `guest` it would silently become a
+     * looser one on a screen that wanted an identity. Neither guess is safe, so
+     * neither is made.
+     */
+    case UnknownCentralMode = 'unknown-central-mode';
+
+    /**
      * One line for the log and for the checker's failure message. It names the
      * defect and what to do, and it names no identity, no tenant and no role.
      */
@@ -80,6 +91,8 @@ enum DeclarationRefusal: string
             self::SeveralPermissionNames => 'declares ots.can with more than one permission name. '
                 .'One route, one permission.',
             self::UnregisteredPermission => 'declares a permission the installed code does not offer.',
+            self::UnknownCentralMode => 'declares ots.central with a mode it does not offer. The alias takes '
+                .'no argument, or the one argument guest.',
         };
     }
 }

@@ -88,6 +88,12 @@ it('is the route table this release ships', function (): void {
     expect(array_map(t7RouteSignature(...), t7RegisteredRoutes()))->toBe([
         'GET|HEAD /up => nothing',
         'GET|HEAD / => ots.public',
+        // Central sign-in (task T9). ots.central:guest is the central host rule
+        // with the identity requirement lifted; ots.public would have served the
+        // screen on every practice subdomain as well.
+        'GET|HEAD /sign-in => ots.central:guest',
+        'POST /sign-in => ots.central:guest',
+        'POST /sign-out => ots.central:guest',
     ]);
 });
 

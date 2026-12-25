@@ -5,9 +5,11 @@ declare(strict_types=1);
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\Middleware\StartSession;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
 use OpenTibbStack\Core\Access\CentralRoute;
 use OpenTibbStack\Core\Access\PublicRoute;
 use OpenTibbStack\Core\Access\RequirePermission;
@@ -15,6 +17,7 @@ use OpenTibbStack\Core\Access\RouteDeclarationInvalid;
 use OpenTibbStack\Core\Exceptions\AccessDenied;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
 use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
+use OpenTibbStack\Core\Identity\SignInUnavailable;
 use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
@@ -79,20 +82,36 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->prependToPriorityList(before: StartSession::class, prepend: RequireTenant::class);
 
-        // The three declarations run after the session has started and after
-        // any authentication middleware, because two of them read the
-        // authenticated user and a check that runs before the session exists
-        // would read nobody and refuse everybody. SubstituteBindings is the last
-        // entry in Laravel's own priority list before Authorize, so appending
-        // after it puts these three behind StartSession and Authenticate without
-        // this file restating that order.
+        // The three declarations run after the session has started, because two
+        // of them read the authenticated user and a check that runs before the
+        // session exists would read nobody and refuse everybody.
+        //
+        // The two that refuse — ots.central and ots.can — run *before* the CSRF
+        // middleware, and that ordering is a security rule rather than a
+        // preference (Phase 2 task T9). PreventRequestForgery is not in
+        // Laravel's own priority list, and SortedMiddleware only reorders
+        // entries that are in it, so with these three appended after
+        // SubstituteBindings the CSRF check answered first: a POST with no token
+        // on a practice subdomain was a 419 where the same POST on an unknown
+        // host is the neutral 404, which is exactly the oracle NeutralNotFound
+        // exists to prevent. Putting PreventRequestForgery into the list
+        // immediately after CentralRoute is what makes the sorter move it;
+        // prependToPriorityList(before: PreventRequestForgery::class, …) does
+        // not work, because Kernel::addToMiddlewarePriorityRelative() appends to
+        // the end of the list when the named middleware is absent from it.
+        //
+        // PublicRoute stays after SubstituteBindings. It enforces nothing, so
+        // its position cannot leak anything today — but see "what is not wired
+        // yet" in skeleton/README.md: an ots.public POST route reachable on a
+        // practice host would reintroduce the same 419-versus-404 difference.
         //
         // The position is pinned here rather than left to the order a route
         // group happens to declare, for the reason RequireTenant is pinned: the
         // priority list is what Laravel sorts a route's middleware by.
+        $middleware->appendToPriorityList(after: ShareErrorsFromSession::class, append: CentralRoute::class);
+        $middleware->appendToPriorityList(after: CentralRoute::class, append: RequirePermission::class);
+        $middleware->appendToPriorityList(after: RequirePermission::class, append: PreventRequestForgery::class);
         $middleware->appendToPriorityList(after: SubstituteBindings::class, append: PublicRoute::class);
-        $middleware->appendToPriorityList(after: SubstituteBindings::class, append: CentralRoute::class);
-        $middleware->appendToPriorityList(after: SubstituteBindings::class, append: RequirePermission::class);
 
         $middleware->trustHosts(
             at: static fn (): array => app(CentralHosts::class)->trustedHostPatterns(),
@@ -145,6 +164,20 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->render(
             fn (RouteDeclarationInvalid $e, Request $request) => app(NeutralNotFound::class)->response($request),
         );
+
+        // A sign-in whose audit entry could not be written (Phase 2 task T9).
+        // The password was right and rule 18 says a login writes an entry, so
+        // the honest outcome is that nothing happened: a 503, and never the
+        // sign-in refusal sentence, which would tell somebody their correct
+        // password was wrong. The message is the exception's own and names no
+        // address, no identity and no driver.
+        $exceptions->render(fn (SignInUnavailable $e, Request $request) => $request->expectsJson()
+            ? response()->json(['message' => $e->getMessage()], SymfonyResponse::HTTP_SERVICE_UNAVAILABLE)
+            : response()->view(
+                'errors.unavailable',
+                ['message' => $e->getMessage()],
+                SymfonyResponse::HTTP_SERVICE_UNAVAILABLE,
+            ));
 
         // A signed-in person on a route whose permission they do not hold
         // (task T7). A 403 and not the neutral page, and only for this one cause:

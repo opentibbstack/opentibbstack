@@ -11,15 +11,14 @@ return [
     | Authentication Defaults
     |--------------------------------------------------------------------------
     |
-    | This option defines the default authentication "guard" and password
-    | reset "broker" for your application. You may change these values
-    | as required, but they're a perfect start for most applications.
+    | The default guard, and nothing else. There is no `passwords` entry here
+    | and no password broker below it: see "Resetting passwords" at the foot of
+    | this file.
     |
     */
 
     'defaults' => [
         'guard' => env('AUTH_GUARD', 'web'),
-        'passwords' => env('AUTH_PASSWORD_BROKER', 'users'),
     ],
 
     /*
@@ -96,27 +95,56 @@ return [
     | Resetting Passwords
     |--------------------------------------------------------------------------
     |
-    | These configuration options specify the behavior of Laravel's password
-    | reset functionality, including the table utilized for token storage
-    | and the user provider that is invoked to actually retrieve users.
+    | There is no password broker, on purpose (Phase 2 task T9).
     |
-    | The expiry time is the number of minutes that each reset token will be
-    | considered valid. This security feature keeps tokens short-lived so
-    | they have less time to be guessed. You may change this as needed.
+    | The stock `passwords.users` entry stood here from the Phase 0 skeleton
+    | until task T9 and named a `password_reset_tokens` table that no migration
+    | creates, so the first caller of `Password::broker()` would have met a
+    | missing table rather than an answer. Nothing has ever resolved the broker,
+    | which is why it was inert rather than broken; it is removed because a
+    | configured broker with no table behind it is a trap, not a feature.
     |
-    | The throttle setting is the number of seconds a user must wait before
-    | generating more password reset tokens. This prevents the user from
-    | quickly generating a very large amount of password reset tokens.
+    | `defaults.passwords` is gone with it. Laravel reads that key only when a
+    | broker is resolved, and resolving one is exactly what OTS does not do.
+    |
+    | **Deleting the key is not enough, and this was measured rather than
+    | assumed.** `Illuminate\Foundation\Bootstrap\LoadConfiguration` merges the
+    | framework's own `config/auth.php` into this one, and `passwords` is in its
+    | `mergeableOptions` list — so a missing key is refilled from the framework
+    | default, which is the same `password_reset_tokens` entry, and so is
+    | `'passwords' => []`, because merging the base into an empty array returns
+    | the base. Naming the broker and setting it to null is what the merge cannot
+    | undo: `PasswordBrokerManager::resolve()` then throws "Password resetter
+    | [users] is not defined." instead of reaching a table that does not exist.
+    | `defaults` is not a mergeable option, so dropping `passwords` from it is
+    | enough there.
+    |
+    | OTS has no self-service password reset, and no Phase 2 deliverable asks
+    | for one — deliverable 14 names password *rules* (task T18), not reset. An
+    | operator sets a password at a terminal with `ots:set-identity-password`,
+    | prompted and never passed as an argument.
+    |
+    | What a reset flow would need before it could exist, so the next task that
+    | wants one knows what it is taking on:
+    |
+    |  - a configured mailer, which no environment has (MAIL_MAILER is `array`
+    |    under the test runner and nothing is wired for production);
+    |  - a token table, by landlord migration, with the token stored hashed;
+    |  - throttling and lockout, which is task T18's surface and must not be
+    |    built twice;
+    |  - its own audit actions, since a reset is a credential change and
+    |    AGENTS.md rule 18 covers it;
+    |  - a decision about whether a reset may bypass MFA, which is a decision
+    |    file's question and not a task's. MFA is mandatory for practice users
+    |    and platform admins (deliverable 5), so a reset link that signs
+    |    somebody in would be a way around it.
+    |
+    | See "No password reset" in skeleton/README.md.
     |
     */
 
     'passwords' => [
-        'users' => [
-            'provider' => 'users',
-            'table' => env('AUTH_PASSWORD_RESET_TOKEN_TABLE', 'password_reset_tokens'),
-            'expire' => 60,
-            'throttle' => 60,
-        ],
+        'users' => null,
     ],
 
     /*

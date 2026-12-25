@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Support\Facades\Password;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 
 /*
@@ -85,13 +86,17 @@ it('uses no remember token', function (): void {
         ->and($identity->getAttributes())->not->toHaveKey('remember_token');
 });
 
-it('has no password broker table behind its configured name', function (): void {
-    // config/auth.php has configured a password_reset_tokens table since the
-    // skeleton was created, and no migration creates it. Nothing in task T1
-    // calls the broker, but pointing the provider at a real model is what makes
-    // the broker resolvable for the first time, so the gap is recorded here
-    // rather than discovered by the first password-reset screen. A filesystem
-    // check, so it needs no database and says which migration would close it.
+it('configures no password broker at all', function (): void {
+    // Task T1 recorded this as a gap: config/auth.php had configured a
+    // `password_reset_tokens` table since the Phase 0 skeleton and no migration
+    // creates it, so the first caller of Password::broker() would have met a
+    // missing table rather than an answer. Task T9 closed it by removing the
+    // broker rather than by building a reset flow — there is none, and no Phase 2
+    // deliverable asks for one.
+    //
+    // The assertion is now the absence, and the filesystem half stays: a
+    // migration that creates the table without a broker to use it would be the
+    // same gap from the other end.
     $migrations = glob(database_path('migrations/landlord/*.php')) ?: [];
 
     $creators = array_values(array_filter(
@@ -102,6 +107,27 @@ it('has no password broker table behind its configured name', function (): void 
         ),
     ));
 
-    expect(config('auth.passwords.users.table'))->toBe('password_reset_tokens')
+    expect(config('auth.passwords.users'))->toBeNull()
+        ->and(config('auth.defaults.passwords'))->toBeNull()
         ->and($creators)->toBe([]);
+});
+
+it('cannot resolve a password broker', function (): void {
+    // The assertion that matters, rather than the shape of the configuration:
+    // nothing can reach a reset flow by asking for one. Deleting the key from
+    // config/auth.php would not have achieved this — LoadConfiguration merges
+    // the framework's own auth.php and `passwords` is a mergeable option, so a
+    // missing key is refilled with the framework's `password_reset_tokens`
+    // entry. See the comment in config/auth.php.
+    expect(static fn () => Password::broker('users'))
+        ->toThrow(InvalidArgumentException::class, 'users');
+});
+
+it('still configures the guard the sign-in screen resolves', function (): void {
+    // Removing `defaults.passwords` must not take `defaults.guard` with it:
+    // Laravel reads the first only when a broker is resolved, and the second on
+    // every request.
+    expect(config('auth.defaults.guard'))->toBe('web')
+        ->and(config('auth.guards.web.driver'))->toBe('session')
+        ->and(config('auth.guards.web.provider'))->toBe('users');
 });

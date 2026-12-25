@@ -1,0 +1,166 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Contracts\Http\Kernel as HttpKernel;
+use Illuminate\Foundation\Http\Kernel;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Routing\Router;
+use Illuminate\Session\Middleware\StartSession;
+use OpenTibbStack\Core\Access\CentralRoute;
+use OpenTibbStack\Core\Access\RequirePermission;
+use Tests\TestCase;
+
+/*
+ * The access declarations run before the CSRF check (Phase 2 task T9).
+ *
+ * This is a security rule and not a preference. `PreventRequestForgery` is not
+ * in Laravel's own middleware priority list, and `SortedMiddleware` only
+ * reorders entries that are in it, so until this task the CSRF check answered
+ * before the host and identity rules: a POST with no token on a practice
+ * subdomain was a **419** where the same POST on a host the platform has never
+ * heard of is the neutral **404**. That difference tells a stranger that the
+ * subdomain belongs to the platform, which is exactly what `NeutralNotFound`
+ * exists to withhold.
+ *
+ * ## Why this is asserted here and not with a request
+ *
+ * Because no request can show it. `PreventRequestForgery::handle()` returns
+ * early on `runningUnitTests()`, which is true for the whole suite, so CSRF
+ * never fires under Pest and a feature test would pass with the middleware in
+ * either order. The order itself is therefore read from the kernel and from a
+ * real route's gathered middleware. `CentralHostSignInTest` proves the
+ * behaviour that depends on it.
+ *
+ * `PublicRoute` is deliberately *not* moved. It enforces nothing, so its
+ * position cannot leak anything today — but an `ots.public` POST route that is
+ * reachable on a practice host would reintroduce the same difference, which
+ * `skeleton/README.md` records under "what is not wired yet".
+ */
+
+uses(TestCase::class);
+
+/**
+ * The kernel's middleware priority list, in order.
+ *
+ * @return list<string>
+ */
+function t9Priority(): array
+{
+    $kernel = app(HttpKernel::class);
+
+    expect($kernel)->toBeInstanceOf(Kernel::class);
+
+    /** @var Kernel $kernel */
+    return array_values($kernel->getMiddlewarePriority());
+}
+
+/**
+ * Everything that runs for one named route, in the order it will run.
+ *
+ * @return list<string>
+ */
+function t9RouteMiddleware(string $name): array
+{
+    // The HTTP kernel is what copies the aliases, the groups and the priority
+    // list onto the router (`syncMiddlewareToRouter`). Without resolving it
+    // first the router expands nothing and this would read back `web` and
+    // `ots.central:guest` as two opaque strings — which is a test that proves
+    // nothing while passing.
+    app(HttpKernel::class);
+
+    $route = app(Router::class)->getRoutes()->getByName($name);
+
+    expect($route)->not->toBeNull();
+
+    return array_values(array_map(
+        static fn (mixed $entry): string => is_string($entry) ? $entry : get_debug_type($entry),
+        app(Router::class)->gatherRouteMiddleware($route),
+    ));
+}
+
+/**
+ * Where one class sits in a list, or -1 when it is not in it.
+ *
+ * @param  list<string>  $list
+ */
+function t9IndexOf(array $list, string $class): int
+{
+    foreach ($list as $index => $entry) {
+        // A route's gathered middleware carries arguments: `ots.central:guest`
+        // resolves to the class name with the argument appended.
+        if ($entry === $class || str_starts_with($entry, $class.':')) {
+            return $index;
+        }
+    }
+
+    return -1;
+}
+
+it('puts both refusing declarations in the priority list before the CSRF check', function (): void {
+    $priority = t9Priority();
+
+    $central = t9IndexOf($priority, CentralRoute::class);
+    $permission = t9IndexOf($priority, RequirePermission::class);
+    $csrf = t9IndexOf($priority, PreventRequestForgery::class);
+
+    expect($central)->toBeGreaterThan(-1)
+        ->and($permission)->toBeGreaterThan(-1)
+        // The CSRF middleware is in the list because bootstrap/app.php put it
+        // there. Laravel does not: that is the whole defect this closes.
+        ->and($csrf)->toBeGreaterThan(-1)
+        ->and($central)->toBeLessThan($csrf)
+        ->and($permission)->toBeLessThan($csrf);
+});
+
+it('keeps both declarations after the session has started', function (): void {
+    $priority = t9Priority();
+
+    // Both read the authenticated user, and a check that runs before the
+    // session exists would read nobody and refuse everybody.
+    expect(t9IndexOf($priority, StartSession::class))
+        ->toBeLessThan(t9IndexOf($priority, CentralRoute::class))
+        ->and(t9IndexOf($priority, StartSession::class))
+        ->toBeLessThan(t9IndexOf($priority, RequirePermission::class));
+});
+
+it('gathers the sign-in route as the pipeline will really run it', function (): void {
+    // The pin, so that the two orderings below cannot pass by reading a list
+    // that resolved to nothing.
+    expect(t9RouteMiddleware('ots.sign-in'))->toBe([
+        'Illuminate\Cookie\Middleware\EncryptCookies',
+        'Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse',
+        'Illuminate\Session\Middleware\StartSession',
+        'Illuminate\View\Middleware\ShareErrorsFromSession',
+        'OpenTibbStack\Core\Access\CentralRoute:guest',
+        'Illuminate\Foundation\Http\Middleware\PreventRequestForgery',
+        'Illuminate\Routing\Middleware\SubstituteBindings',
+    ]);
+});
+
+it('runs the host rule before the CSRF check on the real sign-in route', function (string $name): void {
+    $middleware = t9RouteMiddleware($name);
+
+    $central = t9IndexOf($middleware, CentralRoute::class);
+    $csrf = t9IndexOf($middleware, PreventRequestForgery::class);
+
+    expect($central)->toBeGreaterThan(-1)
+        ->and($csrf)->toBeGreaterThan(-1)
+        ->and($central)->toBeLessThan($csrf);
+})->with(['ots.sign-in', 'ots.sign-in.attempt', 'ots.sign-out']);
+
+it('still runs the CSRF check on both sign-in POSTs', function (string $name): void {
+    // Moving the declaration ahead of the CSRF check must not become removing
+    // the CSRF check.
+    expect(t9IndexOf(t9RouteMiddleware($name), PreventRequestForgery::class))->toBeGreaterThan(-1);
+})->with(['ots.sign-in.attempt', 'ots.sign-out']);
+
+it('does not trust a same-site origin', function (): void {
+    // PreventRequestForgery accepts `Sec-Fetch-Site: same-origin` always, and
+    // `same-site` only when this flag is on. Every practice subdomain is
+    // same-site with the sign-in host, so turning it on would make
+    // demo.ots.test a trusted origin for the central host.
+    $flag = new ReflectionProperty(PreventRequestForgery::class, 'allowSameSite');
+
+    expect($flag->getValue())->toBeFalse();
+});
