@@ -11,6 +11,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
+use OpenTibbStack\Core\Contracts\VerifiesSecondFactor;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 /**
@@ -34,12 +35,20 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
  * `ots.central:guest` is the central host rule with the identity requirement
  * lifted, which is exactly what a sign-in screen is.
  *
- * ## No redirect after a refusal, and none after success
+ * ## No redirect after a refusal
  *
- * Both answers are rendered in place. A redirect would need either a flashed
- * message (which differs per cause the moment somebody adds one) or a query
- * parameter (which is a URL a stranger can read and share), and the whole point
- * of this screen is that every refusal looks the same.
+ * A refusal is rendered in place. A redirect would need either a flashed message
+ * (which differs per cause the moment somebody adds one) or a query parameter
+ * (which is a URL a stranger can read and share), and the whole point of this
+ * screen is that every refusal looks the same.
+ *
+ * Success **is** a redirect, to the second factor (task T12). Which of the two
+ * second-factor screens is resolved on the server and never from input. It does
+ * say whether this account has already enrolled — and that is not withheld,
+ * because the only person who can see it is somebody who has just produced the
+ * account's password, and the enrol and code screens are separate URLs either
+ * way. A redirect also means that reloading the second factor is a reload of
+ * that screen rather than a repost of a password.
  */
 final class SignInController extends Controller
 {
@@ -84,8 +93,11 @@ final class SignInController extends Controller
      * hash, it answers the same way, and a wrong password does not leave the
      * previous session standing.
      */
-    public function store(Request $request, VerifiesCredentials $credentials): View|Response
-    {
+    public function store(
+        Request $request,
+        VerifiesCredentials $credentials,
+        VerifiesSecondFactor $factor,
+    ): RedirectResponse|Response {
         if ($request->user() !== null) {
             Auth::logout();
 
@@ -110,7 +122,17 @@ final class SignInController extends Controller
             );
         }
 
-        return view('auth.second-factor');
+        // Task T9 rendered a page here saying the second step was not available.
+        // Task T12 built it, so this redirects to it instead: the code screen for
+        // an account that has already enrolled, the enrolment screen for one
+        // that has not. Which of the two is resolved on the server, from the
+        // pending state that `verify()` has just stored, and never from input.
+        //
+        // A redirect rather than a rendered page, so that a reload of the second
+        // factor is a reload of that screen and not a repost of a password.
+        return redirect()->route(
+            $factor->isEnrolled() ? 'ots.sign-in.totp' : 'ots.sign-in.totp.enrol',
+        );
     }
 
     /**

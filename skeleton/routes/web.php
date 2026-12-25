@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Auth\SignInController;
+use App\Http\Controllers\Auth\TotpController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -56,4 +57,34 @@ Route::middleware('ots.central:guest')->group(function (): void {
     Route::get('/sign-in', [SignInController::class, 'show'])->name('ots.sign-in');
     Route::post('/sign-in', [SignInController::class, 'store'])->name('ots.sign-in.attempt');
     Route::post('/sign-out', [SignInController::class, 'destroy'])->name('ots.sign-out');
+});
+
+/*
+| The time-based second factor (Phase 2 deliverable 5, task T12).
+|
+| Declared ots.central:pending, which is the central host rule admitting a
+| session that holds a verified password and nothing further. ots.central:guest
+| would serve these to every stranger who can reach the host; the bare
+| ots.central asks for an identity that deliberately does not exist yet, because
+| nothing calls Auth::login() until task T14.
+|
+| How long "pending" lasts is not written here: it is enforced once, in core, so
+| that task T13's passkey screens inherit it.
+|
+| The enrol screen is a GET that creates a row the first time it is asked, and
+| returns the same secret on a reload until enrolment is confirmed. That is not a
+| GET with a side effect on anything a person owns: nothing is usable until a code
+| confirms it, and a fresh secret per page view would break an authenticator that
+| had already been given one.
+*/
+
+Route::middleware('ots.central:pending')->group(function (): void {
+    Route::get('/sign-in/totp/enrol', [TotpController::class, 'showEnrolment'])
+        ->name('ots.sign-in.totp.enrol');
+    Route::post('/sign-in/totp/enrol', [TotpController::class, 'storeEnrolment'])
+        ->name('ots.sign-in.totp.enrol.attempt');
+    Route::get('/sign-in/totp', [TotpController::class, 'show'])
+        ->name('ots.sign-in.totp');
+    Route::post('/sign-in/totp', [TotpController::class, 'store'])
+        ->name('ots.sign-in.totp.attempt');
 });

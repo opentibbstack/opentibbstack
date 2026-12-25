@@ -168,7 +168,7 @@ it('costs one comparison for a correct password too', function (): void {
     $this->post('http://ots.test/sign-in', [
         'email' => 'known@example.invalid',
         'password' => 'correct horse battery',
-    ])->assertOk();
+    ])->assertRedirect('/sign-in/totp/enrol');
 
     expect($counter->checks)->toBe(1)
         ->and($counter->makes)->toBe(0);

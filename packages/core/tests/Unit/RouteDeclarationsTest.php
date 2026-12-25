@@ -61,6 +61,7 @@ it('accepts a route that declares exactly one rule', function (array $middleware
     'public' => [[PublicRoute::ALIAS]],
     'central' => [[CentralRoute::ALIAS]],
     'central, guest' => [[CentralRoute::ALIAS.':'.CentralRoute::GUEST_MODE]],
+    'central, pending' => [[CentralRoute::ALIAS.':'.CentralRoute::PENDING_MODE]],
     'a permission' => [[RequirePermission::ALIAS.':core.roles.view']],
     'a permission beside unrelated middleware' => [['web', RequirePermission::ALIAS.':core.roles.manage', 'ots.tenant']],
 ]);
@@ -188,19 +189,28 @@ it('names the three aliases, and only those three', function (): void {
 });
 
 it('refuses an ots.central mode it does not offer', function (string $declaration): void {
-    // The alias takes no argument, or the one argument `guest` (task T9). A
-    // misspelling must fail closed rather than being read as either: as a bare
-    // ots.central it would lock a sign-in screen nobody could then reach, and as
-    // guest it would unlock a screen that wanted an identity.
+    // The alias takes no argument, or one of the modes CentralRoute::modes()
+    // names: `guest` (task T9) and `pending` (task T12). A misspelling must fail
+    // closed rather than being read as any of them: as a bare ots.central it
+    // would lock a sign-in screen nobody could then reach, and as guest it would
+    // unlock a screen that wanted an identity or a pending second factor.
     expect(t7Declarations()->refusalFor(t7Route([$declaration])))
         ->toBe(DeclarationRefusal::UnknownCentralMode);
 })->with([
     'a misspelling' => [CentralRoute::ALIAS.':gust'],
+    'a misspelt pending' => [CentralRoute::ALIAS.':pendng'],
     'an empty mode' => [CentralRoute::ALIAS.':'],
     'two modes' => [CentralRoute::ALIAS.':guest,guest'],
     'guest and something else' => [CentralRoute::ALIAS.':guest,admin'],
+    'guest and pending together' => [CentralRoute::ALIAS.':guest,pending'],
     'a permission name on the wrong alias' => [CentralRoute::ALIAS.':core.roles.view'],
 ]);
+
+it('names the central modes in one place, which both readers use', function (): void {
+    // The vocabulary the check command validates and the vocabulary the
+    // middleware enforces are one list, so they cannot drift apart.
+    expect(CentralRoute::modes())->toBe(['guest', 'pending']);
+});
 
 it('reads an ots.central mode written on the middleware class', function (): void {
     // Both spellings are read, for the reason the alias and the class are both

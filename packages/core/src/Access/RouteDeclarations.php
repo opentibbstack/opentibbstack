@@ -63,11 +63,14 @@ use OpenTibbStack\Core\Tenancy\ResolveTenant;
  *
  * ## An `ots.central` mode is checked here too
  *
- * The alias takes no argument, or the one argument `guest` (task T9, the
- * sign-in screen). A third spelling is refused by the same reader, for the same
- * reason an unregistered permission is: a declaration nobody can satisfy and a
- * declaration that checks less than it reads look identical from the outside
- * until one of them is the wrong one.
+ * The alias takes no argument, or one of the modes {@see CentralRoute::modes()}
+ * names: `guest` (task T9, the sign-in screen) or `pending` (task T12, the
+ * second-factor screens). Anything else is refused by the same reader, for the
+ * same reason an unregistered permission is: a declaration nobody can satisfy
+ * and a declaration that checks less than it reads look identical from the
+ * outside until one of them is the wrong one. The list is read from the
+ * middleware rather than spelt again here, so the vocabulary the check command
+ * validates and the vocabulary the middleware enforces cannot drift apart.
  *
  * ## The one exemption: /up
  *
@@ -162,9 +165,10 @@ final class RouteDeclarations
      * Why an `ots.central` declaration's mode is wrong, or null when it is not
      * (task T9).
      *
-     * The alias takes no argument, or the one argument `guest`. Anything else —
-     * a misspelling, a second mode, an empty argument after the colon — is
-     * refused rather than read as one of the two; see
+     * The alias takes no argument, or exactly one of the modes
+     * {@see CentralRoute::modes()} names. Anything else — a misspelling, two
+     * modes, an empty argument after the colon — is refused rather than read as
+     * one of them; see
      * {@see DeclarationRefusal::UnknownCentralMode}.
      *
      * @param  list<string>  $arguments
@@ -175,7 +179,7 @@ final class RouteDeclarations
             return null;
         }
 
-        if ($arguments === [CentralRoute::GUEST_MODE]) {
+        if (count($arguments) === 1 && in_array($arguments[0], CentralRoute::modes(), true)) {
             return null;
         }
 
