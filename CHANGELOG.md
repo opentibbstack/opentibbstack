@@ -17,6 +17,72 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **The second factor: time-based one-time passwords** (task P2-T12). An identity can now enrol an
+  authenticator app and answer a code with it (deliverable 5, decisions 0004, 0016, 0017 and 0020).
+  Four screens on the central host, declared `ots.central:pending` — a **third mode** on
+  `ots.central`, which admits a session that holds a verified password and nothing further.
+  `ots.central:guest` would have served them to every stranger who can reach the host.
+
+  **Still nobody is signed in.** There is no `Auth::login()` in this task either. An accepted code
+  marks the session `ots.second_factor_at` beside task T9's `ots.pending_identity`, and that is
+  all. Task T14 is the task that reads both marks and calls the guard, so `$request->user()` is
+  still null and every refusal task T7 built answers unchanged. The one visible change to task T9
+  is that an accepted password now redirects to the second factor instead of rendering a page
+  saying the second factor did not exist; `auth/second-factor.blade.php` is gone.
+
+  **RFC 6238 in OTS, not a package.** `OpenTibbStack\Core\Encryption\Totp` is the one class in OTS
+  that calls `hash_hmac()`, on the `allowIn` path that was already in `phpstan-disallowed.neon` —
+  that file is unchanged. Decision 0020 section 2 records why this is not an exception to
+  `AGENTS.md` rule 14: a time-based code encrypts nothing, decrypts nothing and touches no key
+  hierarchy. It is checked against RFC 6238 Appendix B's own test vectors, which is what let a
+  dependency be declined for a product that handles patient data.
+
+  **The secret is encrypted from the first row.** 20 bytes from `random_bytes()`, Base32 with no
+  padding, stored through `OpenTibbStack\Core\Casts\EncryptedText` with a `key_ref` column
+  (decision 0016). There is no plain interim: decision 0017's interim for `identities.email` is not
+  a precedent, and a plain secret would mean one landlord dump yields a working second factor for
+  every staff account on the platform. Phase 3 deliverable 11 re-wraps the column.
+
+  **Parameters are fixed by interoperability, not preference.** SHA1, six digits, thirty seconds,
+  one step either side. Several widely deployed authenticator apps ignore the Key URI format's
+  `algorithm` and `digits` parameters, so any other choice silently produces codes the server
+  rejects. They are constants, not configuration.
+
+  **A code is used once, and the database says so.** The last accepted step is written with
+  `WHERE last_step IS NULL OR last_step < :step` and accepted only on one affected row; a `SELECT`
+  then an `UPDATE` would let two concurrent POSTs share a code. `<` and not `!=`, so an earlier
+  step cannot be replayed after a later one. Finishing setup spends that step, so the same code
+  cannot then sign in — the next one can.
+
+  **Five refusals, one answer, three HMACs.** No factor enrolled, a factor whose setup was never
+  finished, a value that is not six ASCII digits, a wrong code, and a replayed code all answer one
+  sentence with the same bytes, and all five cost exactly three code computations and three
+  `hash_equals()` comparisons, against a fresh dummy secret when there is no usable one. The loop
+  has no early return. Unlike the sign-in dummy hash this one needs no cache: HMAC-SHA1 over eight
+  bytes is not the cost bcrypt is. No wall-clock assertion anywhere; what is asserted is the count,
+  and that the factor row is read exactly once per attempt.
+
+  **The pending window is now enforced, at ten minutes.** Task T9 recorded `ots.pending_at` and
+  said the first reader would decide what a stale one means. This is that reader, and it bounds the
+  window in `PendingSecondFactor` so task T13's passkey screens inherit it. Measured from the
+  password, not from the last request. Task T17 replaces the constant with a configured timeout.
+
+  **Audited:** `identity.totp_enrolled` and `identity.totp_verified`, by identity id, `tenant_id`
+  null, context `{"second_factor":"totp"}`, inside the same landlord transaction as the row change.
+  Showing a setup key is **not** audited — nothing is usable until a code finishes setup — and a
+  refused code writes nothing, for task T9's reason and more pressingly, because guessing six
+  digits is high volume by nature. Task T18 owns the bounded failed-attempt record.
+
+  **Not built:** enforcement, recovery codes and the acceptance check "a practice user without MFA
+  cannot reach tenant data" (all task T14); passkeys (task T13); throttling (task T18); a QR image,
+  which would need a new dependency. The setup key is text plus an `otpauth://` URI whose label is
+  `identity:<id>` and never an address, on a response that sends `Cache-Control: no-store`. The
+  first factor is enrolled from the password-only pending session, so whoever holds the password
+  first can enrol their own authenticator — accepted for now, decided at task T14.
+
+  **Migration:** one landlord migration, `identity_totp`, one row per identity, unique on
+  `identity_id` with both foreign-key actions restricting.
+
 - **Central sign-in, and the first credential** (task P2-T9). An identity can now be given a
   password and can type it at a screen (deliverable 3, decisions 0004, 0016 and 0017). Until this
   task every identity was inert: `ots:create-identity` writes `password = null` and said so —

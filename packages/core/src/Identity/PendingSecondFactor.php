@@ -24,14 +24,19 @@ use OpenTibbStack\Core\Models\Landlord\Identity;
  * passkeys T13 and enforcement T14, so T9 ships the half of sign-in that exists
  * and stops exactly where the second factor would start.
  *
+ * Task T12 added the second mark, {@see SECOND_FACTOR_KEY}, and the window the
+ * first one is good for. It still signs nobody in.
+ *
  * ## Nobody is signed in, and that is the enforcement
  *
  * This class does **not** call Laravel's guard. There is no `Auth::login()`
- * anywhere in task T9, so `$request->user()` stays null for a person whose
- * password has just been accepted, and every refusal task T7 built still holds
- * unchanged: `ots.central` redirects them back to the sign-in screen and
- * `ots.can` answers the neutral page. No route reads the state below, because
- * no route accepts it.
+ * anywhere in tasks T9 or T12, so `$request->user()` stays null for a person
+ * whose password has just been accepted and whose code has just been checked,
+ * and every refusal task T7 built still holds unchanged: `ots.central`
+ * redirects them back to the sign-in screen and `ots.can` answers the neutral
+ * page. The only routes that read the state below are the second-factor screens,
+ * which declare `ots.central:pending` and are served to a pending session and to
+ * nobody else.
  *
  * The alternative — signing somebody in and then adding a check that refuses
  * every screen until MFA is verified — was rejected: the window between the two
@@ -47,9 +52,28 @@ use OpenTibbStack\Core\Models\Landlord\Identity;
  * The session itself is regenerated first, so the id is never written into a
  * session identifier somebody else chose (fixation).
  *
- * The timestamp is recorded and **not enforced**. An expiry is a timeout, and
- * timeouts are deliverable 13 (task T17); task T14 is the first code that reads
- * this state at all, and it decides what a stale one means.
+ * ## The window, and why it is enforced here
+ *
+ * Task T9 recorded the timestamp and enforced nothing, and said that whichever
+ * task first read the state would decide what a stale one means. Task T12 is
+ * that task, and it enforces {@see WINDOW_SECONDS}: past it, {@see isPending()}
+ * is false and {@see activeIdentityId()} is null, so the second-factor screens
+ * answer exactly as they do for somebody who never typed a password — the
+ * redirect to the sign-in screen that already existed.
+ *
+ * It is enforced **here** and not in the middleware or a controller for one
+ * reason: there is one place for it, and task T13's passkey screens inherit it
+ * without writing anything. The number is a constant rather than configuration
+ * because session security is deliverable 13 (task T17), which owns the idle and
+ * absolute timeouts and replaces this with a configured one.
+ *
+ * Why there is a window at all: the code screen is unthrottled until task T18,
+ * and an unbounded pending state would hand somebody who learns a password once
+ * an unlimited number of guesses at the second factor forever. Ten minutes is
+ * the bound that costs nothing and is honest about what it is.
+ *
+ * {@see identityId()} deliberately does **not** apply the window: sign-out reads
+ * it, and a stale session is still a session worth auditing the end of.
  *
  * Internal (decision 0014 section 3). The keys are deliberately not published:
  * an application that could read them would be an application that could write
@@ -71,6 +95,26 @@ final class PendingSecondFactor
      * timestamp.
      */
     public const string SINCE_KEY = 'ots.pending_at';
+
+    /**
+     * The session key holding when the second factor was passed, as a Unix
+     * timestamp (task T12).
+     *
+     * Named for what it is and not for what it will become: this is not
+     * `auth.id` either, and task T14 is the only thing that may read it as a
+     * reason to call the guard.
+     */
+    public const string SECOND_FACTOR_KEY = 'ots.second_factor_at';
+
+    /**
+     * How long a pending second factor stays good for, in seconds (task T12).
+     *
+     * Ten minutes, measured from when the password was accepted and not from the
+     * last request: this bounds how long the unthrottled code screen is
+     * reachable, and an activity-based window would let an attacker hold it open
+     * by guessing.
+     */
+    public const int WINDOW_SECONDS = 600;
 
     /**
      * @param  Closure(): Session  $session  The current session, as a factory:
@@ -114,11 +158,81 @@ final class PendingSecondFactor
     }
 
     /**
-     * Whether this session holds a verified password and nothing further.
+     * When the password was accepted, as a Unix timestamp, or null.
+     *
+     * Raw, like {@see identityId()}: the window is applied by
+     * {@see isPending()}.
+     */
+    public function pendingSince(): ?int
+    {
+        $value = ($this->session)()->get(self::SINCE_KEY);
+
+        return is_int($value) ? $value : null;
+    }
+
+    /**
+     * Whether this session holds a verified password, inside the window, and
+     * nothing further.
+     *
+     * A missing or non-integer timestamp is treated as expired rather than as
+     * "no window": a session that cannot say when its password was accepted is
+     * not one to keep serving the code screen to.
      */
     public function isPending(): bool
     {
-        return $this->identityId() !== null;
+        if ($this->identityId() === null) {
+            return false;
+        }
+
+        $since = $this->pendingSince();
+
+        if ($since === null) {
+            return false;
+        }
+
+        // Inclusive at the limit: a session exactly WINDOW_SECONDS old is still
+        // pending, and one second later is not. Stated so that the boundary is
+        // a decision rather than whichever comparison was typed.
+        return ($this->now)() - $since <= self::WINDOW_SECONDS;
+    }
+
+    /**
+     * The identity whose password this session accepted, if that is still
+     * current.
+     *
+     * What the second-factor path reads. Null for no pending state and for a
+     * stale one, which are the same thing to every caller: the middleware sends
+     * both to the sign-in screen.
+     */
+    public function activeIdentityId(): ?int
+    {
+        return $this->isPending() ? $this->identityId() : null;
+    }
+
+    /**
+     * Record that this session has passed its second factor (task T12).
+     *
+     * The session is **not** regenerated again. Task T9 already rotated the id
+     * when the password was accepted, a second rotation buys nothing, and the
+     * pending state this is written beside has to survive.
+     *
+     * This signs nobody in. Task T14 reads this mark and
+     * {@see IDENTITY_KEY} together, and is the only thing that may call the
+     * guard.
+     */
+    public function markSecondFactorVerified(): void
+    {
+        ($this->session)()->put(self::SECOND_FACTOR_KEY, ($this->now)());
+    }
+
+    /**
+     * When this session passed its second factor, as a Unix timestamp, or null.
+     */
+    public function secondFactorVerifiedAt(): ?int
+    {
+        $value = ($this->session)()->get(self::SECOND_FACTOR_KEY);
+
+        return is_int($value) ? $value : null;
     }
 
     /**

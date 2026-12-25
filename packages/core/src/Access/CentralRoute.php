@@ -13,6 +13,7 @@ namespace OpenTibbStack\Core\Access;
 use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use OpenTibbStack\Core\Identity\PendingSecondFactor;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
 use Spatie\Multitenancy\Contracts\IsTenant;
 use Symfony\Component\HttpFoundation\Response;
@@ -27,15 +28,26 @@ use Symfony\Component\HttpFoundation\Response;
  * the tenant picker (deliverable 4), the handoff exchange (deliverable 3) and
  * the platform-admin surfaces that belong to no one practice.
  *
- * ## Two modes, and the argument is validated
+ * ## Three modes, and the argument is validated
  *
  *  - `ots.central` — an identity, and no current practice.
  *  - `ots.central:guest` — no current practice; an identity is optional.
+ *  - `ots.central:pending` — no current practice; this session holds a verified
+ *    password that is still waiting for its second factor (task T12).
  *
  * `guest` exists because the sign-in screen is a central surface that by
  * definition has no identity yet, and `ots.public` could not serve it:
  * {@see PublicRoute} enforces nothing at all, including no host rule, so a
  * sign-in page declared public would also answer on every practice subdomain.
+ *
+ * `pending` exists because the second-factor screens are narrower than either:
+ * `guest` would serve them to every stranger who can reach the host, and the
+ * bare mode asks for an identity that deliberately does not exist yet — nothing
+ * calls `Auth::login()` until task T14. It is a mode on this class rather than a
+ * fourth alias so that the host rule below, whose ordering is load bearing, is
+ * written once. What "pending" means, including how long it lasts, is
+ * {@see PendingSecondFactor}'s and not this class's: a stale pending state is
+ * not pending, and this middleware does not need to know why.
  *
  * A mode this class does not offer is refused by {@see RouteDeclarations} and
  * by the check command, never read as one of the two. See
@@ -61,7 +73,10 @@ use Symfony\Component\HttpFoundation\Response;
  * ## No identity is a redirect, and this is the only refusal that is
  *
  * A person on a central screen with no session is sent to the sign-in screen
- * (302). Task T7 answered this with the neutral page and said why — "there is no
+ * (302), and so is a person on a `pending` screen whose session holds no pending
+ * second factor or holds a stale one. All three answer identically: a stranger
+ * must not learn from the answer whether the session they are carrying ever had
+ * a password accepted. Task T7 answered this with the neutral page and said why — "there is no
  * sign-in route to redirect to until task T9, and a redirect to a route that
  * does not exist is a 500 dressed as a courtesy" — and T9 is the task that
  * builds the route.
@@ -89,9 +104,28 @@ final class CentralRoute
     public const string ALIAS = 'ots.central';
 
     /**
-     * The one argument the alias accepts: an identity is optional on this route.
+     * An identity is optional on this route.
      */
     public const string GUEST_MODE = 'guest';
+
+    /**
+     * This route is served to a session waiting for its second factor, and to
+     * nobody else (task T12).
+     */
+    public const string PENDING_MODE = 'pending';
+
+    /**
+     * The modes the alias accepts, beside taking no argument at all.
+     *
+     * Read by {@see RouteDeclarations}, so that the vocabulary this middleware
+     * enforces and the vocabulary the check command validates are one list.
+     *
+     * @return list<string>
+     */
+    public static function modes(): array
+    {
+        return [self::GUEST_MODE, self::PENDING_MODE];
+    }
 
     /**
      * The route name the no-identity refusal redirects to (task T9).
@@ -120,6 +154,7 @@ final class CentralRoute
         private readonly Closure $tenants,
         private readonly NeutralNotFound $notFound,
         private readonly Closure $signInUrl,
+        private readonly PendingSecondFactor $pending,
     ) {}
 
     /**
@@ -135,7 +170,7 @@ final class CentralRoute
             return $this->notFound->response($request);
         }
 
-        if ($request->user() === null && ! $this->permitsGuests($modes)) {
+        if (! $this->admits($request, $modes)) {
             return $this->redirectToSignIn($request);
         }
 
@@ -143,21 +178,39 @@ final class CentralRoute
     }
 
     /**
-     * Whether this declaration said `guest`.
+     * Whether this declaration admits this request, once the practice check has
+     * passed.
      *
-     * An unknown mode permits nothing: it is refused by `RouteDeclarations`
-     * before this middleware is reached, and if a route is registered after the
-     * check command last ran, the fail-closed reading here is the one that
-     * cannot be used to reach a handler.
+     * An unknown mode admits nobody: it is refused by `RouteDeclarations` before
+     * this middleware is reached, and if a route is registered after the check
+     * command last ran, the fail-closed reading here is the one that cannot be
+     * used to reach a handler.
      *
      * @param  array<array-key, string>  $modes  The alias arguments, as the
      *                                           router splits them.
      */
-    private function permitsGuests(array $modes): bool
+    private function admits(Request $request, array $modes): bool
     {
         $named = array_map(trim(...), array_values($modes));
 
-        return $named === [self::GUEST_MODE];
+        // No argument: an identity, which is what the bare alias has always
+        // meant.
+        if ($named === []) {
+            return $request->user() !== null;
+        }
+
+        if ($named === [self::GUEST_MODE]) {
+            return true;
+        }
+
+        if ($named === [self::PENDING_MODE]) {
+            // Deliberately not "pending **or** signed in". Nothing signs anybody
+            // in before task T14, and a route that admitted both would be a
+            // route whose rule changed meaning the day something did.
+            return $this->pending->isPending();
+        }
+
+        return false;
     }
 
     /**

@@ -194,16 +194,23 @@ final class IsolationRegistry
                 surface: IsolationSurface::EncryptionKey,
                 reason: 'decision 0005: "One key per tenant, wrapped by a master key on the app server outside the '
                     .'web root." Field encryption uses the application key today: no per-tenant key exists, no task, '
-                    .'no config key and no OpenTibbStack\Core\Encryption namespace',
+                    .'no config key and nothing in OpenTibbStack\Core\Encryption but the RFC 6238 code generator '
+                    .'decision 0020 put there in Phase 2 task T12, which touches no key hierarchy',
                 landsIn: 'Phase 3, deliverable 1: "Key hierarchy: one master key on the app server outside the web '
                     .'root, one data key per tenant wrapped by the master key, one platform key for central data. '
                     .'Keys are versioned." (MASTERPLAN)',
+                // The namespace existing is no longer the witness, because task
+                // T12 created it: decision 0020 section 2 permits exactly one
+                // class there, `Totp`, which derives a one-time code and encrypts
+                // nothing. What is measured instead is that it still holds only
+                // that class, which trips the moment Phase 3's encryption service
+                // lands beside it.
                 witnessExpression: "no switch_tenant_tasks class matching /Key|Encrypt/ AND config('ots.encryption') "
-                    .'is null AND packages/core/src/Encryption does not exist',
+                    .'is null AND packages/core/src/Encryption holds nothing but Totp.php',
                 stillUnwired: static fn (): bool => self::noSwitchTaskMatching('Key')
                     && self::noSwitchTaskMatching('Encrypt')
                     && config('ots.encryption') === null
-                    && ! is_dir(self::repositoryRoot().'/packages/core/src/Encryption'),
+                    && self::encryptionNamespaceHoldsOnly('Totp.php'),
             ),
         ];
     }
@@ -240,6 +247,37 @@ final class IsolationRegistry
      * reviewer reads, and because a task that is registered but broken is still
      * a surface that claims to be wired.
      */
+    /**
+     * Whether packages/core/src/Encryption holds exactly the files named and
+     * nothing else.
+     *
+     * The witness for the per-tenant key surface since Phase 2 task T12 created
+     * that namespace for the RFC 6238 code generator (decision 0020 section 2).
+     * A missing directory counts as holding nothing, which is still unwired; an
+     * extra file is Phase 3's encryption service arriving, and trips the
+     * tripwire.
+     *
+     * @param  string  ...$names  The file names permitted, with no directories.
+     */
+    private static function encryptionNamespaceHoldsOnly(string ...$names): bool
+    {
+        $path = self::repositoryRoot().'/packages/core/src/Encryption';
+
+        if (! is_dir($path)) {
+            return true;
+        }
+
+        $found = array_values(array_diff((array) scandir($path), ['.', '..']));
+
+        sort($found);
+
+        $expected = $names;
+
+        sort($expected);
+
+        return $found === $expected;
+    }
+
     private static function noSwitchTaskMatching(string $needle): bool
     {
         $tasks = config('multitenancy.switch_tenant_tasks');

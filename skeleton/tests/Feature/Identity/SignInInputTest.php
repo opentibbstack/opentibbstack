@@ -132,5 +132,5 @@ it('still accepts the correct password after all of that', function (): void {
     $this->post('http://ots.test/sign-in', [
         'email' => 'input@example.invalid',
         'password' => 'correct horse battery',
-    ])->assertOk()->assertSee('One more step');
+    ])->assertRedirect('/sign-in/totp/enrol');
 });

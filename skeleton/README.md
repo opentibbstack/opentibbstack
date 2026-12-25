@@ -1705,7 +1705,9 @@ Task T9 removed the stock `passwords` broker from `config/auth.php` along with i
 
 ### What is not built yet
 
-No membership removal, no account-type change, no suspension, no password reset and no MFA. Both
+No membership removal, no account-type change, no suspension and no password reset. Time-based
+codes arrived with task T12 — see "The second factor" below — but nothing enforces them yet, and
+passkeys are task T13. Both
 foreign keys on `identity_tenant` restrict on delete, so nothing can quietly remove the record of
 who had access: what happens to that record when a practice is deleted is a question Phase 8
 answers in writing. Per-tenant suspension is task T15 and adds a column to the membership row
@@ -1790,6 +1792,143 @@ different statements and only one of them asks for the default.
 right for local HTTP and wrong in production — a production-only rule for it belongs with session
 security (deliverable 13, task T17).
 
+## The second factor: time-based codes
+
+Time-based one-time passwords (Phase 2 deliverable 5, decision 0020, task T12). Mandatory for
+practice users and platform admins, which are the only two account types that may sign in at all.
+
+| Route | Declares | What it does |
+| --- | --- | --- |
+| `GET /sign-in/totp/enrol` | `ots.central:pending` | shows the setup key, once |
+| `POST /sign-in/totp/enrol` | `ots.central:pending` | finishes setup with one code |
+| `GET /sign-in/totp` | `ots.central:pending` | the code form |
+| `POST /sign-in/totp` | `ots.central:pending` | checks one code |
+
+`ots.central:pending` is the central host rule admitting a session that holds a verified password
+and nothing further. `ots.central:guest` would have served these to every stranger who can reach
+the host, and the bare `ots.central` asks for an identity that nothing creates before task T14.
+
+### Still nobody is signed in
+
+An accepted code does **not** sign anybody in. There is no `Auth::login()` anywhere in task T9 or
+task T12: an accepted code marks the session `ots.second_factor_at` beside T9's
+`ots.pending_identity`, and that is all. Task T14 is the task that reads both marks and calls the
+guard, so `$request->user()` is still null and every access rule still refuses.
+
+### The parameters are fixed, and why
+
+SHA1, six digits, a thirty-second step, and the previous and next step accepted. Not a preference:
+several widely deployed authenticator apps ignore the `algorithm` and `digits` parameters of the
+Key URI format, so any other choice produces an app that silently generates codes the server
+rejects. The one-step window is RFC 6238 section 5.2's recommendation and covers ordinary device
+clock drift. They are constants, not configuration — a deployment that could change the digit count
+could lock every enrolled authenticator on the platform out at once.
+
+The secret is 20 bytes from `random_bytes()`, which is 160 bits, Base32 encoded with no padding —
+32 characters with nothing left over. It is stored encrypted through
+`OpenTibbStack\Core\Casts\EncryptedText` with a `key_ref` column naming the key that wrote it; a
+plain secret would mean one landlord dump yields a working second factor for every staff account on
+the platform. Phase 3 deliverable 11 re-wraps the column onto the platform key.
+
+`OpenTibbStack\Core\Encryption\Totp` is the one class in OTS that calls `hash_hmac()`, on the
+`allowIn` path that was already in `phpstan-disallowed.neon`. Decision 0020 section 2 records why
+that is not an exception to `AGENTS.md` rule 14: a time-based code encrypts nothing, decrypts
+nothing and touches no key hierarchy. It is checked against RFC 6238 Appendix B's own test vectors.
+
+### There is no QR image
+
+The setup key is shown as text, grouped in fours, beside the `otpauth://` provisioning URI. A QR
+code needs an image library, which is a new dependency under `AGENTS.md` rule 4 for a convenience no
+deliverable asks for, and manual entry works in every authenticator app.
+
+The URI's label is `identity:<id>` and never an email address. Rule 11 bans personal data in URLs,
+and a provisioning URI is a URL even when it is only ever shown as text. The cost is a less readable
+entry in the person's app.
+
+Every response carrying the setup key or the URI sends `Cache-Control: no-store`.
+
+### A code is used once
+
+The last accepted time step is stored, and a new one is written with
+`WHERE last_step IS NULL OR last_step < :step`; the attempt is accepted only when exactly one row
+was affected. A `SELECT` then an `UPDATE` would let two concurrent POSTs carrying the same code both
+pass. `<` and not `!=`, so a code from an earlier step cannot be replayed after a later one is
+accepted.
+
+One consequence worth knowing: **finishing setup spends that step**, so the very same code cannot
+then be used to sign in. The next code can.
+
+`identity_totp` is not a protected table in `StatementPolicy` and there is no narrower MySQL grant
+until Phase 4, so a hand-written `UPDATE` can move `last_step` backwards and un-spend a code.
+`TotpReplayTest` asserts that as a gap rather than claiming otherwise.
+
+### Every refusal looks and costs the same
+
+Five things refuse a code: no factor enrolled, a factor whose setup was never finished, a submitted
+value that is not six ASCII digits, a wrong code, and a correct code that has already been used.
+
+All five answer **one sentence, one status, the same bytes**, and all five cost **exactly three
+HMAC-SHA1 computations and three `hash_equals()` comparisons** — against the real secret when there
+is a usable one, and against a fresh dummy secret when there is not. The loop over the three steps
+has no early return, so a code matching at the previous step costs what one matching at the next
+step costs. A value that is not six digits is compared as an empty string, which cannot accidentally
+match; a random six-digit placeholder could, about three times in a million.
+
+Unlike the sign-in dummy hash, the dummy secret is not cached and needs no cache: HMAC-SHA1 over
+eight bytes is not the cost bcrypt is.
+
+**No timing assertion is made in the test suite** — a wall-clock comparison is flaky, and a flaky
+test of a security property gets muted. What is asserted is the count of code computations and that
+the factor row is read exactly once per attempt.
+
+ASCII spaces are stripped from the submitted code first, because an app shows `123 456` and a person
+copies what they see. Nothing else is stripped: a hyphen, a non-breaking space or a Unicode digit is
+not six ASCII digits and is refused.
+
+### The pending window is ten minutes
+
+Task T9 recorded `ots.pending_at` and enforced nothing. Task T12 enforces it, in
+`PendingSecondFactor` and nowhere else, so task T13's passkey screens inherit it: ten minutes after
+the password was accepted, the second-factor screens answer exactly as they do for somebody who
+never typed a password. Measured from the password and not from the last request, because an
+activity-based window would let somebody hold the unthrottled code screen open by guessing. Session
+security is deliverable 13 (task T17), which replaces the constant with a configured timeout.
+
+### What is audited, and what is not
+
+`identity.totp_enrolled` when setup is finished, and `identity.totp_verified` when a code is
+accepted at sign-in. Both name the identity by `subject_id` with `tenant_id` null, the context says
+only `{"second_factor":"totp"}`, and no secret, no code and no address reaches any column. Both are
+written inside the same landlord transaction as the row change, so neither lands without the other —
+an enrolment that cannot be audited does not happen, and the step is not spent.
+
+**Showing a setup key is not audited.** Nothing is usable until a code finishes setup, and an entry
+per page view would append a row to an append-only table every time somebody reloaded.
+
+**A refused code writes nothing.** Same reasoning as a refused password, and more pressing: guessing
+a six-digit code is high volume by nature. Task T18 owns the failed-attempt record together with the
+rate limit that makes it bounded.
+
+### What is not built
+
+**It is not enforced.** A practice user with no second factor can still reach the sign-in screen and
+acquire a pending session; the acceptance check "a practice user without MFA cannot reach tenant
+data" is task T14's, and is not proved by this task. Nothing reaches tenant data at all yet.
+
+**The code screen is unthrottled** until task T18. Six digits with a one-step window either side is
+three valid codes in a million, refreshing every thirty seconds. What bounds it today is the
+ten-minute pending window and the fact that reaching the screen costs a correct password.
+
+**The first factor is enrolled from the password-only pending session.** Whoever holds the password
+first can enrol their own authenticator. That is accepted for now and is decided at task T14, which
+owns enforcement and recovery codes.
+
+**There is no recovery.** An account that loses its authenticator is locked out of its second factor:
+recovery codes are task T14, and no operator command clears a factor. Re-enrolment is refused once
+setup is finished, because changing a credential is not a Phase 2 operation.
+
+**Passkeys are task T13.** Deliverable 5 names them beside time-based codes.
+
 ## Access: every route declares one rule
 
 Deny by default (Phase 2 deliverable 10, `AGENTS.md` rule 15). A route is reachable because
@@ -1800,6 +1939,7 @@ it says so. Every route declares **exactly one** of three things, as middleware:
 | `ots.public` | open to anyone | nothing — it is the declaration itself |
 | `ots.central` | a central screen for a signed-in person | an identity, and no current practice |
 | `ots.central:guest` | a central screen anybody may reach, such as sign-in | no current practice; an identity is optional |
+| `ots.central:pending` | a central screen for a session waiting for its second factor | no current practice; a pending second factor, inside its window |
 | `ots.can:<permission>` | a page inside a practice | the permission, in the current practice |
 
 ```php
@@ -1827,6 +1967,7 @@ nothing can declare an alias on it.
 | --- | --- |
 | the route declares nothing, two things, an unknown permission or an unknown central mode | neutral not-found page |
 | no identity on an `ots.central` route | **302** to `/sign-in` |
+| no pending second factor, or a stale one, on an `ots.central:pending` route | **302** to `/sign-in` |
 | no identity on an `ots.central` route asking for JSON | neutral not-found page |
 | no identity on an `ots.can` route | neutral not-found page |
 | no current practice on an `ots.can` route | neutral not-found page |
@@ -1885,11 +2026,11 @@ visible diff.
 
 ### What is not wired yet
 
-Nobody is fully signed in: central sign-in stops at "second factor pending" until MFA exists
-(tasks T12 to T14), and the handoff token and the tenant picker are tasks T10 and T11, so
-`ots.can` is still proved on probe routes. There are no admin screens (Phase 5), no Livewire hook
-(Phase 5), no procedural pages (Phase 5), no MFA or suspension check on the access path, and no
-field-level deny (Phase 4). Serving files over HTTP from the local disk is off
+Nobody is fully signed in: central sign-in now reaches "password verified and second factor
+verified" (task T12) and stops there, because task T14 is the task that calls the guard. The
+handoff token and the tenant picker are tasks T10 and T11, so `ots.can` is still proved on probe
+routes. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no procedural pages
+(Phase 5), no MFA or suspension check on the access path, and no field-level deny (Phase 4). Serving files over HTTP from the local disk is off
 (`filesystems.disks.local.serve`): those are framework routes that cannot declare anything, and
 file storage is Phase 7.
 

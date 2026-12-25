@@ -242,10 +242,10 @@ it('answers a central route with no identity with the neutral page for JSON', fu
 });
 
 it('refuses a central route whose mode it does not offer', function (string $declaration): void {
-    // ots.central takes no argument, or the one argument guest. A misspelling
-    // must not be read as either: as a bare ots.central it would lock a sign-in
-    // screen nobody could then reach, and as guest it would unlock a screen that
-    // wanted an identity.
+    // ots.central takes no argument, or one of guest and pending. A misspelling
+    // must not be read as any of them: as a bare ots.central it would lock a
+    // sign-in screen nobody could then reach, and as guest it would unlock a
+    // screen that wanted an identity or a pending second factor.
     Route::middleware($declaration)->get('/t7/mode', t7Handler());
 
     $this->get('/t7/mode')->assertNotFound();
@@ -253,8 +253,10 @@ it('refuses a central route whose mode it does not offer', function (string $dec
     expect(t7HandlerReached())->toBeFalse();
 })->with([
     'a misspelling' => [CentralRoute::ALIAS.':gust'],
+    'a misspelt pending' => [CentralRoute::ALIAS.':pendng'],
     'an empty mode' => [CentralRoute::ALIAS.':'],
     'two modes' => [CentralRoute::ALIAS.':guest,guest'],
+    'guest and pending together' => [CentralRoute::ALIAS.':guest,pending'],
 ]);
 
 it('serves a central route declared guest to nobody at all', function (): void {

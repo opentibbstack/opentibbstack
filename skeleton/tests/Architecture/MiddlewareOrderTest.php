@@ -147,7 +147,18 @@ it('runs the host rule before the CSRF check on the real sign-in route', functio
     expect($central)->toBeGreaterThan(-1)
         ->and($csrf)->toBeGreaterThan(-1)
         ->and($central)->toBeLessThan($csrf);
-})->with(['ots.sign-in', 'ots.sign-in.attempt', 'ots.sign-out']);
+})->with([
+    'ots.sign-in',
+    'ots.sign-in.attempt',
+    'ots.sign-out',
+    // The second factor (task T12). Same rule, same reason: a POST refused by
+    // CSRF before the host rule would answer 419 on a practice subdomain where
+    // everything else answers the neutral 404.
+    'ots.sign-in.totp.enrol',
+    'ots.sign-in.totp.enrol.attempt',
+    'ots.sign-in.totp',
+    'ots.sign-in.totp.attempt',
+]);
 
 it('still runs the CSRF check on both sign-in POSTs', function (string $name): void {
     // Moving the declaration ahead of the CSRF check must not become removing

@@ -51,7 +51,7 @@ it('admits a practice user and a platform admin to the second factor', function 
     $this->post('http://ots.test/sign-in', [
         'email' => $type->value.'@example.invalid',
         'password' => T9_TYPE_PASSWORD,
-    ])->assertOk()->assertSee('One more step');
+    ])->assertRedirect('/sign-in/totp/enrol');
 
     expect(session()->get(PendingSecondFactor::IDENTITY_KEY))->toBe((int) $identity->id)
         // Admitted to the second factor is not signed in. MFA is mandatory for

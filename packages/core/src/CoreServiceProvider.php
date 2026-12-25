@@ -57,14 +57,18 @@ use OpenTibbStack\Core\Console\TenantOrphansCommand;
 use OpenTibbStack\Core\Console\TenantStatusCommand;
 use OpenTibbStack\Core\Contracts\PermissionRegistry;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
+use OpenTibbStack\Core\Contracts\VerifiesSecondFactor;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Database\StatementRule;
+use OpenTibbStack\Core\Encryption\Totp;
 use OpenTibbStack\Core\Identity\DummyCredential;
+use OpenTibbStack\Core\Identity\GeneratesTotpCodes;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
+use OpenTibbStack\Core\Identity\VerifyTotp;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
@@ -286,6 +290,50 @@ final class CoreServiceProvider extends ServiceProvider
             VerifiesCredentials::class,
             static fn (Application $app): VerifiesCredentials => $app->make(VerifyCredentials::class),
         );
+
+        $this->registerSecondFactor();
+    }
+
+    /**
+     * The time-based second factor (Phase 2 deliverable 5, decision 0020, task
+     * T12).
+     */
+    private function registerSecondFactor(): void
+    {
+        $this->app->singleton(Totp::class);
+
+        // Through the seam the sign-in path depends on, so that a test can put a
+        // counting decorator in front of the real generator: the promise that
+        // every attempt costs the same three code computations is only readable
+        // if there is something to count.
+        $this->app->singleton(
+            GeneratesTotpCodes::class,
+            static fn (Application $app): GeneratesTotpCodes => $app->make(Totp::class),
+        );
+
+        $this->app->singleton(
+            VerifyTotp::class,
+            static fn (Application $app): VerifyTotp => new VerifyTotp(
+                $app->make(WritesAudit::class),
+                $app->make(DatabaseManager::class),
+                $app->make(GeneratesTotpCodes::class),
+                $app->make(PendingSecondFactor::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+                static function () use ($app): string {
+                    // What an authenticator app shows this platform as. The
+                    // application name and never a practice name (decision
+                    // 0015): sign-in is central and names no practice.
+                    $name = $app->make(ConfigRepository::class)->get('app.name');
+
+                    return is_string($name) && $name !== '' ? $name : 'OpenTibbStack';
+                },
+            ),
+        );
+
+        $this->app->singleton(
+            VerifiesSecondFactor::class,
+            static fn (Application $app): VerifiesSecondFactor => $app->make(VerifyTotp::class),
+        );
     }
 
     private function registerAccess(): void
@@ -332,6 +380,7 @@ final class CoreServiceProvider extends ServiceProvider
                         return null;
                     }
                 },
+                $app->make(PendingSecondFactor::class),
             ),
         );
 

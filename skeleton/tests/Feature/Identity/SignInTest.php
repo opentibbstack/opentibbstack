@@ -25,6 +25,11 @@ use Tests\Support\RollsBackLandlordRows;
  * nobody is signed in, the session id changes, sign-out clears it, and a sign-in
  * that cannot be audited does not happen.
  *
+ * Task T12 changed one thing here and nothing else: an accepted password now
+ * redirects to the second factor instead of rendering a page that said the second
+ * factor did not exist. Every other assertion is as task T9 wrote it, including
+ * every assertion that nobody is signed in.
+ *
  * The enumeration promise — five causes, one answer, one hash — is in
  * SignInEnumerationTest. The input edge cases are in SignInInputTest. The
  * account-type rule is in SignInAccountTypeTest. The host rule and the CSRF
@@ -85,10 +90,13 @@ it('accepts a correct password and stops at the second factor', function (): voi
         'password' => T9_PASSWORD,
     ]);
 
-    $response->assertOk()->assertSee('One more step');
+    // Task T12 built the second factor, so this redirects to it instead of
+    // rendering "One more step". The destination is the enrolment screen because
+    // this identity has no factor yet.
+    $response->assertRedirect('/sign-in/totp/enrol');
 
     // Nobody is signed in. MFA is mandatory from the first sign-in and arrives
-    // with tasks T12 to T14, so task T9 never calls the guard.
+    // with tasks T12 to T14, so neither task calls the guard.
     expect($this->app->make('auth')->guard()->check())->toBeFalse();
 
     $response->assertSessionHas(PendingSecondFactor::IDENTITY_KEY, (int) $identity->id)
@@ -105,7 +113,7 @@ it('regenerates the session id when a password is accepted', function (): void {
     $this->post('http://ots.test/sign-in', [
         'email' => 'signin@example.invalid',
         'password' => T9_PASSWORD,
-    ])->assertOk();
+    ])->assertRedirect('/sign-in/totp/enrol');
 
     // Fixation: a session id somebody else chose must not become the session
     // that holds a verified password.
@@ -126,7 +134,7 @@ it('audits an accepted password by id, with no address anywhere in the entry', f
     $this->post('http://ots.test/sign-in', [
         'email' => 'signin@example.invalid',
         'password' => T9_PASSWORD,
-    ])->assertOk();
+    ])->assertRedirect('/sign-in/totp/enrol');
 
     $entries = t9SignInEntries($baseline);
 
@@ -191,7 +199,7 @@ it('signs out, clears the pending state and audits it', function (): void {
     $this->post('http://ots.test/sign-in', [
         'email' => 'signin@example.invalid',
         'password' => T9_PASSWORD,
-    ])->assertOk();
+    ])->assertRedirect('/sign-in/totp/enrol');
 
     $baseline = (int) DB::connection(LandlordMigrations::CONNECTION)
         ->table(AuditEntry::TABLE)
@@ -248,7 +256,7 @@ it('accepts a correct password from an already-signed-in browser as an ordinary 
     $this->post('http://ots.test/sign-in', [
         'email' => 'signin@example.invalid',
         'password' => T9_PASSWORD,
-    ])->assertOk()->assertSee('One more step');
+    ])->assertRedirect('/sign-in/totp/enrol');
 
     expect($this->app->make('auth')->guard()->check())->toBeFalse()
         ->and(session()->get(PendingSecondFactor::IDENTITY_KEY))->toBe((int) $identity->id);

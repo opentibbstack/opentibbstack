@@ -94,6 +94,15 @@ it('is the route table this release ships', function (): void {
         'GET|HEAD /sign-in => ots.central:guest',
         'POST /sign-in => ots.central:guest',
         'POST /sign-out => ots.central:guest',
+        // The second factor (task T12). ots.central:pending is the central host
+        // rule admitting a session that holds a verified password and nothing
+        // further; guest would serve these to every stranger who can reach the
+        // host, and the bare alias asks for an identity that nothing creates
+        // before task T14.
+        'GET|HEAD /sign-in/totp/enrol => ots.central:pending',
+        'POST /sign-in/totp/enrol => ots.central:pending',
+        'GET|HEAD /sign-in/totp => ots.central:pending',
+        'POST /sign-in/totp => ots.central:pending',
     ]);
 });
 
