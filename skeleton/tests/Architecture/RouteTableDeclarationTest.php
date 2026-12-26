@@ -111,6 +111,17 @@ it('is the route table this release ships', function (): void {
         // session it acts on is a pending one: this is the request that stops it
         // being pending. A POST, because it changes what the browser is.
         'POST /sign-in/continue => ots.central:pending',
+        // Recovery codes (task T14 PR B). The same ots.central:pending
+        // declaration, and deliberately not in the ots.passkeys group below: a
+        // recovery code needs no ceremony and no secure context, which is most of
+        // the point of having one. The creation route is a POST with no GET
+        // beside it — a GET that minted credentials could be triggered from an
+        // <img> tag, and a GET that reissued them on reload would hand a fresh
+        // set to a back button — and its response is the only one that ever
+        // carries the codes.
+        'GET|HEAD /sign-in/recovery => ots.central:pending',
+        'POST /sign-in/recovery => ots.central:pending',
+        'POST /sign-in/recovery-codes => ots.central:pending',
         // Where a signed-in person lands (task T14). The first route to declare
         // the bare ots.central — an identity, and no current practice — which is
         // a mode that has existed since task T7 and asked for an identity that

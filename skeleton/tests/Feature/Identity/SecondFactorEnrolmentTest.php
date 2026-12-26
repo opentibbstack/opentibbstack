@@ -30,6 +30,16 @@ use Tests\Support\TotpFixtures;
  * that stops a pass earned as one identity from travelling into another's
  * sign-in.
  *
+ * Task T14 narrowed one thing this file asserts, and the case below for it is
+ * unchanged: decision 0021 section 6 said an unconfirmed time-based enrolment
+ * "may always be finished", and from task T14 it may be finished only while this
+ * same rule still permits it (decision 0023 section 8). The account in
+ * "lets an abandoned authenticator enrolment be finished" holds no confirmed
+ * factor throughout, so the rule permits it and the assertion stands. What the
+ * narrowing closes — an abandoned setup finished by a password holder after a
+ * passkey had protected the account — is in `EnrolmentRaceTest`, along with the
+ * lock the enrolment screen now takes.
+ *
  * Audit assertions count after $this->landlordAuditBaseline.
  */
 

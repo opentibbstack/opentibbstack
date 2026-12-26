@@ -5,11 +5,15 @@ declare(strict_types=1);
 use OpenTibbStack\Core\Contracts\CompletesSignIn;
 use OpenTibbStack\Core\Encryption\Totp;
 use OpenTibbStack\Core\Enums\AccountType;
+use OpenTibbStack\Core\Enums\ActorType;
 use OpenTibbStack\Core\Identity\CreateIdentity;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
+use OpenTibbStack\Core\Identity\SignInSession;
 use OpenTibbStack\Core\Identity\TotpFactor;
+use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Identity;
+use Tests\Support\RecoveryFixtures;
 use Tests\Support\RollsBackLandlordRows;
 use Tests\Support\TotpFixtures;
 
@@ -31,10 +35,15 @@ use Tests\Support\TotpFixtures;
  * addresses are under a reserved example domain.
  */
 
-uses(RollsBackLandlordRows::class, TotpFixtures::class);
+uses(RollsBackLandlordRows::class, TotpFixtures::class, RecoveryFixtures::class);
 
 it('signs somebody in when they ask to continue', function (): void {
     [$identity] = $this->totpEnrolled();
+
+    // Task T14 PR B: a sign-in is not completed while the identity holds no
+    // unused recovery code (decision 0023 section 4), so the set is created
+    // first, through the real POST.
+    $this->recoveryCreate();
 
     // Up to here nobody is signed in, which is what tasks T12 and T13 assert.
     expect($this->app->make('auth')->guard()->check())->toBeFalse();
@@ -47,6 +56,8 @@ it('signs somebody in when they ask to continue', function (): void {
 
 it('keeps the factor and its time, and throws the pending state away', function (): void {
     $this->totpEnrolled();
+
+    $this->recoveryCreate();
 
     $passedAt = session()->get(PendingSecondFactor::SECOND_FACTOR_KEY);
 
@@ -65,6 +76,10 @@ it('keeps the factor and its time, and throws the pending state away', function 
         PendingSecondFactor::SECOND_FACTOR_KEY,
         PendingSecondFactor::SECOND_FACTOR_METHOD_KEY,
         PendingSecondFactor::SECOND_FACTOR_IDENTITY_KEY,
+        // Task T14 PR B: the credential version goes with the rest of the pending
+        // state, because a signed-in session has nothing to compare it against —
+        // task T17 is what reads it again.
+        PendingSecondFactor::CREDENTIAL_VERSION_KEY,
     ] as $key) {
         expect(session()->has($key))->toBeFalse();
     }
@@ -72,6 +87,8 @@ it('keeps the factor and its time, and throws the pending state away', function 
 
 it('rotates the session id when the guard is called', function (): void {
     $this->totpEnrolled();
+
+    $this->recoveryCreate();
 
     $before = session()->getId();
 
@@ -209,6 +226,103 @@ it('refuses an account type that may not sign in', function (): void {
 
     expect($identity->account_type)->toBe(AccountType::ThirdParty)
         ->and($this->app->make('auth')->guard()->check())->toBeFalse();
+});
+
+it('refuses an identity holding no unused recovery code, and keeps the session', function (): void {
+    // Task T14 PR B, decision 0023 section 4. MFA is mandatory for the two
+    // account types that may sign in and a lost phone must not be a permanent
+    // lockout, so the codes are part of enrolment rather than an optional extra.
+    [$identity] = $this->totpEnrolled();
+
+    expect($this->unusedRecoveryCodes((int) $identity->id))->toBe(0);
+
+    $this->post('http://ots.test/sign-in/continue')->assertRedirect('/sign-in/second-factor');
+
+    // The one refusal that does **not** end the attempt: this person has proved
+    // everything the platform asked for, and the create-codes POST is waiting for
+    // them on the page they were sent to.
+    expect($this->app->make('auth')->guard()->check())->toBeFalse()
+        ->and(session()->get(PendingSecondFactor::IDENTITY_KEY))->toBe((int) $identity->id)
+        ->and(session()->get(PendingSecondFactor::SECOND_FACTOR_METHOD_KEY))->toBe('totp');
+
+    // And it is a refusal somebody can act on: create the codes, and Continue
+    // works.
+    $this->recoveryCreate();
+
+    $this->post('http://ots.test/sign-in/continue')->assertRedirect('/account');
+
+    expect($this->app->make('auth')->guard()->check())->toBeTrue();
+});
+
+it('refuses a session opened before the password was changed, and ends it', function (): void {
+    // The narrow case: the factor row and the codes survive a password change, so
+    // the credential version is the only thing refusing this (decision 0023
+    // section 7).
+    [$identity] = $this->totpEnrolled();
+
+    $this->recoveryCreate();
+
+    $before = $this->credentialVersion((int) $identity->id);
+
+    $this->staleByPasswordChange((int) $identity->id);
+
+    expect($this->credentialVersion((int) $identity->id))->toBe($before + 1)
+        ->and($this->unusedRecoveryCodes((int) $identity->id))->toBe(10);
+
+    $this->post('http://ots.test/sign-in/continue')->assertRedirect('/sign-in');
+
+    // Ended, unlike the missing-codes refusal above: a stale session holds a pass,
+    // and a pass is what permits enrolling a further factor.
+    expect($this->app->make('auth')->guard()->check())->toBeFalse()
+        ->and(session()->has(PendingSecondFactor::IDENTITY_KEY))->toBeFalse();
+});
+
+it('ends a session that is stale and has no codes, rather than asking for codes', function (): void {
+    // The ordering decision 0023 section 4 is about, and the reason the two
+    // checks are not the other way round: an operator reset deletes the codes
+    // **and** raises the version, so a session stale by a reset also has no
+    // codes. Read codes-first it would be sent back to the second-factor page and
+    // kept alive, which is the one session a reset exists to kill.
+    [$identity] = $this->totpEnrolled();
+
+    $this->recoveryCreate();
+
+    $this->staleByReset((int) $identity->id);
+
+    expect($this->unusedRecoveryCodes((int) $identity->id))->toBe(0);
+
+    $this->post('http://ots.test/sign-in/continue')->assertRedirect('/sign-in');
+
+    expect($this->app->make('auth')->guard()->check())->toBeFalse()
+        ->and(session()->has(PendingSecondFactor::IDENTITY_KEY))->toBeFalse();
+});
+
+it('audits the end of every refused attempt as a pending sign-out', function (): void {
+    // Core ends the session now, and the end of a session that was only ever
+    // pending keeps the `system` actor (decision 0022 section 3).
+    [$identity] = $this->totpEnrolled();
+
+    $this->recoveryCreate();
+
+    $this->staleByPasswordChange((int) $identity->id);
+
+    $baseline = (int) AuditEntry::query()->max('id');
+
+    $this->post('http://ots.test/sign-in/continue')->assertRedirect('/sign-in');
+
+    $entries = AuditEntry::query()->where('id', '>', $baseline)->orderBy('id')->get()->all();
+
+    // "Not a user actor" rather than "`system`", which is the exact claim and not
+    // a softer one: the entry is not pinned, the resolver falls through to its
+    // console branch, and the whole suite runs with `runningInConsole()` true, so
+    // `cli` is stored here where a real HTTP request stores `system`. The fact
+    // about the sign-out is that the account is not its actor, which is what
+    // `actor_id` being empty says.
+    expect($entries)->toHaveCount(1)
+        ->and($entries[0]->action)->toBe(SignInSession::AUDIT_ACTION_SIGNED_OUT)
+        ->and($entries[0]->subject_id)->toBe((string) $identity->id)
+        ->and($entries[0]->actor_type)->not->toBe(ActorType::User)
+        ->and($entries[0]->actor_id)->toBeNull();
 });
 
 it('is reachable only through the published contract', function (): void {

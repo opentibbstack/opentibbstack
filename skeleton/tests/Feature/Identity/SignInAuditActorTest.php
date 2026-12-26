@@ -10,6 +10,7 @@ use OpenTibbStack\Core\Identity\SignInSession;
 use OpenTibbStack\Core\Identity\SignInUnavailable;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
+use Tests\Support\RecoveryFixtures;
 use Tests\Support\RollsBackLandlordRows;
 use Tests\Support\TotpFixtures;
 
@@ -47,7 +48,7 @@ use Tests\Support\TotpFixtures;
  * is the last test here.
  */
 
-uses(RollsBackLandlordRows::class, TotpFixtures::class);
+uses(RollsBackLandlordRows::class, TotpFixtures::class, RecoveryFixtures::class);
 
 /**
  * The audit entries written after a point, in order.
@@ -61,6 +62,11 @@ function t14Entries(int $baseline): array
 
 it('audits a completed sign-in under the account, by id', function (): void {
     [$identity] = $this->totpEnrolled();
+
+    // Before the baseline, so that the code-set creation task T14 PR B now
+    // requires is not one of the entries counted below: what is asserted here is
+    // still that completing a sign-in writes exactly one entry.
+    $this->recoveryCreate();
 
     $baseline = (int) AuditEntry::query()->max('id');
 
@@ -86,6 +92,8 @@ it('audits a completed sign-in under the account, by id', function (): void {
 
 it('puts no address in any column of a sign-in entry', function (): void {
     [$identity] = $this->totpEnrolled('addressless');
+
+    $this->recoveryCreate();
 
     $baseline = (int) AuditEntry::query()->max('id');
 
@@ -135,6 +143,11 @@ it('does not attribute the password step to the account', function (): void {
 
 it('signs nobody in when the sign-in cannot be audited', function (): void {
     $this->totpEnrolled();
+
+    // With the real writer still in place: the missing-codes refusal is decided
+    // before the entry is attempted, so without a set this would never reach the
+    // write it is about.
+    $this->recoveryCreate();
 
     // The audit log is the one thing allowed to fail a sign-in: rule 18 says a
     // login writes an entry, so the honest outcome of an unwritable log is that

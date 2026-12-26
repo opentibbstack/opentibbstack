@@ -53,9 +53,11 @@ use OpenTibbStack\Core\Models\Landlord\Identity;
  *
  * ## What is stored
  *
- * The identity's id and the time the password was accepted. Nothing else: not
- * the address, not the account type, not a tenant — a membership is read where
- * it is needed and never cached in a cookie-backed store (AGENTS.md rule 17).
+ * The identity's id, the time the password was accepted and, from task T14, the
+ * credential version the row held at that moment. Nothing else: not the address,
+ * not the account type, not a tenant — a membership is read where it is needed
+ * and never cached in a cookie-backed store (AGENTS.md rule 17). The version is a
+ * counter and says nothing about the person or about any credential's content.
  * The session itself is regenerated first, so the id is never written into a
  * session identifier somebody else chose (fixation).
  *
@@ -102,6 +104,21 @@ final class PendingSecondFactor
      * timestamp.
      */
     public const string SINCE_KEY = 'ots.pending_at';
+
+    /**
+     * The session key holding the identity's credential version as it stood when
+     * the password was accepted (task T14, decision 0023 section 7).
+     *
+     * What makes an operator's password change or factor reset retroactive across
+     * the ten-minute window. {@see CredentialVersion} compares this against the
+     * stored row, and every step that shows or stores a factor secret, creates or
+     * spends a recovery code, or completes a sign-in refuses when the two no
+     * longer agree.
+     *
+     * Written from the row {@see begin()} is handed and **never** from a fresh
+     * read: see that method.
+     */
+    public const string CREDENTIAL_VERSION_KEY = 'ots.pending_credential_version';
 
     /**
      * The session key holding when the second factor was passed, as a Unix
@@ -212,6 +229,7 @@ final class PendingSecondFactor
     private const array CLEARED_ON_COMPLETE = [
         self::IDENTITY_KEY,
         self::SINCE_KEY,
+        self::CREDENTIAL_VERSION_KEY,
         self::SECOND_FACTOR_KEY,
         self::SECOND_FACTOR_METHOD_KEY,
         self::SECOND_FACTOR_IDENTITY_KEY,
@@ -268,6 +286,22 @@ final class PendingSecondFactor
      * forgotten explicitly rather than by `regenerate(destroy: true)`, which
      * would also throw away the CSRF token and anything an application put in
      * the session for its own reasons.
+     *
+     * ## The credential version comes off the row that was handed in
+     *
+     * Task T14 (decision 0023 section 7). {@see VerifyCredentials::verify()}
+     * reads the identity row, compares the password, and then calls this — so
+     * `$identity->credential_version` is the value as it stood **before** the
+     * comparison, and this method deliberately does not read it again.
+     *
+     * That is the fail-closed direction. A password change or a factor reset
+     * that commits while bcrypt is running leaves this session holding the *old*
+     * version, which {@see CredentialVersion} then refuses. A fresh read here
+     * would have stored the *new* version and handed the holder of the old
+     * password a session that looked current.
+     *
+     * The key is not in {@see CLEARED_ON_BEGIN} because this overwrites it
+     * unconditionally, on the line below.
      */
     public function begin(Identity $identity): void
     {
@@ -283,6 +317,7 @@ final class PendingSecondFactor
 
         $session->put(self::IDENTITY_KEY, $identity->id);
         $session->put(self::SINCE_KEY, ($this->now)());
+        $session->put(self::CREDENTIAL_VERSION_KEY, $identity->credential_version);
     }
 
     /**
@@ -308,6 +343,22 @@ final class PendingSecondFactor
     public function pendingSince(): ?int
     {
         $value = ($this->session)()->get(self::SINCE_KEY);
+
+        return is_int($value) ? $value : null;
+    }
+
+    /**
+     * The identity's credential version as it stood when this session's password
+     * was accepted, or null (task T14).
+     *
+     * Raw, like {@see identityId()}: what the number means is
+     * {@see CredentialVersion}'s question, and a null — a session written before
+     * the column existed, or one that lost the key — is refused there rather than
+     * waved through here.
+     */
+    public function credentialVersion(): ?int
+    {
+        $value = ($this->session)()->get(self::CREDENTIAL_VERSION_KEY);
 
         return is_int($value) ? $value : null;
     }

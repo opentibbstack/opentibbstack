@@ -60,6 +60,17 @@ use Spatie\Multitenancy\Models\Concerns\UsesLandlordConnection;
  * that may give an existing identity a first password. Until then an identity
  * cannot sign in, because there is nothing to sign in to.
  *
+ * ## The credential version says when the credentials last changed
+ *
+ * `credential_version` is a counter, raised by `ots:set-identity-password` and by
+ * `ots:reset-identity-factors` (task T14, decision 0023 section 7). A pending
+ * second-factor session records the value it saw, and every step that shows or
+ * stores a factor secret, creates or spends a recovery code, or completes a
+ * sign-in refuses when the two no longer agree — which is what makes an
+ * operator's change retroactive across the ten-minute window a pending session
+ * lives in. It is raised in SQL and never from a value loaded earlier, so a
+ * concurrent raise cannot be lost.
+ *
  * ## The account type is a fact on record, not a decision
  *
  * `account_type` says how this account signs in and nothing about what it may
@@ -126,6 +137,7 @@ use Spatie\Multitenancy\Models\Concerns\UsesLandlordConnection;
  * @property int $id
  * @property string $email normalised on write; see EmailAddress
  * @property string|null $password a hash from the framework Hash facade, never a password
+ * @property int $credential_version raised whenever an operator changes or removes a credential
  * @property AccountType $account_type how this account signs in; set once, never changed
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at

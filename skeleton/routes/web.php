@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Auth\PasskeyController;
+use App\Http\Controllers\Auth\RecoveryController;
 use App\Http\Controllers\Auth\SignInController;
 use App\Http\Controllers\Auth\TotpController;
 use Illuminate\Support\Facades\Route;
@@ -115,6 +116,27 @@ Route::middleware('ots.central:pending')->group(function (): void {
     */
     Route::post('/sign-in/continue', [SignInController::class, 'continueSignIn'])
         ->name('ots.sign-in.continue');
+
+    /*
+    | Recovery codes (Phase 2 deliverable 5, decision 0023, task T14).
+    |
+    | The same ots.central:pending declaration as every other second-factor
+    | route, and deliberately **not** inside the ots.passkeys group below: a
+    | recovery code needs no ceremony and no secure context, which is most of the
+    | point of having one.
+    |
+    | The creation route is a POST with no GET beside it. A GET that minted
+    | credentials could be triggered from an <img> tag, exactly as a GET sign-out
+    | could, and a GET that reissued them on reload would hand a fresh set to a
+    | back button. Its response is the only one that ever carries the codes, and
+    | it sends Cache-Control: no-store.
+    */
+    Route::get('/sign-in/recovery', [RecoveryController::class, 'show'])
+        ->name('ots.sign-in.recovery');
+    Route::post('/sign-in/recovery', [RecoveryController::class, 'store'])
+        ->name('ots.sign-in.recovery.attempt');
+    Route::post('/sign-in/recovery-codes', [RecoveryController::class, 'storeCodes'])
+        ->name('ots.sign-in.recovery-codes.create');
 });
 
 /*

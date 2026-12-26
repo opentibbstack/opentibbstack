@@ -80,6 +80,22 @@ use Throwable;
  * because an identity belongs to the platform and not to a practice. The actor
  * stays `system`, because nobody is signed in.
  *
+ * ## A stale pending session is refused (task T14)
+ *
+ * Decision 0023 section 7. {@see enrolmentOptions()} compares
+ * {@see CredentialVersion} as a plain read, because it stores nothing about the
+ * account; {@see store()} and {@see advance()} compare it under a lock on the
+ * identity row, inside the transaction that writes. `store()` additionally
+ * re-asks the enrolment rule and the ten-passkey cap under that lock, because
+ * both are counts another request may have moved, and it discards an unconfirmed
+ * time-based enrolment in the same transaction (decision 0023 section 8).
+ *
+ * In `advance()` a version mismatch is told apart from a compare-and-swap that
+ * affected nothing, and that distinction is load bearing: a stale session must
+ * never reach `identity.passkey_counter_regressed`, which means a valid signature
+ * over a live challenge against a counter that went backwards and which the Phase
+ * 4 security dashboard reads as possible cloning.
+ *
  * ## Nobody is signed in
  *
  * No `Auth::login()`. An accepted ceremony marks the session
@@ -144,6 +160,7 @@ final class VerifyPasskey implements VerifiesPasskeys
         private readonly PasskeyCeremonies $ceremonies,
         private readonly PendingSecondFactor $pending,
         private readonly SecondFactorEnrolment $enrolment,
+        private readonly CredentialVersion $version,
         private readonly Closure $now,
     ) {}
 
@@ -159,6 +176,13 @@ final class VerifyPasskey implements VerifiesPasskeys
         $identityId = $this->pending->activeIdentityId();
 
         if ($identityId === null || ! $this->enrolment->permits($identityId)) {
+            return null;
+        }
+
+        // A plain read, not a locked one: this builds options and stores a
+        // challenge, and stores nothing about the account. The acceptance behind
+        // it compares the version again under a lock (decision 0023 section 7).
+        if (! $this->version->matchesPending()) {
             return null;
         }
 
@@ -296,7 +320,34 @@ final class VerifyPasskey implements VerifiesPasskeys
     private function store(int $identityId, array $credential, string $label): bool
     {
         try {
-            $this->landlord()->transaction(function () use ($identityId, $credential, $label): void {
+            $stored = $this->landlord()->transaction(function () use ($identityId, $credential, $label): bool {
+                // The identity row first, before any factor row (decision 0023
+                // section 6), and three re-checks under that lock: a session
+                // opened before the account's credentials changed may not store a
+                // credential; two sessions must not both store a "first" factor
+                // of different kinds; and the cap is a count that another request
+                // may have moved since `confirmEnrolment()` read it.
+                if (! $this->version->matchesPendingLocked($identityId)) {
+                    return false;
+                }
+
+                if (! $this->enrolment->permits($identityId)) {
+                    return false;
+                }
+
+                if (count($this->credentialIdsFor($identityId)) >= PasskeyFactor::MAXIMUM_PER_IDENTITY) {
+                    return false;
+                }
+
+                // An abandoned time-based setup is thrown away here, in the same
+                // transaction (decision 0023 section 8). Otherwise somebody
+                // holding only the password could finish that setup after this
+                // passkey had protected the account — the unconfirmed-row
+                // exemption turned into a bypass. A **confirmed** row is left
+                // alone: that is a working second factor, and removing one is the
+                // operator reset's job.
+                $this->discardUnconfirmedTotp($identityId);
+
                 $factor = new PasskeyFactor;
 
                 // key_ref before label, because EncryptedText reads the reference
@@ -321,6 +372,8 @@ final class VerifyPasskey implements VerifiesPasskeys
                     subjectId: (string) $identityId,
                     context: ['second_factor' => self::SECOND_FACTOR],
                 );
+
+                return true;
             });
         } catch (QueryException $exception) {
             // A duplicate credential id lands here too: the unique index is what
@@ -338,12 +391,49 @@ final class VerifyPasskey implements VerifiesPasskeys
             throw SignInUnavailable::auditFailed();
         }
 
+        if (! $stored) {
+            // One of the three re-checks refused. Nothing was written, nothing is
+            // audited and the session is not marked.
+            return false;
+        }
+
         // After the transaction has committed, not inside it: a session write is
         // not part of a database transaction, and rolling one back would leave
         // the mark standing for a write that did not happen.
         $this->pending->markSecondFactorVerified(self::SECOND_FACTOR);
 
         return true;
+    }
+
+    /**
+     * Throw away an unconfirmed time-based enrolment, and audit it.
+     *
+     * Called with the transaction open and the identity row already locked. The
+     * affected-row count decides whether anything is audited, so an account that
+     * never started an authenticator setup gains no entry.
+     *
+     * The actor stays `system`: this is written from a pending session, and
+     * decision 0022 section 3 keeps the account out of the actor column until the
+     * sign-in itself. `ots:set-identity-password` writes the same action under the
+     * console actor.
+     */
+    private function discardUnconfirmedTotp(int $identityId): void
+    {
+        $discarded = $this->landlord()->table(TotpFactor::TABLE)
+            ->where('identity_id', $identityId)
+            ->whereNull('confirmed_at')
+            ->delete();
+
+        if ($discarded < 1) {
+            return;
+        }
+
+        $this->audit->write(
+            action: VerifyTotp::AUDIT_ACTION_ENROLMENT_DISCARDED,
+            subjectType: self::AUDIT_SUBJECT,
+            subjectId: (string) $identityId,
+            context: ['second_factor' => VerifyTotp::SECOND_FACTOR],
+        );
     }
 
     /**
@@ -366,7 +456,18 @@ final class VerifyPasskey implements VerifiesPasskeys
 
         try {
             $accepted = $this->landlord()->transaction(
-                function () use ($factor, $identityId, $signCount, $at): bool {
+                function () use ($factor, $identityId, $signCount, $at): ?bool {
+                    // The identity row first, before the factor row (decision
+                    // 0023 section 6). **Null, not false**: a stale session is
+                    // not a counter regression and must not reach the audited
+                    // refusal below — reaching that one means a valid signature
+                    // over a live challenge against a counter that went
+                    // backwards, which is possible credential cloning, and the
+                    // Phase 4 security dashboard reads it that way.
+                    if (! $this->version->matchesPendingLocked($identityId)) {
+                        return null;
+                    }
+
                     $rows = $this->landlord()->table(PasskeyFactor::TABLE)->where('id', $factor->id);
 
                     $affected = $signCount === 0
@@ -397,6 +498,12 @@ final class VerifyPasskey implements VerifiesPasskeys
             report($exception);
 
             throw SignInUnavailable::auditFailed();
+        }
+
+        if ($accepted === null) {
+            // The credential version no longer matches. Refused like any other
+            // refusal, with nothing written and nothing audited.
+            return false;
         }
 
         if ($accepted) {

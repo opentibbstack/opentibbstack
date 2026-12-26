@@ -1692,6 +1692,13 @@ says only `{"credential":"set"}`. Replacing an existing password is permitted an
 identically: the entry does not say whether it replaced one, because that is a fact about somebody's
 credential and no screen needs it.
 
+**It ends every sign-in that is half finished** (task T14). The same transaction raises the account's
+credential version, which refuses every pending second-factor session opened before this moment —
+see "The credential version" below. It also deletes an **unconfirmed** authenticator enrolment and
+audits that as `identity.totp_enrolment_discarded`, because whoever held the old password may have
+been the one that secret was shown to. A **confirmed** factor is untouched: removing one is
+`ots:reset-identity-factors`.
+
 ### No password reset
 
 There is none, and no Phase 2 deliverable asks for one — deliverable 14 names password *rules*, not
@@ -1706,8 +1713,9 @@ Task T9 removed the stock `passwords` broker from `config/auth.php` along with i
 ### What is not built yet
 
 No membership removal, no account-type change, no suspension and no password reset. Time-based
-codes arrived with task T12 and passkeys with task T13 — see the two "second factor" sections below —
-but nothing enforces either yet, and nothing signs anybody in. Both
+codes arrived with task T12, passkeys with task T13 and recovery codes with task T14 — see the
+sections below — and task T14 also ships the sign-in itself and
+`ots:reset-identity-factors`, which is the only way to take a factor off an account. Both
 foreign keys on `identity_tenant` restrict on delete, so nothing can quietly remove the record of
 who had access: what happens to that record when a practice is deleted is a question Phase 8
 answers in writing. Per-tenant suspension is task T15 and adds a column to the membership row
@@ -1920,12 +1928,19 @@ three valid codes in a million, refreshing every thirty seconds. What bounds it 
 ten-minute pending window and the fact that reaching the screen costs a correct password.
 
 **The first factor is enrolled from the password-only pending session.** Whoever holds the password
-first can enrol their own authenticator. That is accepted for now and is decided at task T14, which
-owns enforcement and recovery codes.
+first can enrol their own authenticator. Task T14 decided to accept that for Phase 2 (decision 0023
+section 10): the window is ten minutes, a password change or an operator reset refuses every pending
+session opened before it, an unconfirmed enrolment is discarded with the password that could see it,
+and the enrol screen takes a lock on the identity row so a stale session cannot plant a secret. The
+residual, stated rather than hidden: an unconfirmed secret **is** still shown again to any session
+holding the current password, because the screen deliberately returns the same secret until
+enrolment is confirmed. The practical control is unchanged — have the person enrol immediately after
+the password is handed over.
 
-**There is no recovery.** An account that loses its authenticator is locked out of its second factor:
-recovery codes are task T14, and no operator command clears a factor. Re-enrolment is refused once
-setup is finished, because changing a credential is not a Phase 2 operation.
+**Recovery arrived with task T14.** Ten single-use recovery codes, and
+`ots:reset-identity-factors` for an account that has lost everything — see "Recovery codes" below.
+Re-enrolment is still refused once setup is finished, because changing a credential is not a Phase 2
+operation.
 
 ## The second factor: passkeys
 
@@ -2126,7 +2141,10 @@ The two dead ends are told apart deliberately. **Wrong host** is something the p
 opening the canonical host, and the page names it. **Unavailable** is not: the installation has
 switched passkeys off while somebody's only factor was a passkey, and nothing they can do from a
 password-only session helps — enrolling an authenticator would need a passed factor, and their only
-factor is the one that is off. That person needs an operator, and task T14 owns the reset.
+factor is the one that is off. From task T14 that is the answer only when the account holds **no
+unused recovery code**: with one, the same account lands on the recovery screen instead, gets in with
+a code, and is then offered an authenticator app. With none, it needs an operator running
+`ots:reset-identity-factors`.
 
 ### Trying passkeys on a development machine
 
@@ -2181,8 +2199,10 @@ below.
 
 **Unthrottled until task T18**, like the code screen.
 
-**No recovery.** An account that loses every factor is locked out: recovery codes and an operator
-reset are task T14, and no command removes a passkey.
+**Recovery arrived with task T14.** A recovery code gets somebody in when a passkey cannot be used
+here, and `ots:reset-identity-factors` removes every passkey when there is no code either. Storing a
+passkey also discards an unconfirmed authenticator setup, in the same transaction — see "Recovery
+codes" and "The credential version" below.
 
 **No attestation verification**, by choice, so "only FIPS keys" or "no software authenticators" is not
 a policy this can express.
@@ -2259,13 +2279,120 @@ its actor when there was one, and `system` when the session was only ever pendin
 **Nothing to do once signed in.** `GET /account` is one sentence and a sign-out button. The tenant
 picker is task T11 and the handoff token to a practice subdomain is task T10.
 
-**No recovery codes and no operator reset.** Still task T14's second half.
-
 **No session security.** No idle timeout, no absolute timeout, no re-authentication for sensitive
 actions and no sign-out everywhere: deliverable 13, task T17. Until it ships, a session that is
 already signed in cannot be ended by anybody but the person holding it.
 
 **Still unthrottled**, and nothing from Phase 2 is released before task T18.
+
+## Recovery codes
+
+The way back in when the authenticator app or the passkey cannot answer (Phase 2 deliverable 5,
+decision 0023, task T14). Ten codes per identity, each one single use, shown once.
+
+**What a code is.** 15 bytes from `random_bytes()`, Base32 (RFC 4648) with no padding — 120 bits
+divides by 5 exactly, so it is 24 characters with nothing to pad and no `=` to mistype. It is shown
+in six groups of four; spaces and hyphens are stripped on the way back in and lower case is folded
+up, so a person can type what they saved however they saved it. The first 8 characters are a plain
+**selector** and the last 16 are hashed with the framework hasher. The split is what makes an attempt
+cost **one** hash comparison and one `SELECT` rather than one per stored code; a selector cannot be
+presented on its own, which is the call decision 0021 section 4 already made for a credential id.
+
+**One POST creates a set, and nothing else does.** `POST /sign-in/recovery-codes`, declared
+`ots.central:pending`, from a session that has already passed a second factor. Never a GET — a GET
+that minted credentials could be triggered from an `<img>` tag, and a GET that reissued them on
+reload would hand a fresh set to a back button — and never inside a factor enrolment or verification
+response, so nobody is shown ten credentials in passing. The response carries `Cache-Control:
+no-store` and **there is no route that shows them again**. Somebody who closes that page creates a
+new set.
+
+**Creating one costs real time.** Ten bcrypt hashes at the shipped `BCRYPT_ROUNDS=12` measured
+**1.84 s** on the development machine (8.2 ms at the suite's `BCRYPT_ROUNDS=4`). They are all hashed
+**before** the transaction opens, so none of that is spent holding a row lock.
+
+**Signing in is not finished until a set exists.** `POST /sign-in/continue` refuses while the
+identity holds no unused code, and that is the one refusal there that leaves the session standing:
+the second-factor page offers "Create recovery codes" instead of Continue, and the count is named
+once three or fewer are left. Every other refusal ends the session where it is decided, because a
+refusal leaves a pass behind and a pass is what permits enrolling a further factor.
+
+**Replacing a set that still has unused codes needs a pass by an authenticator app or a passkey**,
+never by a recovery code — otherwise one stolen code is a path to ten fresh ones. With none left, any
+pass will do, including the one earned with the last code.
+
+**Using one.** `GET /sign-in/recovery` serves the form only when there is an unused code to type, and
+the working screens link to it only when the account really holds one. The wrong-host page links to
+it too, after the address it names: somebody there can fix the problem by opening the right host, and
+should not spend a single-use code to avoid the trip. A code is accepted only for an account that
+still holds a **confirmed** factor — a recovery code is a way back into an account that has a second
+factor, never a substitute for enrolling one.
+
+**Audited:** `identity.recovery_codes_created` with a count, and `identity.recovery_code_used`, both
+inside the same landlord transaction as the write, both with the `system` actor because they are
+written from a pending session. The spend entry deliberately does not say how many codes are left. A
+refused code writes nothing, for the reason tasks T9, T12 and T13 each give.
+
+## The credential version
+
+`identities.credential_version` is a counter, raised by `ots:set-identity-password` and by
+`ots:reset-identity-factors` (decision 0023 section 7).
+
+**Why taking the password away was not enough.** A pending second-factor session is good for ten
+minutes, and during those ten minutes somebody who learned the old password can still enrol a factor,
+create recovery codes or ask to finish signing in. Nulling the password closes the next sign-in and
+does nothing about the session already standing. The version makes the change retroactive across that
+window.
+
+`PendingSecondFactor::begin()` records the version off the row that was read **before** the password
+was compared, and never from a fresh read: a change that commits while bcrypt is running therefore
+leaves the session holding the old number, which is refused. The other way round would have handed
+the holder of an old password a session that looked current.
+
+One class, `Identity\CredentialVersion`, holds the comparison, and every step that shows or stores a
+factor secret, creates or spends a recovery code, or completes a sign-in asks it — **under a lock on
+the identity row** wherever that step writes, inside the transaction that does the writing. Showing
+the authenticator secret counts as writing: that screen creates the factor row on its first call, so
+without the lock a session stale by a reset could plant a secret it knows, which the real person
+would then be shown.
+
+A session that cannot say which version it saw is refused. That is also what happened to every
+session that was pending when the migration added the column: one re-typed password inside one
+ten-minute window.
+
+**Nothing is built for sessions that are already signed in.** Task T17 reuses this column.
+
+## Resetting an account's factors
+
+```powershell
+# The id, or no --id at all and the address is prompted for, hidden.
+php artisan ots:reset-identity-factors --id=12
+
+# A reason is required. The prompt is preferred, because an option value is
+# written to your shell history and is visible in the process list.
+php artisan ots:reset-identity-factors --id=12 --reason="Lost phone, ticket OTS-1."
+```
+
+The operator's way back for somebody locked out (decision 0023 section 9). It refuses
+`--no-interaction`: the reset is confirmed by typing **the identity id back**, because the one mistake
+worth catching is resetting the wrong account.
+
+Before the prompt it prints what is about to go — "1 authenticator, 2 passkeys, 7 unused recovery
+codes" — and never an address, a device label or a code. Then, in one transaction with the identity
+row locked first: the authenticator row, every passkey and every recovery code are deleted, the
+password is set to null and the credential version is raised. The password goes with the factors so
+that there is no instant at which the account has a password and no second factor.
+
+The account is then unreachable until an operator sets a new password with
+`ots:set-identity-password` and hands it over; the person enrols a factor again and creates a new
+code set at their next sign-in.
+
+`identity.factors_reset` carries the operator's reason and the counts that were **really** deleted,
+not the ones printed before the prompt. The actor is the `cli` actor, like every other command's
+entries.
+
+**It does not end a session that is already signed in.** Phase 2 has no session index and no sign-out
+everywhere, so the reset takes the account back from the next sign-in onward. Task T17 owes the rest,
+and `MASTERPLAN.md` carries it as an open item.
 
 ## Access: every route declares one rule
 

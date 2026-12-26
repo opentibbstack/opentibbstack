@@ -17,6 +17,91 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **Recovery codes, a credential version, and an audited operator reset** (task P2-T14, PR B). The
+  rest of deliverable 5, and the answer to a debt decisions 0020 and 0021 both record: "no operator
+  command clears a factor", and "turning passkeys off while an identity holds only passkeys leaves
+  that person unable to complete sign-in without an operator" (decision 0023).
+
+  **Ten single-use codes per identity, shown once.** 15 bytes from `random_bytes()`, Base32 (RFC
+  4648) with no padding — 24 characters, shown in six groups of four. The first 8 are a plain
+  **selector** and the last 16 are hashed with the framework hasher, which is what makes an attempt
+  cost **one** hash comparison and one `SELECT` instead of one per stored code; a selector cannot be
+  presented on its own, the same call decision 0021 section 4 made for `credential_id`. Single use is
+  decided by the database, by an `UPDATE … WHERE used_at IS NULL` whose affected-row count is
+  checked, in the same transaction as its audit entry.
+
+  **Created by one explicit POST and nothing else.** Never a GET, and never inside a factor response
+  — the four responses tasks T12 and T13 shipped are unchanged, so nobody is handed ten credentials in
+  passing. The response carries `Cache-Control: no-store` and there is no route that shows them
+  again. A whole set is hashed **before** the transaction opens and the identity row is locked inside
+  it, so two creations cannot leave two sets. Measured on the development machine: ten bcrypt hashes
+  at the shipped `BCRYPT_ROUNDS=12` take **1.84 s**, which is what that POST spends.
+
+  **A sign-in is not completed while an identity holds no unused code.** MFA is mandatory for the two
+  account types that may sign in, and a lost phone must not be a permanent lockout. It is the one
+  refusal in `complete()` that leaves the pending session standing — every other one now **ends and
+  audits it there**, rather than in the controller, because a refusal leaves a pass in the session and
+  a pass is what permits enrolling a further factor.
+
+  **A credential version closes the ten-minute window an operator could not reach.** New column
+  `identities.credential_version`, raised in SQL by `ots:set-identity-password` and by
+  `ots:reset-identity-factors`. `PendingSecondFactor::begin()` records the version the row held
+  **before the password was compared**, so a change that commits while bcrypt is running leaves the
+  session stale rather than current. One class, `Identity\CredentialVersion`, is asked by every step
+  that shows or stores a factor secret, creates or spends a code, or completes a sign-in — under a
+  lock on the identity row wherever the step writes. A session that cannot say which version it saw
+  is refused, which is also what happens to every session pending when the migration runs.
+
+  **Showing the authenticator secret turned out to be a write.** `beginEnrolment()` creates the factor
+  row on its first call, so the whole method now runs inside one transaction that locks the identity
+  row. Without it a session stale by a reset could plant a secret it knows, which the real person
+  would then be shown on that screen.
+
+  **Decision 0021's "an unconfirmed enrolment may always be finished" is narrowed, deliberately.** It
+  may now be finished only while `SecondFactorEnrolment` still permits it, and storing a passkey
+  discards an unconfirmed authenticator row in the same transaction
+  (`identity.totp_enrolment_discarded`). Otherwise a password holder could finish an abandoned setup
+  after a passkey had protected the account. `ots:set-identity-password` discards one too, because
+  whoever held the old password may have been shown that secret. The abandoned-enrolment case in
+  `SecondFactorEnrolmentTest` is unchanged and still passes.
+
+  **A version mismatch is never a counter regression.** `identity.passkey_counter_regressed` is the
+  only audited refusal in Phase 2 and the Phase 4 dashboard reads it as possible credential cloning,
+  so `VerifyPasskey::advance()` tells a stale session apart from a compare-and-swap that affected
+  nothing.
+
+  **`ots:reset-identity-factors`**, interactive only: the identity by `--id` or a **hidden** address
+  prompt, a required reason, and a confirmation that is the identity id retyped. In one transaction,
+  under a lock on the identity row: the authenticator row, every passkey and every recovery code are
+  deleted, the password is set to null and the version is raised, and `identity.factors_reset` carries
+  the reason and **the counts that were really deleted** rather than the ones printed before the
+  prompt.
+
+  **One cell of the landing table changed.** A passkey-only account on an installation with passkeys
+  switched off now lands on the recovery screen when it holds an unused code, and keeps the dead end
+  when it does not. `ChoosesSecondFactor` gains `DESTINATION_RECOVERY`, `offersRecovery()` and
+  `recoveryCodesRemaining()` under **accepted proposal 0006**; the wrong-host page keeps its own
+  answer and gains a link, so nobody spends a code because they opened the wrong address. After a
+  recovery pass, such an account is offered authenticator enrolment — the one factor it can use.
+
+  **Audited:** `identity.recovery_codes_created`, `identity.recovery_code_used`,
+  `identity.totp_enrolment_discarded` and `identity.factors_reset`. The first three keep the `system`
+  actor where they are written from a pending session (decision 0022 section 3); the console actor
+  writes the discard from `ots:set-identity-password` and the reset. No code, selector, verifier,
+  label or address reaches any column, and the spend entry deliberately does not say how many codes
+  are left. A refused code writes nothing until task T18 bounds it.
+
+  **Not built:** no self-service way for a signed-in person to see or replace a set (Phase 5's user
+  screens); no throttling (task T18); nothing that ends a session which is **already** signed in, so
+  a reset takes an account back from the next sign-in onward and task T17 owes the rest. A reset that
+  commits between the audit commit in `complete()` and `Auth::login()` still signs somebody in — one
+  function call wide, and task T17's to close.
+
+  **Migrations:** two landlord migrations — `identities.credential_version` (plain, default 1, no
+  backfill) and `identity_recovery_code` (unique on `identity_id` + `selector`, both foreign-key
+  actions restricting). Nothing new is encrypted, so Phase 3 deliverable 11 gains no column to
+  re-wrap.
+
 - **Passkeys as a second factor** (task P2-T13). WebAuthn, on the same pending state the password
   screen leaves behind (deliverable 5, decision 0021). **Not passwordless sign-in**: the password is
   still the first factor, and an accepted ceremony marks the same session mark a code does.

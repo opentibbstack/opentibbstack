@@ -7,6 +7,7 @@ namespace Tests\Support;
 use OpenTibbStack\Core\Encryption\Totp;
 use OpenTibbStack\Core\Enums\AccountType;
 use OpenTibbStack\Core\Identity\CreateIdentity;
+use OpenTibbStack\Core\Identity\RecoveryCodeFactor;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
 use OpenTibbStack\Core\Identity\TotpFactor;
 use OpenTibbStack\Core\Models\Landlord\Identity;
@@ -160,8 +161,30 @@ trait TotpFixtures
     ): array {
         [$identity, $secret] = $this->totpEnrolled($local, $type);
 
+        // Task T14, decision 0023 section 4: a sign-in is not completed while the
+        // identity holds no unused recovery code, so the set is created here —
+        // through the real POST, which is the only thing that can create one.
+        // Without it this helper would be asserting that a sign-in completes in a
+        // state the server refuses, which is a fixture exercising a path
+        // production never takes.
+        $this->post(self::HOST.'/sign-in/recovery-codes');
+
         $this->post(self::HOST.'/sign-in/continue');
 
         return [$identity, $secret];
+    }
+
+    /**
+     * The codes an identity holds, unused, as rows.
+     *
+     * @return list<RecoveryCodeFactor>
+     */
+    protected function recoveryRows(int $identityId): array
+    {
+        return RecoveryCodeFactor::query()
+            ->where('identity_id', $identityId)
+            ->orderBy('id')
+            ->get()
+            ->all();
     }
 }

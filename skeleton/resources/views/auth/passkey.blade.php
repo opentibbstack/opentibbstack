@@ -87,10 +87,16 @@
         </a></p>
     @endif
 
-    {{--
-        There is no "lost your passkey" link. Recovery codes are task T14, and
-        until they exist an operator is the recovery path.
-    --}}
+    @if ($recovery ?? false)
+        {{--
+            Task T14. Shown only when the account really holds a confirmed factor
+            and at least one unused code.
+        --}}
+        <p class="other"><a href="{{ route('ots.sign-in.recovery', absolute: false) }}">
+            Use a recovery code instead
+        </a></p>
+    @endif
+
     <form class="sign-out" method="post" action="{{ route('ots.sign-out') }}">
         @csrf
         <button type="submit">Sign out</button>

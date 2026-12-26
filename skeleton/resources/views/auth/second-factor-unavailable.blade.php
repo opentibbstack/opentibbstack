@@ -2,12 +2,18 @@
     The account's only second factor cannot be used here (Phase 2 deliverable 5,
     decision 0021, task T13).
 
-    One state reaches this page: the account's only factor is a passkey and this
-    installation has switched passkeys off (`ots.passkeys`). There is nothing the
-    person can do about it — enrolling an authenticator app would need a passed
-    second factor (decision 0021 section 6) and their only factor is the one that
-    is switched off — so the page says so plainly and offers sign-out. Recovery
-    codes and an operator reset are task T14.
+    One state reaches this page: the account's only factor is a passkey, this
+    installation has switched passkeys off (`ots.passkeys`), **and** the account
+    holds no unused recovery code. There is nothing the person can do about it —
+    enrolling an authenticator app would need a passed second factor (decision 0021
+    section 6) and their only factor is the one that is switched off — so the page
+    says so plainly and offers sign-out. An operator runs
+    `ots:reset-identity-factors`.
+
+    With an unused recovery code the same account lands on
+    `auth/recovery.blade.php` instead (task T14, decision 0023), which is the one
+    cell of the landing table that task changed. This page is what is left when
+    there is no code either.
 
     It is told apart from `auth/passkey-wrong-host.blade.php` deliberately: that
     one is something a person can act on, by opening the canonical host. This one

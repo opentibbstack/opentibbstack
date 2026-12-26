@@ -26,6 +26,7 @@ These files record what Max agreed on 15 November 2026. They are read-only for A
 | [0020](0020-totp-secret-and-the-hmac-boundary.md) | The TOTP secret, and calling HMAC before the encryption service exists |
 | [0021](0021-passkeys-webauthn.md) | Passkeys: library, relying party, what is stored |
 | [0022](0022-the-guard-boundary-and-the-audit-actor-label.md) | Signing in: the guard boundary and the audit actor label |
+| [0023](0023-recovery-codes-and-the-operator-reset.md) | Recovery codes, the credential version, and the operator reset |
 
 ## Template for a new decision or proposal
 

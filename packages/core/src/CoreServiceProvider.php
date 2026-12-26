@@ -52,6 +52,7 @@ use OpenTibbStack\Core\Console\MigrateLandlordCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordRollbackCommand;
 use OpenTibbStack\Core\Console\MigrateLandlordStatusCommand;
 use OpenTibbStack\Core\Console\MigrateTenantsCommand;
+use OpenTibbStack\Core\Console\ResetIdentityFactorsCommand;
 use OpenTibbStack\Core\Console\SetIdentityPasswordCommand;
 use OpenTibbStack\Core\Console\SetTenantStateCommand;
 use OpenTibbStack\Core\Console\TenantOrphansCommand;
@@ -61,19 +62,23 @@ use OpenTibbStack\Core\Contracts\CompletesSignIn;
 use OpenTibbStack\Core\Contracts\PermissionRegistry;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\VerifiesPasskeys;
+use OpenTibbStack\Core\Contracts\VerifiesRecoveryCodes;
 use OpenTibbStack\Core\Contracts\VerifiesSecondFactor;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Database\StatementRule;
 use OpenTibbStack\Core\Encryption\Totp;
+use OpenTibbStack\Core\Identity\CredentialVersion;
 use OpenTibbStack\Core\Identity\DummyCredential;
 use OpenTibbStack\Core\Identity\GeneratesTotpCodes;
 use OpenTibbStack\Core\Identity\MaySignIn;
 use OpenTibbStack\Core\Identity\PasskeyCeremonies;
 use OpenTibbStack\Core\Identity\PasskeyScope;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
+use OpenTibbStack\Core\Identity\RecoveryCodes;
 use OpenTibbStack\Core\Identity\RequirePasskeys;
+use OpenTibbStack\Core\Identity\ResetIdentityFactors;
 use OpenTibbStack\Core\Identity\SecondFactorEnrolment;
 use OpenTibbStack\Core\Identity\SecondFactorLanding;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
@@ -317,6 +322,14 @@ final class CoreServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(
+            CredentialVersion::class,
+            static fn (Application $app): CredentialVersion => new CredentialVersion(
+                $app->make(PendingSecondFactor::class),
+                $app->make(DatabaseManager::class),
+            ),
+        );
+
         $this->app->singleton(MaySignIn::class);
 
         $this->app->singleton(
@@ -376,6 +389,7 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(GeneratesTotpCodes::class),
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),
+                $app->make(CredentialVersion::class),
                 static fn (): int => CarbonImmutable::now()->getTimestamp(),
                 static function () use ($app): string {
                     // What an authenticator app shows this platform as. The
@@ -393,7 +407,55 @@ final class CoreServiceProvider extends ServiceProvider
             static fn (Application $app): VerifiesSecondFactor => $app->make(VerifyTotp::class),
         );
 
+        $this->registerRecoveryCodes();
+
         $this->registerPasskeys();
+    }
+
+    /**
+     * Recovery codes and the operator reset (Phase 2 deliverable 5, decision
+     * 0023, task T14).
+     *
+     * The hasher is injected rather than reached through the `Hash` facade, for
+     * the reason {@see registerCredentials()} gives, and it is the same hasher
+     * the password path uses: one hasher, one habit.
+     */
+    private function registerRecoveryCodes(): void
+    {
+        $this->app->singleton(
+            RecoveryCodes::class,
+            static fn (Application $app): RecoveryCodes => new RecoveryCodes(
+                $app->make(WritesAudit::class),
+                $app->make(DatabaseManager::class),
+                $app->make(HashManager::class),
+                // The same stand-in hash the password path compares against when
+                // there is no credential, so that a recovery attempt against an
+                // account with no codes costs what one against an account with
+                // codes costs.
+                $app->make(DummyCredential::class),
+                $app->make(PendingSecondFactor::class),
+                $app->make(SecondFactorEnrolment::class),
+                $app->make(CredentialVersion::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
+
+        // Through the contract as well, because that is the only name an
+        // application may use (decision 0014 section 2) and the one the recovery
+        // controller type-hints.
+        $this->app->singleton(
+            VerifiesRecoveryCodes::class,
+            static fn (Application $app): VerifiesRecoveryCodes => $app->make(RecoveryCodes::class),
+        );
+
+        $this->app->singleton(
+            ResetIdentityFactors::class,
+            static fn (Application $app): ResetIdentityFactors => new ResetIdentityFactors(
+                $app->make(WritesAudit::class),
+                $app->make(DatabaseManager::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
     }
 
     /**
@@ -429,6 +491,7 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(PasskeyCeremonies::class),
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),
+                $app->make(CredentialVersion::class),
                 static fn (): int => CarbonImmutable::now()->getTimestamp(),
             ),
         );
@@ -451,6 +514,8 @@ final class CoreServiceProvider extends ServiceProvider
             static fn (Application $app): SecondFactorLanding => new SecondFactorLanding(
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),
+                $app->make(RecoveryCodes::class),
+                $app->make(CredentialVersion::class),
                 $app->make(CentralHosts::class),
                 static fn (): bool => $app->make(ConfigRepository::class)->get(PasskeyScope::CONFIG_KEY) === true,
                 static function () use ($app): string {
@@ -489,10 +554,13 @@ final class CoreServiceProvider extends ServiceProvider
             SignInSession::class,
             static fn (Application $app): SignInSession => new SignInSession(
                 $app->make(WritesAudit::class),
+                $app->make(DatabaseManager::class),
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),
                 $app->make(MaySignIn::class),
                 $app->make(ActingIdentity::class),
+                $app->make(CredentialVersion::class),
+                $app->make(RecoveryCodes::class),
             ),
         );
 
@@ -706,6 +774,7 @@ final class CoreServiceProvider extends ServiceProvider
             CreateIdentityCommand::class,
             AddIdentityMembershipCommand::class,
             SetIdentityPasswordCommand::class,
+            ResetIdentityFactorsCommand::class,
         ]);
 
         // Laravel's own database commands are replaced rather than hidden, so

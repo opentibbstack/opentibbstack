@@ -12,6 +12,7 @@ use Illuminate\Http\Response;
 use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
 use OpenTibbStack\Core\Contracts\CompletesSignIn;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
+use OpenTibbStack\Core\Contracts\VerifiesRecoveryCodes;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 /**
@@ -58,6 +59,8 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
  */
 final class SignInController extends Controller
 {
+    use SecondFactorPage;
+
     /**
      * The one sentence every refusal answers with.
      *
@@ -160,9 +163,9 @@ final class SignInController extends Controller
      * the URL would be a second shape of answer for a case the sentence on the
      * page already covers, and nothing on it is a capability.
      */
-    public function secondFactor(): View
+    public function secondFactor(ChoosesSecondFactor $landing, VerifiesRecoveryCodes $codes): View
     {
-        return view('auth.second-factor-done');
+        return view('auth.second-factor-done', $this->donePage($landing, $codes));
     }
 
     /**
@@ -179,22 +182,41 @@ final class SignInController extends Controller
      * somebody in the instant a factor passed would have made "add a passkey"
      * unreachable for the one session allowed to use it.
      *
-     * A refusal ends the attempt rather than leaving it standing. Everything
-     * `complete()` refuses on — a password taken away, a factor removed, an
-     * account type that may not sign in — leaves a *pass* in the session, and a
-     * pass is what decision 0021 section 6 permits enrolling a further factor
-     * on. There is nothing to say on the way out: the sign-in screen is the same
-     * answer a stranger gets.
+     * **Core ends a refused attempt, not this method.** Everything `complete()`
+     * refuses on — a password taken away, a factor removed, an account type that
+     * may not sign in, a session opened before the account's credentials changed
+     * — leaves a *pass* in the session, and a pass is what decision 0021 section 6
+     * permits enrolling a further factor on. Task T14's PR A ended the session
+     * here; decision 0023 section 4 moved it inside `complete()`, because this
+     * method cannot tell the refusals apart and must not learn to.
+     *
+     * There is **one** refusal that leaves the session standing: the account
+     * holds no unused recovery code, which is the only one the person can act on.
+     * This method tells it from the others by asking core a server-side *fact* —
+     * `recoveryCodesRemaining()`, which answers null for a session that has not
+     * passed a factor, null for a stale one, and null for one core has just ended
+     * — and never by being handed a reason. A reason handed to a caller is a
+     * reason a template will eventually render.
      */
-    public function continueSignIn(CompletesSignIn $signIn, VerifiesCredentials $credentials): RedirectResponse
+    public function continueSignIn(CompletesSignIn $signIn, ChoosesSecondFactor $landing): RedirectResponse
     {
-        if (! $signIn->complete()) {
-            $credentials->signOut();
-
-            return redirect()->route('ots.sign-in');
+        if ($signIn->complete()) {
+            return redirect()->route('ots.account');
         }
 
-        return redirect()->route('ots.account');
+        // Core has already ended the session for every refusal but one, so there
+        // is no `signOut()` here any more (decision 0023 section 4). What is left
+        // to decide is where this person goes, and the one fact that decides it is
+        // a server answer rather than a reason core handed over: zero unused
+        // recovery codes, for a session that is still pending, has passed a
+        // factor and matches the account's credential version. Everything else —
+        // including a session core has just ended, which answers null — goes to
+        // the sign-in screen, the same answer a stranger gets.
+        if ($landing->recoveryCodesRemaining() === 0) {
+            return redirect()->route('ots.sign-in.second-factor');
+        }
+
+        return redirect()->route('ots.sign-in');
     }
 
     /**
@@ -232,11 +254,16 @@ final class SignInController extends Controller
             ChoosesSecondFactor::DESTINATION_ENROL_TOTP => redirect()->route('ots.sign-in.totp.enrol'),
             ChoosesSecondFactor::DESTINATION_TOTP => redirect()->route('ots.sign-in.totp'),
             ChoosesSecondFactor::DESTINATION_PASSKEY => redirect()->route('ots.sign-in.passkey'),
+            // Task T14. The dead end below has a door now, for an account that
+            // holds an unused recovery code; this one is a real screen with a
+            // form, so it gets a redirect like the other two.
+            ChoosesSecondFactor::DESTINATION_RECOVERY => redirect()->route('ots.sign-in.recovery'),
             // Rendered in place, not redirected: neither is a screen somebody can
             // do anything on, so neither gets a URL of its own.
             ChoosesSecondFactor::DESTINATION_WRONG_HOST => response()->view('auth.passkey-wrong-host', [
                 'canonical' => $landing->canonicalHost(),
                 'totp' => $landing->offersTotp(),
+                'recovery' => $landing->offersRecovery(),
             ]),
             ChoosesSecondFactor::DESTINATION_UNAVAILABLE => response()->view('auth.second-factor-unavailable'),
             default => redirect()->route('ots.sign-in'),

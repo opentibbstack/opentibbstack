@@ -41,6 +41,12 @@ it('builds every column an identity needs, and no others', function (): void {
     // `account_type` was one of those absences until task T2, which added it in
     // its own migration as deliverable 2 asks. It sits after `password` because
     // that is where the migration puts it, and the comparison is ordered.
+    //
+    // `credential_version` was another until task T14, which added it in its own
+    // migration too (decision 0023 section 7). It sits between `password` and
+    // `account_type` because each `after()` puts its column immediately after
+    // `password`, and T14's migration ran last. It is a counter and not an MFA
+    // column: the factors still live in their own tables.
     $types = array_column(
         Schema::connection(LandlordMigrations::CONNECTION)->getColumns(Identity::TABLE),
         'type_name',
@@ -51,6 +57,7 @@ it('builds every column an identity needs, and no others', function (): void {
         'id' => 'bigint',
         'email' => 'varchar',
         'password' => 'varchar',
+        'credential_version' => 'bigint',
         'account_type' => 'varchar',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',

@@ -6,8 +6,14 @@ namespace Tests\Support;
 
 use Illuminate\Contracts\Hashing\Hasher;
 use Illuminate\Hashing\HashManager;
+use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
+use OpenTibbStack\Core\Contracts\CompletesSignIn;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
+use OpenTibbStack\Core\Contracts\VerifiesRecoveryCodes;
 use OpenTibbStack\Core\Identity\DummyCredential;
+use OpenTibbStack\Core\Identity\RecoveryCodes;
+use OpenTibbStack\Core\Identity\SecondFactorLanding;
+use OpenTibbStack\Core\Identity\SignInSession;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
 
 /**
@@ -88,10 +94,22 @@ trait CountsHashOperations
         $this->app->instance('hash', $counting);
 
         // The sign-in service and the dummy hash were both handed the real
-        // hasher when they were built, and both are singletons.
+        // hasher when they were built, and both are singletons. From task T14 the
+        // recovery-code service is a third: it compares one code with the same
+        // hasher and against the same dummy, and `RecoveryCodeCostTest` reads the
+        // count through this decorator.
         $this->app->forgetInstance(DummyCredential::class);
         $this->app->forgetInstance(VerifyCredentials::class);
         $this->app->forgetInstance(VerifiesCredentials::class);
+        $this->app->forgetInstance(RecoveryCodes::class);
+        $this->app->forgetInstance(VerifiesRecoveryCodes::class);
+        // SignInSession holds RecoveryCodes, and SecondFactorLanding holds it
+        // too, so both have to take the rebuilt one or two services would be
+        // counting against two hashers.
+        $this->app->forgetInstance(SignInSession::class);
+        $this->app->forgetInstance(CompletesSignIn::class);
+        $this->app->forgetInstance(SecondFactorLanding::class);
+        $this->app->forgetInstance(ChoosesSecondFactor::class);
 
         return $counting;
     }

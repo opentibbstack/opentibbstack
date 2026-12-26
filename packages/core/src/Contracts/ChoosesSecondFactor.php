@@ -42,10 +42,13 @@ namespace OpenTibbStack\Core\Contracts;
  *
  * They are strings rather than an enum because an enum in `Core\Enums` is
  * published API and a frozen vocabulary (decision 0014 section 2), and this one
- * gains a case the moment task T14 ships recovery codes. A caller must treat an
+ * gained a case the moment task T14 shipped recovery codes
+ * ({@see DESTINATION_RECOVERY}, proposal 0006). A caller must treat an
  * unrecognised value as "somewhere I do not serve" and refuse, never as a
  * default: a new destination is a screen that does not exist in the application
- * yet, and guessing would send somebody to the wrong one.
+ * yet, and guessing would send somebody to the wrong one. That rule is what made
+ * the addition safe: an application that has not been updated sends somebody to
+ * the sign-in screen rather than to a plausible-looking wrong screen.
  */
 interface ChoosesSecondFactor
 {
@@ -74,9 +77,21 @@ interface ChoosesSecondFactor
     public const string DESTINATION_WRONG_HOST = 'wrong-host';
 
     /**
-     * The account's only factor is a passkey and passkeys are switched off on
-     * this installation. There is nothing this person can do from a password-only
-     * session; an operator reset is task T14.
+     * The account's only factor is a passkey, passkeys are switched off on this
+     * installation, and the account holds at least one unused recovery code
+     * (task T14, decision 0023, proposal 0006).
+     *
+     * It replaces {@see DESTINATION_UNAVAILABLE} in exactly that one row of the
+     * table. With no unused code the dead end stands, and an operator reset
+     * (`ots:reset-identity-factors`) is the way back.
+     */
+    public const string DESTINATION_RECOVERY = 'recovery';
+
+    /**
+     * The account's only factor is a passkey, passkeys are switched off on this
+     * installation, and there is no unused recovery code either. There is nothing
+     * this person can do from a password-only session; an operator runs
+     * `ots:reset-identity-factors`.
      */
     public const string DESTINATION_UNAVAILABLE = 'unavailable';
 
@@ -111,4 +126,45 @@ interface ChoosesSecondFactor
      * and is answered when the ceremony is asked for, not here.
      */
     public function offersPasskeyEnrolment(): bool;
+
+    /**
+     * Whether this account can use a recovery code, for a page offering that as
+     * the other route (task T14, decision 0023, proposal 0006).
+     *
+     * True when the account holds a confirmed factor of either kind **and** at
+     * least one unused code. The confirmed-factor half matters: an account with
+     * codes and no factor belongs on the enrolment screen, and a recovery code
+     * must never stand in for enrolling one. It is a question about what to
+     * render; the rule itself is enforced on the server by
+     * {@see VerifiesRecoveryCodes::verify()}, so a page that offered the route
+     * anyway would change nothing (AGENTS.md rule 16).
+     *
+     * Offered on the wrong-host page as well, so that nobody spends a code
+     * because they opened the wrong address — that page can still be fixed by
+     * opening the right one.
+     */
+    public function offersRecovery(): bool;
+
+    /**
+     * How many unused recovery codes this account holds, or null (task T14,
+     * decision 0023 section 4).
+     *
+     * **Null** unless this pending session has passed a second factor **and**
+     * matches the identity's credential version. Null rather than zero for a
+     * session that has not earned the answer: zero is a fact about the account,
+     * and a password alone does not entitle anybody to it. Null for a stale
+     * session too, and that one is load bearing — an operator reset deletes the
+     * codes and raises the version together, so a caller reading zero there would
+     * mistake a reset account for one that merely needs new codes.
+     *
+     * **Zero means `CompletesSignIn::complete()` will refuse**: MFA is mandatory
+     * for the two account types that may sign in, and the codes are part of
+     * enrolment rather than an optional extra. That refusal is the one that leaves
+     * the pending session standing, so a caller seeing zero sends the person back
+     * to the second-factor page to create a set.
+     *
+     * A page shows the number only when three or fewer remain. Above that it is
+     * noise.
+     */
+    public function recoveryCodesRemaining(): ?int;
 }

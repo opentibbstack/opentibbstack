@@ -84,6 +84,17 @@ use Throwable;
  * makes the database the arbiter and needs no lock. `<` and not `!=`, so a code
  * from an earlier step cannot be replayed after a later one is accepted.
  *
+ * ## A stale pending session is refused (task T14)
+ *
+ * Decision 0023 section 7. Every step here that shows or stores a factor secret
+ * compares {@see CredentialVersion} under a lock on the identity row: showing the
+ * secret ({@see secretToShow()}, which also creates the row) and accepting a code
+ * ({@see accept()}). A session opened before an operator changed this account's
+ * password or reset its factors is refused, which is what makes the operator's
+ * change retroactive across the ten-minute window rather than only from the next
+ * sign-in. The enrolment rule is re-asked under the same lock when enrolling, so
+ * two sessions cannot both store a "first" factor of different kinds.
+ *
  * ## What is audited
  *
  * `identity.totp_enrolled` when enrolment is confirmed and
@@ -127,6 +138,22 @@ final class VerifyTotp implements VerifiesSecondFactor
     public const string AUDIT_ACTION_ENROLLED = 'identity.totp_enrolled';
 
     public const string AUDIT_ACTION_VERIFIED = 'identity.totp_verified';
+
+    /**
+     * An unconfirmed enrolment was thrown away (task T14, decision 0023 section
+     * 8).
+     *
+     * One action with two writers, which is why it lives here rather than on
+     * either of them: it is the same fact about the same row reached two ways.
+     * `ots:set-identity-password` discards the row because whoever held the old
+     * password may have been shown that secret, and {@see VerifyPasskey} discards
+     * it when a passkey is stored, because otherwise an abandoned setup could be
+     * finished by a password holder after the account had become protected. The
+     * two are told apart in the log by `actor_type`: the console actor for the
+     * command, `system` for the one written from a pending session (decision 0022
+     * section 3).
+     */
+    public const string AUDIT_ACTION_ENROLMENT_DISCARDED = 'identity.totp_enrolment_discarded';
 
     /**
      * The audit subject type: the same row `CreateIdentity` writes about.
@@ -178,6 +205,7 @@ final class VerifyTotp implements VerifiesSecondFactor
         private readonly GeneratesTotpCodes $codes,
         private readonly PendingSecondFactor $pending,
         private readonly SecondFactorEnrolment $enrolment,
+        private readonly CredentialVersion $version,
         private readonly Closure $now,
         private readonly Closure $issuer,
     ) {}
@@ -209,32 +237,9 @@ final class VerifyTotp implements VerifiesSecondFactor
             return null;
         }
 
-        $factor = $this->factorFor($identityId);
+        $secret = $this->secretToShow($identityId);
 
-        if ($factor !== null && $factor->isConfirmed()) {
-            // Re-enrolment is a credential change and is not a Phase 2
-            // operation. The caller sends the person to the code screen.
-            return null;
-        }
-
-        // Task T13: the cross-factor gate (decision 0021 section 6). An account
-        // already protected by a passkey may not gain an authenticator app from
-        // a session that only proved the password. An **unconfirmed** row above
-        // is let through deliberately — finishing a half-done setup is not
-        // adding a factor — but a row that does not exist yet is a new factor and
-        // is gated.
-        if ($factor === null && ! $this->enrolment->permits($identityId)) {
-            return null;
-        }
-
-        $factor ??= $this->create($identityId);
-
-        $secret = $factor->secret;
-
-        if (! is_string($secret) || $secret === '') {
-            // A row this class wrote always has one. An empty value means the
-            // row was hand edited, and showing nothing is better than showing
-            // a secret nobody's app will accept.
+        if ($secret === null) {
             return null;
         }
 
@@ -246,6 +251,78 @@ final class VerifyTotp implements VerifiesSecondFactor
                 ($this->issuer)(),
             ),
         ];
+    }
+
+    /**
+     * The secret this screen may show, under a lock on the identity row, or
+     * null.
+     *
+     * **A whole transaction for a page render**, and that is the point (task T14,
+     * decision 0023 section 7). This method does not only *show* a secret: on the
+     * first call it **inserts** the factor row. Compared without a lock, a pending
+     * session that is stale by an operator reset could win the race and plant a
+     * secret it knows — which the real person is then shown on this very screen
+     * and adds to their authenticator app. So the row is locked, the credential
+     * version is compared under that lock, and only then is the factor row read
+     * or created.
+     *
+     * The enrolment rule is asked here too, for **every** case and not only for a
+     * new row (decision 0023 section 8). Task T13 let an unconfirmed row through
+     * ungated, reading decision 0021 section 6's "may always be finished"
+     * literally; an account that gained a passkey after abandoning a setup could
+     * then have that setup finished by somebody holding only the password.
+     *
+     * @throws SignInUnavailable when the row could not be created, in which case
+     *                           nothing was stored.
+     */
+    private function secretToShow(int $identityId): ?string
+    {
+        try {
+            return $this->landlord()->transaction(function () use ($identityId): ?string {
+                // The identity row first, before any factor row: one lock order
+                // across the whole identity path (decision 0023 section 6).
+                if (! $this->version->matchesPendingLocked($identityId)) {
+                    return null;
+                }
+
+                if (! $this->enrolment->permits($identityId)) {
+                    // The cross-factor gate (decision 0021 section 6). An account
+                    // already protected by a passkey may not gain an
+                    // authenticator app from a session that only proved the
+                    // password.
+                    return null;
+                }
+
+                $factor = $this->factorFor($identityId);
+
+                if ($factor !== null && $factor->isConfirmed()) {
+                    // Re-enrolment is a credential change and is not a Phase 2
+                    // operation. The caller sends the person to the code screen.
+                    return null;
+                }
+
+                $factor ??= $this->create($identityId);
+
+                $secret = $factor->secret;
+
+                // A row this class wrote always has one. An empty value means the
+                // row was hand edited, and showing nothing is better than showing
+                // a secret nobody's app will accept.
+                return is_string($secret) && $secret !== '' ? $secret : null;
+            });
+        } catch (SignInUnavailable $unavailable) {
+            // From create(), which has already reported its diagnosis. The
+            // transaction has rolled back, so nothing was stored.
+            throw $unavailable;
+        } catch (QueryException $exception) {
+            report(DriverDiagnosis::of($exception));
+
+            throw SignInUnavailable::auditFailed();
+        } catch (Throwable $exception) {
+            report($exception);
+
+            throw SignInUnavailable::auditFailed();
+        }
     }
 
     /**
@@ -372,6 +449,22 @@ final class VerifyTotp implements VerifiesSecondFactor
 
         try {
             return $this->landlord()->transaction(function () use ($factor, $step, $enrolling, $now): bool {
+                // The identity row first, before the factor row (decision 0023
+                // section 6), and the version compared under that lock: a
+                // pending session opened before an operator changed this
+                // account's credentials may not confirm or answer a factor.
+                if (! $this->version->matchesPendingLocked($factor->identity_id)) {
+                    return false;
+                }
+
+                // Re-asked under the lock when enrolling, so two sessions cannot
+                // both store a "first" factor of different kinds (decision 0023
+                // section 8). Not asked when signing in: answering a code with a
+                // factor the account already holds is not enrolling anything.
+                if ($enrolling && ! $this->enrolment->permits($factor->identity_id)) {
+                    return false;
+                }
+
                 $values = [
                     'last_step' => $step,
                     'updated_at' => date('Y-m-d H:i:s', $now),
