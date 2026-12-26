@@ -17,6 +17,7 @@ use OpenTibbStack\Core\Access\RouteDeclarationInvalid;
 use OpenTibbStack\Core\Exceptions\AccessDenied;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
 use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
+use OpenTibbStack\Core\Identity\RequirePasskeys;
 use OpenTibbStack\Core\Identity\SignInUnavailable;
 use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
@@ -78,6 +79,16 @@ return Application::configure(basePath: dirname(__DIR__))
             PublicRoute::ALIAS => PublicRoute::class,
             CentralRoute::ALIAS => CentralRoute::class,
             RequirePermission::ALIAS => RequirePermission::class,
+            // Not an access declaration (Phase 2 task T13). The four passkey
+            // routes declare ots.central:pending and carry this alias as well;
+            // RouteDeclarations counts only the three aliases above, so the
+            // route still declares exactly one rule and the pinned route table
+            // still reads ots.central:pending whether passkeys are on or off.
+            // It is deliberately left out of the priority list below, so the
+            // sorter leaves it after the prioritised entries and the host rule
+            // always answers first: a practice host and an installation with
+            // passkeys off must give the same neutral page.
+            RequirePasskeys::ALIAS => RequirePasskeys::class,
         ]);
 
         $middleware->prependToPriorityList(before: StartSession::class, prepend: RequireTenant::class);

@@ -45,6 +45,12 @@ use Throwable;
  * and a correct code that has already been used. The caller is told `false` and
  * nothing else.
  *
+ * Task T13 added a sixth, before any of them: an account that already holds a
+ * **passkey** may not gain an authenticator app from a session that proved only
+ * the password ({@see SecondFactorEnrolment}, decision 0021 section 6). That one
+ * refuses in {@see beginEnrolment()} rather than in an attempt, because there is
+ * no secret to compare against and nothing to equalise the cost of.
+ *
  * Every one of them costs **exactly three** `codeFor()` calls and three
  * `hash_equals()` calls:
  *
@@ -171,6 +177,7 @@ final class VerifyTotp implements VerifiesSecondFactor
         private readonly DatabaseManager $databaseManager,
         private readonly GeneratesTotpCodes $codes,
         private readonly PendingSecondFactor $pending,
+        private readonly SecondFactorEnrolment $enrolment,
         private readonly Closure $now,
         private readonly Closure $issuer,
     ) {}
@@ -207,6 +214,16 @@ final class VerifyTotp implements VerifiesSecondFactor
         if ($factor !== null && $factor->isConfirmed()) {
             // Re-enrolment is a credential change and is not a Phase 2
             // operation. The caller sends the person to the code screen.
+            return null;
+        }
+
+        // Task T13: the cross-factor gate (decision 0021 section 6). An account
+        // already protected by a passkey may not gain an authenticator app from
+        // a session that only proved the password. An **unconfirmed** row above
+        // is let through deliberately — finishing a half-done setup is not
+        // adding a factor — but a row that does not exist yet is a new factor and
+        // is gated.
+        if ($factor === null && ! $this->enrolment->permits($identityId)) {
             return null;
         }
 
@@ -408,7 +425,7 @@ final class VerifyTotp implements VerifiesSecondFactor
      */
     private function marked(): bool
     {
-        $this->pending->markSecondFactorVerified();
+        $this->pending->markSecondFactorVerified(self::SECOND_FACTOR);
 
         return true;
     }

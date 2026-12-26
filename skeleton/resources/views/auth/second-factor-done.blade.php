@@ -30,6 +30,7 @@
         p{margin:0 0 1rem;color:#52525b}
         button{padding:.5rem 1rem;border:0;border-radius:.25rem;background:#27272a;color:#fafafa;font:inherit;
             cursor:pointer}
+        a{color:#52525b}
     </style>
 </head>
 <body>
@@ -39,6 +40,16 @@
         Your code was accepted. Signing in all the way through, and choosing which practice to work
         in, is not available yet. Ask your administrator.
     </p>
+
+    @if ($passkey ?? false)
+        {{--
+            Adding a further factor is permitted now, and only now: this session
+            has passed one (decision 0021 section 6). The link appears only where
+            a ceremony can actually run — passkeys on, and this the canonical
+            central host.
+        --}}
+        <p><a href="{{ route('ots.sign-in.passkey.enrol', absolute: false) }}">Add a passkey</a></p>
+    @endif
 
     <form method="post" action="{{ route('ots.sign-out') }}">
         @csrf

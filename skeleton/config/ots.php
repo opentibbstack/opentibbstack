@@ -71,6 +71,38 @@ return [
     'central_hosts' => env('OTS_CENTRAL_HOSTS'),
 
     /*
+     * Whether passkeys may be used as a second factor (Phase 2 deliverable 5,
+     * decision 0021).
+     *
+     * Off by default, and that default is the important half. WebAuthn only
+     * works in a secure context — https, or localhost — so a development host
+     * served over plain http would otherwise show a button that cannot work, and
+     * an off-by-default feature cannot break an existing deployment on upgrade.
+     *
+     * The value must be a strict boolean. Laravel's env() casts only true,
+     * false, (true), (false), empty and null, so OTS_PASSKEYS=1 would arrive as
+     * the string "1" and be true by accident; that is refused at boot rather
+     * than honoured, because a feature switched on by a typo is not a feature
+     * anybody chose.
+     *
+     * Turning it on has two requirements, both refused at boot if unmet:
+     *
+     *  - the canonical central host — the first entry of `central_hosts` above —
+     *    must not be the tenant domain space, because a passkey relying-party ID
+     *    is matched by domain suffix and a credential registered for the domain
+     *    space would be presentable on every practice subdomain under it;
+     *  - it must be a domain name and not an IP address, because a relying-party
+     *    ID must be a domain string.
+     *
+     * It must also be served over https on port 443: the origin is built as
+     * `https://` plus the canonical host, with no port, and `central_hosts`
+     * refuses an entry that carries one.
+     *
+     * Validated at boot by OpenTibbStack\Core\Identity\PasskeyScope.
+     */
+    'passkeys' => env('OTS_PASSKEYS', false),
+
+    /*
      * The host part of a tenant's own MySQL account.
      *
      * A MySQL account is user@host, and the host says where that account may

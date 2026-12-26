@@ -100,12 +100,20 @@ it('names the central domain the tenant subdomains sit under', function (): void
         ->and(app(CentralDomain::class)->domain)->toBe('ots.test');
 });
 
-it('serves the central side on the central domain alone by default', function (): void {
-    // Phase 2 task T8 made the central host a list. The key exists, is unset in
-    // every environment today, and unset means the tenant domain space alone —
-    // which is exactly what the single central host was before the task.
+it('serves the central side on the central domain alone, which the suite pins', function (): void {
+    // Phase 2 task T8 made the central host a list, and task T13 pinned it:
+    // phpunit.xml sets OTS_CENTRAL_HOSTS to the tenant domain space with
+    // force="true", because PHPUnit's <env> without force only sets a variable
+    // that is not already set and Laravel loads .env immutably — so before the pin
+    // a developer's .env reached the suite and failed fourteen tests whose
+    // assertions are about the canonical host.
+    //
+    // What this test therefore proves is **what the suite is pinned to**, and not
+    // what config/ots.php defaults to. The pinned value produces the same list and
+    // the same canonical host as an unset one, which is the point of pinning that
+    // value rather than another.
     expect(config()->has(CentralHosts::CONFIG_KEY))->toBeTrue()
-        ->and(config(CentralHosts::CONFIG_KEY))->toBeNull()
+        ->and(config(CentralHosts::CONFIG_KEY))->toBe('ots.test')
         ->and(app(CentralHosts::class)->all())->toBe(['ots.test'])
         ->and(app(CentralHosts::class)->canonical())->toBe('ots.test');
 });

@@ -1706,8 +1706,8 @@ Task T9 removed the stock `passwords` broker from `config/auth.php` along with i
 ### What is not built yet
 
 No membership removal, no account-type change, no suspension and no password reset. Time-based
-codes arrived with task T12 — see "The second factor" below — but nothing enforces them yet, and
-passkeys are task T13. Both
+codes arrived with task T12 and passkeys with task T13 — see the two "second factor" sections below —
+but nothing enforces either yet, and nothing signs anybody in. Both
 foreign keys on `identity_tenant` restrict on delete, so nothing can quietly remove the record of
 who had access: what happens to that record when a practice is deleted is a question Phase 8
 answers in writing. Per-tenant suspension is task T15 and adds a column to the membership row
@@ -1927,7 +1927,246 @@ owns enforcement and recovery codes.
 recovery codes are task T14, and no operator command clears a factor. Re-enrolment is refused once
 setup is finished, because changing a credential is not a Phase 2 operation.
 
-**Passkeys are task T13.** Deliverable 5 names them beside time-based codes.
+## The second factor: passkeys
+
+WebAuthn passkeys as a **second** factor, not passwordless sign-in (Phase 2
+deliverable 5, decision 0021, task T13). The password is still the first factor, and an accepted
+ceremony marks the same session mark a code does.
+
+| Route | Declares | What it does |
+| --- | --- | --- |
+| `GET /sign-in/passkey/enrol` | `ots.central:pending` + `ots.passkeys` | the registration ceremony |
+| `POST /sign-in/passkey/enrol` | `ots.central:pending` + `ots.passkeys` | finishes registration |
+| `GET /sign-in/passkey` | `ots.central:pending` + `ots.passkeys` | the sign-in ceremony |
+| `POST /sign-in/passkey` | `ots.central:pending` + `ots.passkeys` | checks one assertion |
+| `GET /sign-in/second-factor` | `ots.central:pending` | where a passed factor lands |
+
+`ots.passkeys` is **not** an access declaration. `RouteDeclarations` counts only the three access
+aliases, so each route still declares exactly one rule and the pinned route table reads
+`ots.central:pending` whether passkeys are on or off. The routes are registered either way: a route
+table that differed per environment could not be pinned, and "the route does not exist here" would be
+a different answer from "the route refuses here".
+
+### Passkeys are off by default
+
+`OTS_PASSKEYS` defaults to false, and the value must be a **strict boolean** or the application
+refuses to boot — Laravel's `env()` casts only `true`, `false`, `(true)`, `(false)`, `empty` and
+`null`, so `OTS_PASSKEYS=1` would arrive as the string `"1"` and be true by accident.
+
+Turning it on has two further boot requirements, both refused by
+`OpenTibbStack\Core\Identity\PasskeyScope` with one sentence naming the key and the variable:
+
+- the **canonical central host** — the first entry of `OTS_CENTRAL_HOSTS` — must not be the tenant
+  domain space. A relying-party ID is matched by domain suffix, so a credential registered for
+  `ots.test` can be presented on every practice subdomain under it, and the central second factor
+  would be reusable on a practice hostname;
+- it must be a domain name, not an IP address. (That one is unreachable today: `CentralHosts`
+  already refuses an IP literal as an entry. It is kept as a fail-closed second lock.)
+
+It must also be served over **https on port 443**. The origin is built as `https://` plus the
+canonical host with no port, and `CentralHosts` refuses an entry carrying one — so an installation
+serving HTTPS on another port cannot use passkeys.
+
+The **test suite pins both** `OTS_CENTRAL_HOSTS` and `OTS_PASSKEYS` in `phpunit.xml`, with
+`force="true"`, so the values a developer sets in `.env` to try passkeys locally never reach the
+tests — without the pin they did, because PHPUnit's `<env>` only sets a variable that is not already
+set and Laravel loads `.env` immutably.
+
+### A secure context is required, which is why local TLS is needed
+
+WebAuthn runs only in a secure context: https, or `localhost`. `http://ots.test` is neither. When
+`navigator.credentials` or `isSecureContext` is unavailable the page says so plainly and the button
+is disabled, rather than failing silently. See "Trying passkeys on a development machine" below.
+
+### The relying party and the origin come from configuration only
+
+The relying-party ID is `CentralHosts::canonical()` and the origin is `https://` plus it, built once
+in the service provider and handed to `OpenTibbStack\Core\Identity\PasskeyCeremonies` as closures.
+Never from `$request->getHost()`, `getSchemeAndHttpHost()`, `X-Forwarded-Host` or any other header
+(`AGENTS.md` rule 17): a Host header an attacker controls is the whole attack the origin check exists
+to stop. The scheme is the literal `https`; there is no legitimate `http` origin for a passkey.
+
+The current host **is** read, for one thing only: whether to *offer* a passkey. Off the canonical
+host a ceremony cannot run, so a passkey-only account is shown a page naming the right address and
+**is not redirected** — the session cookie is host-only, so a redirect between central hosts arrives
+with no pending session and sends somebody who has just typed their password back to the form.
+
+### OTS does not implement WebAuthn
+
+`web-auth/webauthn-lib` does, and exactly one class — `PasskeyCeremonies` — may name it. The
+opposite answer from decision 0020's for RFC 6238, and for the opposite reason: that algorithm is 25
+lines against published test vectors, this one is several hundred lines of parsing attacker-supplied
+binary for which no comparable set of published test vectors was found for this task.
+
+`tests/Architecture/PasskeyLibraryBoundaryTest.php` fails the check command if a second class names
+the library, if any attestation support but the none-only one appears, or if anything from the FIDO
+metadata half of the library is named. It is deliberately strict enough that even a mention in prose
+trips it.
+
+### Ceremony parameters
+
+`attestation: none`, `userVerification: preferred`, `residentKey: discouraged` and
+`excludeCredentials` listing the account's existing credentials. Constants, not configuration: a
+deployment that could change them could lock every enrolled authenticator out at once.
+
+`none` because verifying a real attestation needs a metadata service, a trust store and a process for
+updating it, and the library's own advisory history is concentrated in exactly that code. `preferred`
+because the password is the first factor; requiring user verification would make the passkey a
+two-factor credential on its own and lock out every security key without a PIN. `discouraged` because
+the identity is known from the pending session, so every ceremony supplies `allowCredentials` and a
+discoverable credential consumes a scarce slot on a hardware key for nothing.
+
+The UV flag is **not** required and **not** recorded — there is no column for it.
+
+### The challenge
+
+32 bytes from `random_bytes()`, held in the session with its purpose (`create` or `get`) and the time
+it was issued. **Five minutes**, measured by the server; the browser is told the same figure as its
+`timeout` hint, but that hint is advisory.
+
+Single use, and **consumed before verification** — a challenge left standing after a failed ceremony
+is a challenge somebody can grind signatures against. A challenge issued for one ceremony is refused
+at the other, as an unknown challenge, with no reason reported.
+
+**One challenge per session.** Each page load replaces the previous one, so a second tab invalidates
+the first. That is the deliberate trade: a per-tab store would mean a tab identifier from the client
+deciding which challenge is valid.
+
+### The signature counter
+
+A received counter above the stored one is accepted only from strictly below, by a compare-and-swap
+`UPDATE` whose affected-row count is checked — the database is the arbiter, so two concurrent POSTs
+carrying one assertion cannot both pass.
+
+A received counter of **zero** is accepted only while the stored one is still zero. That is what lets
+always-zero platform authenticators work, Apple and Android passkeys among them, without opening a
+replay window: a credential that has ever reported a non-zero count can never fall back to the zero
+branch.
+
+A stored counter above zero with a received one that is not higher — **zero included** — is a
+regression. It is refused, and it is the one audited refusal in Phase 2. The credential is **not**
+auto-disabled: disabling it would let one replayed assertion lock a real person out of their own key.
+
+`identity_passkey` is not a protected table and there is no narrower MySQL grant until Phase 4, so a
+hand-written `UPDATE` can move the counter backwards. `PasskeyCounterTest` asserts that as a gap.
+
+### What a credential row holds
+
+`credential_id` (`varbinary(1023)`, unique) and `public_key` are **plain**, and `label` is
+**encrypted**. That reads backwards until the reason: a credential id is a random handle that travels
+in the clear in every `allowCredentials` list, a public key is public by construction, and neither can
+produce a signature — but a label is a sentence somebody typed about their own device, and people type
+names. 1023 bytes is the specification's maximum for a credential id; the unique index covers the
+whole value and needs no prefix.
+
+Ten passkeys per identity, enforced in the service rather than the schema, because enrolment is
+reachable from a session that is unthrottled until task T18.
+
+A label is 1 to 64 characters of valid UTF-8 with no control characters, measured with `mb_strlen` so
+a non-Latin script gets the same allowance. A ceremony response is capped at 8 KB.
+
+### Enrolling a factor now needs more than a password
+
+**This changed task T12 as well.** Enrolling any factor — an authenticator app or a passkey — is
+permitted only when the account holds **no confirmed factor of either kind**, or when **this** pending
+session has already passed one (decision 0021 section 6).
+
+Before task T13 each factor guarded only its own kind, so a password holder could add a passkey to an
+account already protected by an authenticator app, or the other way round: a second factor added by
+somebody who only ever proved the first. Both directions are now refused, in one class,
+`OpenTibbStack\Core\Identity\SecondFactorEnrolment`, that both services ask.
+
+An **unconfirmed** authenticator enrolment may always be finished, so an abandoned half-setup does not
+lock an account out of its own.
+
+### A pass belongs to the sign-in that earned it
+
+Starting a new pending session clears the pass, its method and any challenge, and the pass records
+which identity earned it — read back only for that identity, while the session is still inside its
+window.
+
+This closes a hole that was real in merged task T12 code: `Session::regenerate()` keeps the session
+data, so a pass earned by one identity survived into the next sign-in in the same browser. It was
+latent then, because nothing read the mark; it stops being latent the moment the enrolment rule above
+reads it.
+
+### What is audited, and what is not
+
+`identity.passkey_enrolled` when a credential is stored, `identity.passkey_verified` when an
+assertion is accepted, and `identity.passkey_counter_regressed` for the regression above. All three
+name the identity by `subject_id` with `tenant_id` null, carry the context
+`{"second_factor":"passkey"}`, and are written inside the same landlord transaction as the row change
+— so a credential that cannot be audited was not registered, and the session is not marked.
+
+**Showing a ceremony's options is not audited.** Nothing is usable until a response verifies, and an
+entry per page view would append a row every time somebody reloaded.
+
+**Every other refused ceremony writes nothing**, for the reason a refused code writes nothing. The
+regression is the exception because reaching it needs a valid signature over a live single-use
+challenge, which needs the credential's private key — so it is bounded by possession of the key
+rather than by anybody's willingness to guess.
+
+### Where a password lands
+
+| Confirmed authenticator | Passkey | Passkeys usable here | Destination |
+| --- | --- | --- | --- |
+| no | no | no | authenticator enrolment |
+| no | no | yes | authenticator enrolment, passkey offered |
+| yes | no | either | the code screen |
+| no | yes | yes | the passkey screen |
+| no | yes | no | a page saying so — see below |
+| yes | yes | yes | the passkey screen, code screen offered |
+| yes | yes | no | the code screen |
+
+"Usable here" means passkeys are on **and** this is the canonical central host. The decision is
+`OpenTibbStack\Core\Contracts\ChoosesSecondFactor`, in core; the application maps its slugs to routes
+and must refuse an unrecognised one rather than guess.
+
+The two dead ends are told apart deliberately. **Wrong host** is something the person can act on, by
+opening the canonical host, and the page names it. **Unavailable** is not: the installation has
+switched passkeys off while somebody's only factor was a passkey, and nothing they can do from a
+password-only session helps — enrolling an authenticator would need a passed factor, and their only
+factor is the one that is off. That person needs an operator, and task T14 owns the reset.
+
+### Trying passkeys on a development machine
+
+Passkeys cannot work on `http://ots.test`. To try them:
+
+1. Enable SSL in Laragon so it issues a certificate for `*.ots.test`, and trust its root CA in
+   Windows. (`mkcert -install` is the alternative if you already use it.)
+2. Put a dedicated central host **first**, so it becomes canonical, and turn passkeys on. `auth` is
+   already a reserved label, so no practice can hold it:
+   `OTS_CENTRAL_HOSTS=auth.ots.test,ots.test` and `OTS_PASSKEYS=true`.
+3. Browse to `https://auth.ots.test/sign-in`.
+
+Step 2 moves every generated URL onto `auth.ots.test`, because the canonical host is also the host
+the system generates URLs on. `ots.test` stays central and still serves the sign-in screen, so a
+password typed there lands on the wrong-host page rather than on a broken ceremony.
+
+### What is not built
+
+**It is still not enforced.** A practice user with no factor at all reaches the sign-in screen and
+acquires a pending session; the acceptance check "a practice user without MFA cannot reach tenant
+data" is task T14's.
+
+**Nobody is signed in.** There is no `Auth::login()` in task T9, T12 or T13. An accepted ceremony
+marks `ots.second_factor_at`, `ots.second_factor_method` and `ots.second_factor_identity`, and task
+T14 is the task that reads all three plus the pending identity and calls the guard.
+
+**Unthrottled until task T18**, like the code screen.
+
+**No recovery.** An account that loses every factor is locked out: recovery codes and an operator
+reset are task T14, and no command removes a passkey.
+
+**No attestation verification**, by choice, so "only FIPS keys" or "no software authenticators" is not
+a policy this can express.
+
+**No Content-Security-Policy.** There is none in the skeleton today, and task T13 does not add one —
+security headers are a cross-cutting change. What task T13 does is leave nothing in the way: the
+browser code is a static file at `public/js/passkey.js` loaded with a relative path, the ceremony
+options are a non-executable `<script type="application/json">` data block, and there is no inline
+script, no `eval` and no third-party host. A later `script-src 'self'` needs no exception for any of
+it.
 
 ## Access: every route declares one rule
 
@@ -2027,10 +2266,11 @@ visible diff.
 ### What is not wired yet
 
 Nobody is fully signed in: central sign-in now reaches "password verified and second factor
-verified" (task T12) and stops there, because task T14 is the task that calls the guard. The
-handoff token and the tenant picker are tasks T10 and T11, so `ots.can` is still proved on probe
-routes. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no procedural pages
-(Phase 5), no MFA or suspension check on the access path, and no field-level deny (Phase 4). Serving files over HTTP from the local disk is off
+verified" by either factor (tasks T12 and T13) and stops there, because task T14 is the task that
+calls the guard. The handoff token and the tenant picker are tasks T10 and T11, so `ots.can` is
+still proved on probe routes. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no
+procedural pages (Phase 5), no MFA or suspension check on the access path, and no field-level deny
+(Phase 4). Serving files over HTTP from the local disk is off
 (`filesystems.disks.local.serve`): those are framework routes that cannot declare anything, and
 file storage is Phase 7.
 

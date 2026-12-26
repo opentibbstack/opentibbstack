@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Auth\PasskeyController;
 use App\Http\Controllers\Auth\SignInController;
 use App\Http\Controllers\Auth\TotpController;
 use Illuminate\Support\Facades\Route;
@@ -87,4 +88,47 @@ Route::middleware('ots.central:pending')->group(function (): void {
         ->name('ots.sign-in.totp');
     Route::post('/sign-in/totp', [TotpController::class, 'store'])
         ->name('ots.sign-in.totp.attempt');
+
+    /*
+    | Where a passed second factor lands (task T13).
+    |
+    | A GET and not a rendered POST response, because a passkey ceremony answers
+    | JSON — only JavaScript can submit one — so the page has somewhere to send
+    | the browser afterwards. It declares ots.central:pending and not
+    | ots.passkeys: both factors end here, and the authenticator route renders the
+    | same view in place for the reason task T12 gives.
+    */
+    Route::get('/sign-in/second-factor', [SignInController::class, 'secondFactor'])
+        ->name('ots.sign-in.second-factor');
+});
+
+/*
+| Passkeys as a second factor (Phase 2 deliverable 5, decision 0021, task T13).
+|
+| The same ots.central:pending declaration as the authenticator routes above,
+| plus ots.passkeys, which is not an access declaration: it answers the neutral
+| not-found page when `ots.passkeys` is off. The routes are registered either way,
+| so the pinned route table is the same in every environment and "the route does
+| not exist here" is never a different answer from "the route refuses here".
+|
+| Each GET embeds its ceremony options in the page as a non-executable JSON data
+| block, rather than handing them out from a separate endpoint. That halves the
+| route count, removes two CSRF-protected POSTs whose only job is to mint a
+| challenge, and binds the challenge to the page the person is looking at: a
+| stale tab cannot mint a fresh one without a fresh page load.
+|
+| Each POST takes JSON, because only JavaScript can produce an authenticator
+| response, and answers JSON. A refused ceremony answers one sentence with the
+| same bytes whatever the cause.
+*/
+
+Route::middleware(['ots.central:pending', 'ots.passkeys'])->group(function (): void {
+    Route::get('/sign-in/passkey/enrol', [PasskeyController::class, 'showEnrolment'])
+        ->name('ots.sign-in.passkey.enrol');
+    Route::post('/sign-in/passkey/enrol', [PasskeyController::class, 'storeEnrolment'])
+        ->name('ots.sign-in.passkey.enrol.attempt');
+    Route::get('/sign-in/passkey', [PasskeyController::class, 'show'])
+        ->name('ots.sign-in.passkey');
+    Route::post('/sign-in/passkey', [PasskeyController::class, 'store'])
+        ->name('ots.sign-in.passkey.attempt');
 });

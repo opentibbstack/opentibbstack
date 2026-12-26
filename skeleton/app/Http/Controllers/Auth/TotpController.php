@@ -9,6 +9,7 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
 use OpenTibbStack\Core\Contracts\VerifiesSecondFactor;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
@@ -83,62 +84,114 @@ final class TotpController extends Controller
     /**
      * The enrolment screen: the secret, once.
      */
-    public function showEnrolment(VerifiesSecondFactor $factor): Response|RedirectResponse
-    {
+    public function showEnrolment(
+        VerifiesSecondFactor $factor,
+        ChoosesSecondFactor $landing,
+    ): Response|RedirectResponse {
         $enrolment = $factor->beginEnrolment();
 
         if ($enrolment === null) {
-            // Already confirmed. Re-enrolment is a credential change and is not
-            // a Phase 2 operation.
-            return redirect()->route('ots.sign-in.totp');
+            // Three causes and one answer: already confirmed, so re-enrolment
+            // would be a credential change; or this session may not enrol at all
+            // (decision 0021 section 6), which is what an account already holding
+            // a passkey hits.
+            //
+            // Task T13 sends them to the landing decision and **not** to
+            // `ots.sign-in.totp`, which is the redirect loop the enrolment rule
+            // would otherwise have introduced: a passkey-only account bounced
+            // from the enrol screen to the code screen, where `isEnrolled()` is
+            // false, and straight back again.
+            return $this->elsewhere($landing);
         }
 
-        return $this->enrolmentPage($enrolment, refusal: null, status: SymfonyResponse::HTTP_OK);
+        return $this->enrolmentPage(
+            $enrolment,
+            refusal: null,
+            status: SymfonyResponse::HTTP_OK,
+            passkey: $landing->offersPasskeyEnrolment(),
+        );
     }
 
     /**
      * One enrolment attempt.
      */
-    public function storeEnrolment(Request $request, VerifiesSecondFactor $factor): Response|RedirectResponse|View
-    {
+    public function storeEnrolment(
+        Request $request,
+        VerifiesSecondFactor $factor,
+        ChoosesSecondFactor $landing,
+    ): Response|RedirectResponse|View {
         if ($factor->confirmEnrolment($this->code($request))) {
-            return view('auth.second-factor-done');
+            return view('auth.second-factor-done', ['passkey' => $landing->offersPasskeyEnrolment()]);
         }
 
         $enrolment = $factor->beginEnrolment();
 
         if ($enrolment === null) {
-            // Confirmed between the GET and the POST, or confirmed already: the
-            // refusal above and this redirect are the same answer to the person,
-            // which is that this screen has nothing left to do.
-            return redirect()->route('ots.sign-in.totp');
+            // Confirmed between the GET and the POST, confirmed already, or not
+            // permitted at all: the refusal above and this are the same answer to
+            // the person, which is that this screen has nothing left to do.
+            return $this->elsewhere($landing);
         }
 
-        return $this->enrolmentPage($enrolment, self::REFUSAL, self::REFUSAL_STATUS);
+        return $this->enrolmentPage(
+            $enrolment,
+            self::REFUSAL,
+            self::REFUSAL_STATUS,
+            passkey: $landing->offersPasskeyEnrolment(),
+        );
     }
 
     /**
      * The code screen.
      */
-    public function show(VerifiesSecondFactor $factor): View|RedirectResponse
+    public function show(VerifiesSecondFactor $factor, ChoosesSecondFactor $landing): View|RedirectResponse
     {
         if (! $factor->isEnrolled()) {
             return redirect()->route('ots.sign-in.totp.enrol');
         }
 
-        return view('auth.totp');
+        return view('auth.totp', ['passkey' => $landing->offersPasskey()]);
     }
 
     /**
      * One code.
      */
-    public function store(Request $request, VerifiesSecondFactor $factor): View|Response
+    public function store(Request $request, VerifiesSecondFactor $factor, ChoosesSecondFactor $landing): View|Response
     {
         if ($factor->verify($this->code($request))) {
-            return view('auth.second-factor-done');
+            return view('auth.second-factor-done', ['passkey' => $landing->offersPasskeyEnrolment()]);
         }
 
-        return response()->view('auth.totp', ['refusal' => self::REFUSAL], self::REFUSAL_STATUS);
+        return response()->view('auth.totp', [
+            'refusal' => self::REFUSAL,
+            'passkey' => $landing->offersPasskey(),
+        ], self::REFUSAL_STATUS);
+    }
+
+    /**
+     * Send the person wherever their account can actually go.
+     *
+     * The landing decision is core's, and the one thing this must never do is
+     * bounce back to a screen that will bounce them here again.
+     */
+    private function elsewhere(ChoosesSecondFactor $landing): RedirectResponse|Response
+    {
+        return match ($landing->destination()) {
+            ChoosesSecondFactor::DESTINATION_TOTP => redirect()->route('ots.sign-in.totp'),
+            ChoosesSecondFactor::DESTINATION_PASSKEY => redirect()->route('ots.sign-in.passkey'),
+            ChoosesSecondFactor::DESTINATION_WRONG_HOST => response()->view('auth.passkey-wrong-host', [
+                'canonical' => $landing->canonicalHost(),
+                'totp' => $landing->offersTotp(),
+            ]),
+            ChoosesSecondFactor::DESTINATION_UNAVAILABLE => response()->view('auth.second-factor-unavailable'),
+            // Including DESTINATION_ENROL_TOTP, which is where this method is
+            // called from: answering it with a redirect to the enrol screen is
+            // exactly the loop. It cannot happen — core answers that slug only
+            // when nothing is enrolled, and then `beginEnrolment()` would not have
+            // been null — and if it ever does, the sign-in screen is the one
+            // answer that is always safe.
+            default => redirect()->route('ots.sign-in'),
+        };
     }
 
     /**
@@ -146,10 +199,11 @@ final class TotpController extends Controller
      *
      * @param  array{secret: string, uri: string}  $enrolment
      */
-    private function enrolmentPage(array $enrolment, ?string $refusal, int $status): Response
+    private function enrolmentPage(array $enrolment, ?string $refusal, int $status, bool $passkey = false): Response
     {
         return response()
             ->view('auth.totp-enrol', [
+                'passkey' => $passkey,
                 'secret' => $enrolment['secret'],
                 // Groups of four, which is how a person reads 32 characters off
                 // a screen without losing their place. Formatting, done here

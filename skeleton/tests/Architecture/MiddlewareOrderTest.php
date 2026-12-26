@@ -9,6 +9,7 @@ use Illuminate\Routing\Router;
 use Illuminate\Session\Middleware\StartSession;
 use OpenTibbStack\Core\Access\CentralRoute;
 use OpenTibbStack\Core\Access\RequirePermission;
+use OpenTibbStack\Core\Identity\RequirePasskeys;
 use Tests\TestCase;
 
 /*
@@ -158,6 +159,38 @@ it('runs the host rule before the CSRF check on the real sign-in route', functio
     'ots.sign-in.totp.enrol.attempt',
     'ots.sign-in.totp',
     'ots.sign-in.totp.attempt',
+    // Passkeys (task T13). The reason matters more here than anywhere: these
+    // routes also carry `ots.passkeys`, which answers the neutral not-found page
+    // when passkeys are off, and it must never answer before the host rule — a
+    // practice subdomain and an installation with passkeys off have to give the
+    // same bytes. `ots.passkeys` is deliberately absent from the priority list,
+    // so the sorter leaves it after everything prioritised.
+    'ots.sign-in.second-factor',
+    'ots.sign-in.passkey.enrol',
+    'ots.sign-in.passkey.enrol.attempt',
+    'ots.sign-in.passkey',
+    'ots.sign-in.passkey.attempt',
+]);
+
+it('runs the host rule before the passkey availability check', function (string $name): void {
+    // Not an ordering preference: if `ots.passkeys` answered first, an
+    // installation with passkeys off would give its neutral page on a practice
+    // subdomain *before* the host rule did, which is the same bytes today and a
+    // different code path — and any later change to either page would turn that
+    // into an oracle for whether a subdomain belongs to the platform.
+    $middleware = t9RouteMiddleware($name);
+
+    $central = t9IndexOf($middleware, CentralRoute::class);
+    $passkeys = t9IndexOf($middleware, RequirePasskeys::class);
+
+    expect($central)->toBeGreaterThan(-1)
+        ->and($passkeys)->toBeGreaterThan(-1)
+        ->and($central)->toBeLessThan($passkeys);
+})->with([
+    'ots.sign-in.passkey.enrol',
+    'ots.sign-in.passkey.enrol.attempt',
+    'ots.sign-in.passkey',
+    'ots.sign-in.passkey.attempt',
 ]);
 
 it('still runs the CSRF check on both sign-in POSTs', function (string $name): void {
