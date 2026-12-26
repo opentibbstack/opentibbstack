@@ -44,6 +44,19 @@ it('sends an enrolled account to the passkey screen after its password', functio
         // The one credential is offered, because the identity is known from the
         // session and a discoverable credential buys nothing here.
         ->assertSee('"allowCredentials"', escape: false)
+        // Every sentence the browser half can render, and the button's second
+        // label, are server constants on data attributes — the same three the
+        // enrolment screen carries, because both ceremonies behave identically on
+        // a browser-side failure and on a refused POST. The suite cannot run
+        // JavaScript, so what is provable here is that the exact texts are in the
+        // page.
+        ->assertSee('data-refusal="That passkey was not accepted. Try again."', escape: false)
+        ->assertSee(
+            'data-browser-failure="Your browser did not finish the passkey step. Check that the address bar '
+            .'shows a secure connection, then try again."',
+            escape: false,
+        )
+        ->assertSee('data-retry="Try again"', escape: false)
         ->assertDontSee('example.invalid')
         ->assertDontSee('practice', escape: false);
 

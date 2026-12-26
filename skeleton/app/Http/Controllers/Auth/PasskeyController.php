@@ -62,6 +62,29 @@ final class PasskeyController extends Controller
     public const int REFUSAL_STATUS = SymfonyResponse::HTTP_UNPROCESSABLE_ENTITY;
 
     /**
+     * What the page says when the browser itself did not finish the ceremony.
+     *
+     * A certificate error, a cancelled prompt, a timeout and every other
+     * browser-side failure end here. Nothing was sent to the server on that path
+     * and the challenge is still unused, so saying a passkey "was not accepted"
+     * would name a refusal that never happened. One sentence for every cause, for
+     * `self::REFUSAL`'s reason, and it carries no error name and no error message:
+     * a browser error string is the one place a ceremony leaks an origin.
+     */
+    public const string BROWSER_FAILURE = 'Your browser did not finish the passkey step. Check that the address '
+        .'bar shows a secure connection, then try again.';
+
+    /**
+     * What the button says once a POST was attempted and was not accepted.
+     *
+     * The server consumes a challenge before it verifies anything, so the options
+     * in the page are spent and the next click must reload the page to be issued
+     * a fresh one. The label changes because the button no longer does what it
+     * did: it starts again rather than retrying a ceremony.
+     */
+    public const string RETRY = 'Try again';
+
+    /**
      * What the page says when the browser cannot run a ceremony at all.
      *
      * A secure context is required — https, or localhost — and a named host over
@@ -89,6 +112,8 @@ final class PasskeyController extends Controller
         return view('auth.passkey-enrol', [
             'options' => $options,
             'refusal' => self::REFUSAL,
+            'browserFailure' => self::BROWSER_FAILURE,
+            'retry' => self::RETRY,
             'unsupported' => self::UNSUPPORTED,
         ]);
     }
@@ -118,6 +143,8 @@ final class PasskeyController extends Controller
         return view('auth.passkey', [
             'options' => $options,
             'refusal' => self::REFUSAL,
+            'browserFailure' => self::BROWSER_FAILURE,
+            'retry' => self::RETRY,
             'unsupported' => self::UNSUPPORTED,
             'totp' => $landing->offersTotp(),
         ]);

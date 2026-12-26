@@ -55,6 +55,17 @@ it('issues a create challenge and puts the options in the page as data', functio
         ->assertSee('"attestation":"none"', escape: false)
         ->assertSee('"userVerification":"preferred"', escape: false)
         ->assertSee('"residentKey":"discouraged"', escape: false)
+        // Every sentence the browser half can render, and the button's second
+        // label, are server constants on data attributes. The suite cannot run
+        // JavaScript, so what is provable here is that the exact texts are in the
+        // page and the script has none of its own to fall back on.
+        ->assertSee('data-refusal="That passkey was not accepted. Try again."', escape: false)
+        ->assertSee(
+            'data-browser-failure="Your browser did not finish the passkey step. Check that the address bar '
+            .'shows a secure connection, then try again."',
+            escape: false,
+        )
+        ->assertSee('data-retry="Try again"', escape: false)
         // It names no practice, no account and no address.
         ->assertDontSee('example.invalid')
         ->assertDontSee('practice', escape: false);
