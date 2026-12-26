@@ -39,6 +39,7 @@ use OpenTibbStack\Core\Access\RouteDeclarations;
 use OpenTibbStack\Core\Access\TenantKey;
 use OpenTibbStack\Core\Access\TenantMembership;
 use OpenTibbStack\Core\Access\TenantPermissions;
+use OpenTibbStack\Core\Audit\ActingIdentity;
 use OpenTibbStack\Core\Audit\ActorResolver;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\OsUser;
@@ -56,6 +57,7 @@ use OpenTibbStack\Core\Console\SetTenantStateCommand;
 use OpenTibbStack\Core\Console\TenantOrphansCommand;
 use OpenTibbStack\Core\Console\TenantStatusCommand;
 use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
+use OpenTibbStack\Core\Contracts\CompletesSignIn;
 use OpenTibbStack\Core\Contracts\PermissionRegistry;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\VerifiesPasskeys;
@@ -67,6 +69,7 @@ use OpenTibbStack\Core\Database\StatementRule;
 use OpenTibbStack\Core\Encryption\Totp;
 use OpenTibbStack\Core\Identity\DummyCredential;
 use OpenTibbStack\Core\Identity\GeneratesTotpCodes;
+use OpenTibbStack\Core\Identity\MaySignIn;
 use OpenTibbStack\Core\Identity\PasskeyCeremonies;
 use OpenTibbStack\Core\Identity\PasskeyScope;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
@@ -74,6 +77,7 @@ use OpenTibbStack\Core\Identity\RequirePasskeys;
 use OpenTibbStack\Core\Identity\SecondFactorEnrolment;
 use OpenTibbStack\Core\Identity\SecondFactorLanding;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
+use OpenTibbStack\Core\Identity\SignInSession;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
 use OpenTibbStack\Core\Identity\VerifyPasskey;
 use OpenTibbStack\Core\Identity\VerifyTotp;
@@ -143,19 +147,47 @@ final class CoreServiceProvider extends ServiceProvider
      * because the tolerant write that ots:migrate-landlord needs is not on the
      * contract (see AuditLog).
      *
-     * Three things are resolved here rather than by a caller, because a caller
+     * Four things are resolved here rather than by a caller, because a caller
      * that could choose them could get them wrong (AGENTS.md rule 17): the
      * operating-system account behind a console command, whether this process
-     * is a console one at all, and the address a request came from. The IP is
-     * read inside the closure, per entry, so one singleton serves every request
-     * in a long-running worker.
+     * is a console one at all, who is signed in, and the address a request came
+     * from. The IP is read inside the closure, per entry, so one singleton
+     * serves every request in a long-running worker.
+     *
+     * ## The signed-in id, and why it is a closure over SignInSession
+     *
+     * Reading it means asking Laravel's guard, and decision 0022 section 1 lets
+     * exactly one class do that. So this closure names
+     * {@see SignInSession} and not the guard, the `auth()` helper or the `auth`
+     * binding — naming any of those here would put this provider in the scan
+     * `skeleton/tests/Architecture/GuardCallBoundaryTest.php` runs and turn the
+     * one-file allow-list into a two-file one.
+     *
+     * It is also what keeps the three singletons from forming a construction
+     * cycle. `AuditLog` holds `ActorResolver`, `ActorResolver` would otherwise
+     * hold `SignInSession`, and `SignInSession` holds `WritesAudit`, which is
+     * `AuditLog`. The closure is invoked at write time and never while anything
+     * is being constructed, so whichever of the two is resolved first finishes
+     * building before the other is asked for:
+     *
+     *  - resolve `WritesAudit` first and `AuditLog`, `ActorResolver` and
+     *    `ActingIdentity` are built with no reference to `SignInSession` at all;
+     *  - resolve `SignInSession` first and its `WritesAudit` dependency builds
+     *    the three above, again without the closure running.
+     *
+     * `ActingIdentity` is a singleton with no dependencies of its own, which is
+     * what lets the resolver and the sign-in path hold the same one.
      */
     private function registerAuditLog(): void
     {
+        $this->app->singleton(ActingIdentity::class);
+
         $this->app->singleton(AuditLog::class, static fn (Application $app): AuditLog => new AuditLog(
             new ActorResolver(
                 OsUser::forThisMachine(),
                 static fn (): bool => $app->runningInConsole(),
+                $app->make(ActingIdentity::class),
+                static fn (): ?int => $app->make(SignInSession::class)->signedInIdentityId(),
             ),
             static function () use ($app): ?string {
                 // A console command comes from no address. Resolving the
@@ -285,6 +317,8 @@ final class CoreServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(MaySignIn::class);
+
         $this->app->singleton(
             VerifyCredentials::class,
             static fn (Application $app): VerifyCredentials => new VerifyCredentials(
@@ -292,6 +326,8 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(HashManager::class),
                 $app->make(DummyCredential::class),
                 $app->make(PendingSecondFactor::class),
+                $app->make(MaySignIn::class),
+                $app->make(SignInSession::class),
             ),
         );
 
@@ -304,6 +340,8 @@ final class CoreServiceProvider extends ServiceProvider
         );
 
         $this->registerSecondFactor();
+
+        $this->registerSignIn();
     }
 
     /**
@@ -433,6 +471,37 @@ final class CoreServiceProvider extends ServiceProvider
         $this->app->singleton(
             ChoosesSecondFactor::class,
             static fn (Application $app): ChoosesSecondFactor => $app->make(SecondFactorLanding::class),
+        );
+    }
+
+    /**
+     * The last step of central sign-in (Phase 2 deliverable 5, decision 0022,
+     * task T14).
+     *
+     * {@see SignInSession} takes no guard, no authentication factory and no
+     * session: it reaches the guard through the `Auth` facade, which is the one
+     * place in OTS allowed to, and a constructor parameter would have made this
+     * provider name the guard to fill it (decision 0022 section 1).
+     */
+    private function registerSignIn(): void
+    {
+        $this->app->singleton(
+            SignInSession::class,
+            static fn (Application $app): SignInSession => new SignInSession(
+                $app->make(WritesAudit::class),
+                $app->make(PendingSecondFactor::class),
+                $app->make(SecondFactorEnrolment::class),
+                $app->make(MaySignIn::class),
+                $app->make(ActingIdentity::class),
+            ),
+        );
+
+        // Through the contract as well, because that is the only name an
+        // application may use (decision 0014 section 2) and the one the sign-in
+        // controller type-hints.
+        $this->app->singleton(
+            CompletesSignIn::class,
+            static fn (Application $app): CompletesSignIn => $app->make(SignInSession::class),
         );
     }
 

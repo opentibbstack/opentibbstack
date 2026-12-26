@@ -9,8 +9,8 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\Auth;
 use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
+use OpenTibbStack\Core\Contracts\CompletesSignIn;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
@@ -20,8 +20,14 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
  * Deliberately thin. Everything that decides anything — which account types may
  * sign in, how long a refusal takes, what is audited, what the session is left
  * holding — is behind `OpenTibbStack\Core\Contracts\VerifiesCredentials`, in
- * core, on the server. This class renders two pages and coerces the request
- * body.
+ * core, on the server. This class renders pages, coerces the request body and
+ * maps a server-chosen destination to a route of its own.
+ *
+ * It does not call Laravel's guard anywhere, and may not: decision 0022 section
+ * 1 gives that to `OpenTibbStack\Core\Identity\SignInSession` alone, and
+ * `tests/Architecture/GuardCallBoundaryTest.php` fails the check command if a
+ * second file names it. Task T9 cleared the guard here on a fresh attempt; task
+ * T14 moved that behind `signOut()` on the contract, where it is audited.
  *
  * It names the contract and not the implementation, because an app layer may
  * depend on `CorePublic` and never on `CoreInternal` (decision 0014 section 4).
@@ -92,6 +98,15 @@ final class SignInController extends Controller
      * signed-in browser is an ordinary anonymous attempt: it costs the same one
      * hash, it answers the same way, and a wrong password does not leave the
      * previous session standing.
+     *
+     * Through `signOut()` from task T14, rather than by clearing the guard and
+     * the session here: this controller may not call the guard (decision 0022
+     * section 1), and the end of a signed-in session is audited like any other.
+     * It is guarded by "is anybody signed in" and not called unconditionally,
+     * because a sign-out entry on every attempt would be an unauthenticated POST
+     * appending to an append-only table — the growth path the refused-attempt
+     * decision is about. A previous *pending* session needs nothing here:
+     * beginning a new one rotates the session id and forgets the old pass.
      */
     public function store(
         Request $request,
@@ -99,10 +114,7 @@ final class SignInController extends Controller
         ChoosesSecondFactor $landing,
     ): RedirectResponse|Response {
         if ($request->user() !== null) {
-            Auth::logout();
-
-            $request->session()->invalidate();
-            $request->session()->regenerateToken();
+            $credentials->signOut();
         }
 
         // Coerced, not validated: `email[]=x` arrives as an array, and a
@@ -151,6 +163,55 @@ final class SignInController extends Controller
     public function secondFactor(): View
     {
         return view('auth.second-factor-done');
+    }
+
+    /**
+     * Finish signing in (Phase 2 deliverable 5, decision 0022, task T14).
+     *
+     * A POST, because it changes what this browser is: a GET that signed
+     * somebody in could be triggered from an `<img>` tag, exactly as a GET
+     * sign-out could.
+     *
+     * It declares `ots.central:pending` like every other second-factor route,
+     * and that is what makes the page before it reachable: enrolling a further
+     * factor is permitted only from a pending session that has already passed
+     * one (decision 0021 section 6), and those screens are `pending` too. Signing
+     * somebody in the instant a factor passed would have made "add a passkey"
+     * unreachable for the one session allowed to use it.
+     *
+     * A refusal ends the attempt rather than leaving it standing. Everything
+     * `complete()` refuses on — a password taken away, a factor removed, an
+     * account type that may not sign in — leaves a *pass* in the session, and a
+     * pass is what decision 0021 section 6 permits enrolling a further factor
+     * on. There is nothing to say on the way out: the sign-in screen is the same
+     * answer a stranger gets.
+     */
+    public function continueSignIn(CompletesSignIn $signIn, VerifiesCredentials $credentials): RedirectResponse
+    {
+        if (! $signIn->complete()) {
+            $credentials->signOut();
+
+            return redirect()->route('ots.sign-in');
+        }
+
+        return redirect()->route('ots.account');
+    }
+
+    /**
+     * Where a signed-in person lands (task T14).
+     *
+     * The first route in OTS to declare the bare `ots.central`, which is the
+     * enforcement proof as much as the page is: the mode has existed since task
+     * T7 and asked for an identity that nothing created until now.
+     *
+     * Deliberately minimal. Choosing a practice is the tenant picker
+     * (deliverable 4, task T11) and the handoff to a practice subdomain is task
+     * T10, so this names no practice (decision 0015), no address and no account
+     * type.
+     */
+    public function account(): View
+    {
+        return view('auth.account');
     }
 
     /**

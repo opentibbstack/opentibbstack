@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Identity\PasskeyFactor;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
+use OpenTibbStack\Core\Identity\SignInSession;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
 use OpenTibbStack\Core\Identity\VerifyPasskey;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
@@ -99,7 +100,7 @@ it('refuses a regression and audits it, after the signature has verified', funct
     // and the password are the fixture's own, and spelling them out is what makes
     // "one regression entry and nothing else" a real claim.
     expect(array_map(static fn (AuditEntry $entry): string => (string) $entry->action, $entries))->toBe([
-        VerifyCredentials::AUDIT_ACTION_SIGNED_OUT,
+        SignInSession::AUDIT_ACTION_SIGNED_OUT,
         VerifyCredentials::AUDIT_ACTION_VERIFIED,
         VerifyPasskey::AUDIT_ACTION_COUNTER_REGRESSED,
     ]);

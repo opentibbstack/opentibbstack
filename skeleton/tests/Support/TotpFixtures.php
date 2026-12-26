@@ -142,4 +142,26 @@ trait TotpFixtures
 
         return [$identity, $secret];
     }
+
+    /**
+     * An identity signed in all the way through (task T14).
+     *
+     * The enrolment above already marks the session as having passed a factor,
+     * which is exactly the state the Continue step acts on, so this is the
+     * shortest honest route to a signed-in browser: every request is the real
+     * one, and the guard is called by the only class allowed to call it.
+     *
+     * @return array{0: Identity, 1: string} The identity and its secret, so a
+     *                                       caller can sign in again later.
+     */
+    protected function totpSignedIn(
+        string $local = 'totp',
+        AccountType $type = AccountType::PracticeUser,
+    ): array {
+        [$identity, $secret] = $this->totpEnrolled($local, $type);
+
+        $this->post(self::HOST.'/sign-in/continue');
+
+        return [$identity, $secret];
+    }
 }

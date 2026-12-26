@@ -29,14 +29,21 @@ use OpenTibbStack\Core\Models\Landlord\Identity;
  *
  * ## Nobody is signed in, and that is the enforcement
  *
- * This class does **not** call Laravel's guard. There is no `Auth::login()`
- * anywhere in tasks T9 or T12, so `$request->user()` stays null for a person
- * whose password has just been accepted and whose code has just been checked,
- * and every refusal task T7 built still holds unchanged: `ots.central`
- * redirects them back to the sign-in screen and `ots.can` answers the neutral
- * page. The only routes that read the state below are the second-factor screens,
- * which declare `ots.central:pending` and are served to a pending session and to
- * nobody else.
+ * This class does **not** call Laravel's guard. `$request->user()` stays null
+ * for a person whose password has just been accepted and whose code has just
+ * been checked, and every refusal task T7 built still holds unchanged:
+ * `ots.central` redirects them back to the sign-in screen and `ots.can` answers
+ * the neutral page. The only routes that read the state below are the
+ * second-factor screens, which declare `ots.central:pending` and are served to a
+ * pending session and to nobody else.
+ *
+ * Task T14 ships the one class that may call the guard,
+ * {@see SignInSession}, and it calls it only when somebody asks to finish —
+ * which is why a passed factor still leaves this state standing, and why
+ * {@see completed()} rather than `markSecondFactorVerified()` is what ends it.
+ * Decision 0022 section 1 and
+ * `skeleton/tests/Architecture/GuardCallBoundaryTest.php` keep that to one
+ * class.
  *
  * The alternative — signing somebody in and then adding a check that refuses
  * every screen until MFA is verified — was rejected: the window between the two
@@ -143,15 +150,68 @@ final class PendingSecondFactor
     public const string PASSKEY_CHALLENGE_AT_KEY = 'ots.passkey_challenge_at';
 
     /**
+     * When the factor that opened this **signed-in** session was passed, as a
+     * Unix timestamp (task T14).
+     *
+     * A different key from {@see SECOND_FACTOR_KEY} and not a renaming of it.
+     * That one means "this pending session has passed a factor" and is read
+     * through the identity binding decision 0021 section 6 put on it, which
+     * requires a pending session; once {@see completed()} has run there is no
+     * pending session to bind to, and a reader that bypassed the binding to get
+     * at the value would be a second way to read a pass. Two keys, two meanings.
+     *
+     * Kept across the sign-in because task T17 needs it for re-authentication
+     * and the Phase 4 security dashboard needs it for "which factor answered".
+     */
+    public const string FACTOR_AT_KEY = 'ots.factor_at';
+
+    /**
+     * Which factor opened this signed-in session (task T14).
+     */
+    public const string FACTOR_METHOD_KEY = 'ots.factor_method';
+
+    /**
      * Everything a new pending session throws away (decision 0021 section 6).
      *
      * Not the identity and not the password time: `begin()` writes those. These
      * are the keys that belong to a *previous* sign-in and must not survive into
      * the next one.
      *
+     * The two signed-in keys are in the list for the same reason as the pass
+     * itself: a browser that completed one sign-in and then typed another
+     * account's password must not carry the first sign-in's factor facts into
+     * the second.
+     *
      * @var list<string>
      */
     private const array CLEARED_ON_BEGIN = [
+        self::SECOND_FACTOR_KEY,
+        self::SECOND_FACTOR_METHOD_KEY,
+        self::SECOND_FACTOR_IDENTITY_KEY,
+        self::PASSKEY_CHALLENGE_KEY,
+        self::PASSKEY_CHALLENGE_PURPOSE_KEY,
+        self::PASSKEY_CHALLENGE_AT_KEY,
+        self::FACTOR_AT_KEY,
+        self::FACTOR_METHOD_KEY,
+    ];
+
+    /**
+     * Everything a completed sign-in throws away (task T14).
+     *
+     * The whole pending state: the identity, the password time, the pass and
+     * any challenge. What is kept is copied out first, under the two keys above.
+     *
+     * Clearing the identity and the password time is what makes the pending
+     * screens refuse from here on — `ots.central:pending` reads
+     * {@see isPending()}, which is false without them — so a signed-in person
+     * cannot reach the code screen, the passkey screens or the Continue POST
+     * again, and gets the same redirect a stranger gets.
+     *
+     * @var list<string>
+     */
+    private const array CLEARED_ON_COMPLETE = [
+        self::IDENTITY_KEY,
+        self::SINCE_KEY,
         self::SECOND_FACTOR_KEY,
         self::SECOND_FACTOR_METHOD_KEY,
         self::SECOND_FACTOR_IDENTITY_KEY,
@@ -439,6 +499,72 @@ final class PendingSecondFactor
         }
 
         return ($this->session)()->get(self::SECOND_FACTOR_IDENTITY_KEY) === $identityId;
+    }
+
+    /**
+     * Turn a pending session into a signed-in one's record of how it was opened
+     * (task T14).
+     *
+     * Called by {@see SignInSession} after the guard, and by nothing else.
+     *
+     * The two facts worth keeping — when the factor was passed and which one it
+     * was — are read through the ordinary readers **before** anything is
+     * forgotten, so the identity binding of decision 0021 section 6 is applied
+     * one last time: a pass that would not have been returned to a caller is not
+     * carried into the signed-in session either. They are then written under
+     * {@see FACTOR_AT_KEY} and {@see FACTOR_METHOD_KEY}, and the whole pending
+     * state goes.
+     *
+     * The session id is **not** rotated here. `SessionGuard::login()` has
+     * already done it — `updateSession()` calls `regenerate(true)`, which
+     * destroys the stored record, mints a new id and replaces the CSRF token
+     * while keeping the session data — so this is the third rotation of one
+     * sign-in and a fourth would buy nothing. Keeping the data is why the keys
+     * below still have to be forgotten by hand: `regenerate()` is not
+     * `invalidate()`.
+     */
+    public function completed(): void
+    {
+        $session = ($this->session)();
+
+        $at = $this->secondFactorVerifiedAt();
+        $method = $this->secondFactorMethod();
+
+        foreach (self::CLEARED_ON_COMPLETE as $key) {
+            $session->forget($key);
+        }
+
+        if ($at !== null) {
+            $session->put(self::FACTOR_AT_KEY, $at);
+        }
+
+        if ($method !== null) {
+            $session->put(self::FACTOR_METHOD_KEY, $method);
+        }
+    }
+
+    /**
+     * When the factor that opened this signed-in session was passed, or null.
+     *
+     * No binding and no window: this session is not pending any more, and the
+     * value is a fact about how it was opened rather than a capability. Task
+     * T17 is what decides how old is too old for a sensitive action.
+     */
+    public function factorPassedAt(): ?int
+    {
+        $value = ($this->session)()->get(self::FACTOR_AT_KEY);
+
+        return is_int($value) ? $value : null;
+    }
+
+    /**
+     * Which factor opened this signed-in session, or null.
+     */
+    public function factorMethod(): ?string
+    {
+        $value = ($this->session)()->get(self::FACTOR_METHOD_KEY);
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     /**

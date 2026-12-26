@@ -7,9 +7,11 @@ use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Enums\AccountType;
+use OpenTibbStack\Core\Enums\ActorType;
 use OpenTibbStack\Core\Identity\CreateIdentity;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
+use OpenTibbStack\Core\Identity\SignInSession;
 use OpenTibbStack\Core\Identity\SignInUnavailable;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
@@ -210,9 +212,19 @@ it('signs out, clears the pending state and audits it', function (): void {
     $entries = t9SignInEntries($baseline);
 
     expect($entries)->toHaveCount(1)
-        ->and($entries[0]->action)->toBe(VerifyCredentials::AUDIT_ACTION_SIGNED_OUT)
+        ->and($entries[0]->action)->toBe(SignInSession::AUDIT_ACTION_SIGNED_OUT)
         ->and($entries[0]->subject_id)->toBe((string) $identity->id)
         ->and($entries[0]->tenant_id)->toBeNull()
+        // Only ever pending, so the entry is not attributed to the account: a
+        // verified password is not a signed-in person (decision 0022 section 3).
+        // The signed-in case is in SignOutTest.
+        //
+        // "Not a user actor" rather than "`system`", and that is the exact
+        // claim: an unpinned entry falls through to the resolver's console
+        // branch, and the suite runs with runningInConsole() true, so this row
+        // stores `cli` where a real request stores `system`.
+        ->and($entries[0]->actor_type)->not->toBe(ActorType::User)
+        ->and($entries[0]->actor_id)->toBeNull()
         ->and(session()->has(PendingSecondFactor::IDENTITY_KEY))->toBeFalse();
 });
 
