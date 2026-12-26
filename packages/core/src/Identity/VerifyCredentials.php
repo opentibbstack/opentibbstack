@@ -15,7 +15,6 @@ use Illuminate\Database\QueryException;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
-use OpenTibbStack\Core\Enums\AccountType;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use Throwable;
 
@@ -63,16 +62,19 @@ use Throwable;
  * no credential at all: the dummy is compared instead and the sign-in is
  * refused like any other.
  *
- * ## Nobody is signed in
+ * ## Nobody is signed in by this class
  *
- * No `Auth::login()`. See {@see PendingSecondFactor}: the session is left
- * holding "password verified, second factor pending", which no route accepts,
- * so MFA cannot be skipped by a task that has not been built yet.
+ * It does not call the guard, and may not: decision 0022 section 1 gives that to
+ * {@see SignInSession} alone. See {@see PendingSecondFactor}: an accepted
+ * password leaves the session holding "password verified, second factor
+ * pending", which no route accepts but the second-factor screens, so MFA cannot
+ * be skipped.
  *
  * ## What is audited
  *
- * `identity.password_verified` on success and `identity.signed_out` on
- * sign-out. **A refused attempt writes nothing**, which is a deliberate
+ * `identity.password_verified` on success; the sign-out entry belongs to
+ * {@see SignInSession} from task T14, with the rest of sign-out.
+ * **A refused attempt writes nothing**, which is a deliberate
  * omission and not an oversight: decision 0007 does not require auditing a
  * refusal and `AGENTS.md` rule 18 lists a login rather than a refused one, while
  * an unauthenticated POST that appends to an append-only table — with no rate
@@ -83,9 +85,11 @@ use Throwable;
  *
  * No address reaches an entry, in any column, encrypted or plain: `subject_id`
  * is the row id and `tenant_id` is null, because an identity belongs to the
- * platform and not to a practice. The actor stays `system`, because nobody is
- * signed in: an authenticated actor arrives with task T14, which is the task that
- * authenticates somebody.
+ * platform and not to a practice. **The actor stays `system`**, and task T14
+ * left it that way on purpose: a correct password alone does not prove the
+ * person at the keyboard, `subject_id` already names the identity, and the one
+ * place an account becomes an audit actor is the sign-in itself (decision 0022
+ * section 3).
  *
  * **The audit write can fail the sign-in.** It is attempted before the pending
  * state is stored, so a landlord database that cannot be written leaves the
@@ -101,8 +105,6 @@ final class VerifyCredentials implements VerifiesCredentials
      * (Phase 4) and the documentation all name them.
      */
     public const string AUDIT_ACTION_VERIFIED = 'identity.password_verified';
-
-    public const string AUDIT_ACTION_SIGNED_OUT = 'identity.signed_out';
 
     /**
      * The audit subject type: the same row `CreateIdentity` writes about.
@@ -122,6 +124,8 @@ final class VerifyCredentials implements VerifiesCredentials
         private readonly Hasher $hasher,
         private readonly DummyCredential $dummy,
         private readonly PendingSecondFactor $pending,
+        private readonly MaySignIn $maySignIn,
+        private readonly SignInSession $session,
     ) {}
 
     /**
@@ -145,7 +149,7 @@ final class VerifyCredentials implements VerifiesCredentials
         }
 
         // After the hash, deliberately: see the class docblock.
-        if (! $identity instanceof Identity || ! $this->maySignIn($identity)) {
+        if (! $identity instanceof Identity || ! $this->maySignIn->permits($identity)) {
             return false;
         }
 
@@ -156,35 +160,24 @@ final class VerifyCredentials implements VerifiesCredentials
         return true;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * Delegated whole to {@see SignInSession}, which owns the guard (decision
+     * 0022 section 1). Task T9 ended the pending session here and audited it
+     * here, which was the whole of sign-out while nothing could be signed in.
+     * From task T14 a sign-out may have to clear the guard, has to end the
+     * session before it touches the guard, and carries the account as its actor
+     * when there was one — all three of which are that class's job, and none of
+     * which may be done in two places.
+     *
+     * The method stays on this contract because that is where an application
+     * found it, and because a sign-out is the end of the thing this class
+     * begins.
+     */
     public function signOut(): void
     {
-        $identityId = $this->pending->identityId();
-
-        $this->pending->end();
-
-        if ($identityId === null) {
-            // Nothing was signed in. Not an error, and not something to answer
-            // differently about: whether a session existed is not a stranger's
-            // business.
-            return;
-        }
-
-        try {
-            $this->audit->write(
-                action: self::AUDIT_ACTION_SIGNED_OUT,
-                subjectType: self::AUDIT_SUBJECT,
-                subjectId: (string) $identityId,
-            );
-        } catch (QueryException $exception) {
-            // The session is already gone, and it is not coming back: refusing
-            // to sign somebody out because the audit log is unreachable would
-            // leave a verified session open, which is the worse failure. The
-            // entry is reported as its codes rather than as itself, for the
-            // reason CreateIdentity gives.
-            report(DriverDiagnosis::of($exception));
-        } catch (Throwable $exception) {
-            report($exception);
-        }
+        $this->session->signOut();
     }
 
     /**
@@ -231,27 +224,6 @@ final class VerifyCredentials implements VerifiesCredentials
         // what will be handed this value, and `info()` is how it describes what
         // it would accept.
         return $this->hasher->info($stored)['algo'] === null ? null : $stored;
-    }
-
-    /**
-     * Whether this account type may sign in at all (decision 0004,
-     * MASTERPLAN Phase 2 deliverable 2).
-     *
-     * Patient and third-party accounts are created from Phase 2 and get their
-     * screens in Phase 9, so they are refused here and the refusal is identical
-     * to every other one. The rule lives in this one method and not on
-     * `AccountType`, which carries no predicate on purpose: "account type decides
-     * how someone signs in. Role decides what they can do. Never use one as a
-     * shortcut for the other" — and a predicate on the enum would invite a caller
-     * to decide locally, which is how a check ends up in the UI only
-     * (AGENTS.md rule 16).
-     */
-    private function maySignIn(Identity $identity): bool
-    {
-        return match ($identity->account_type) {
-            AccountType::PracticeUser, AccountType::PlatformAdmin => true,
-            AccountType::Patient, AccountType::ThirdParty => false,
-        };
     }
 
     /**

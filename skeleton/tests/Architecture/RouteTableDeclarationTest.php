@@ -107,6 +107,15 @@ it('is the route table this release ships', function (): void {
         // a passkey ceremony answers JSON, so the page needs somewhere to send
         // the browser; the authenticator route renders the same view in place.
         'GET|HEAD /sign-in/second-factor => ots.central:pending',
+        // Finishing the sign-in (task T14). ots.central:pending, because the
+        // session it acts on is a pending one: this is the request that stops it
+        // being pending. A POST, because it changes what the browser is.
+        'POST /sign-in/continue => ots.central:pending',
+        // Where a signed-in person lands (task T14). The first route to declare
+        // the bare ots.central — an identity, and no current practice — which is
+        // a mode that has existed since task T7 and asked for an identity that
+        // nothing created until this task called the guard.
+        'GET|HEAD /account => ots.central',
         // Passkeys (task T13). These four carry `ots.passkeys` as well, which is
         // not an access declaration and so does not appear here: it answers the
         // neutral not-found page when passkeys are switched off. The routes are

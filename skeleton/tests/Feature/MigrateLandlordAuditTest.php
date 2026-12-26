@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use OpenTibbStack\Core\Audit\ActingIdentity;
 use OpenTibbStack\Core\Audit\ActorResolver;
 use OpenTibbStack\Core\Audit\AuditLog;
 use OpenTibbStack\Core\Audit\OsUser;
@@ -63,7 +64,16 @@ function makeOneMigrationPending(): void
 function auditLogAimedAt(string $table): void
 {
     app()->instance(AuditLog::class, new AuditLog(
-        new ActorResolver(OsUser::forThisMachine(), static fn (): bool => true),
+        // A console actor and no signed-in account: this file drives
+        // `ots:migrate-landlord`, which runs at a terminal. The pinned identity
+        // is empty and the signed-in lookup answers nobody, so the resolver
+        // takes its console branch (task T14).
+        new ActorResolver(
+            OsUser::forThisMachine(),
+            static fn (): bool => true,
+            new ActingIdentity,
+            static fn (): ?int => null,
+        ),
         static fn (): ?string => null,
         static fn (): AuditEntry => (new AuditEntry)->setTable($table),
     ));

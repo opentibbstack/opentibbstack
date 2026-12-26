@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
-use OpenTibbStack\Core\Identity\VerifyCredentials;
+use OpenTibbStack\Core\Identity\SignInSession;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use Tests\Support\RollsBackLandlordRows;
 use Tests\Support\TotpFixtures;
@@ -105,7 +105,7 @@ it('still audits a sign-out from a stale pending session', function (): void {
     // it was.
     $entries = AuditEntry::query()
         ->where('id', '>', $baseline)
-        ->where('action', VerifyCredentials::AUDIT_ACTION_SIGNED_OUT)
+        ->where('action', SignInSession::AUDIT_ACTION_SIGNED_OUT)
         ->get();
 
     expect($entries)->toHaveCount(1)

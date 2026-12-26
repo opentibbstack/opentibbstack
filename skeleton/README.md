@@ -2149,9 +2149,10 @@ password typed there lands on the wrong-host page rather than on a broken ceremo
 acquires a pending session; the acceptance check "a practice user without MFA cannot reach tenant
 data" is task T14's.
 
-**Nobody is signed in.** There is no `Auth::login()` in task T9, T12 or T13. An accepted ceremony
-marks `ots.second_factor_at`, `ots.second_factor_method` and `ots.second_factor_identity`, and task
-T14 is the task that reads all three plus the pending identity and calls the guard.
+**Nobody is signed in by the ceremony itself.** An accepted ceremony marks
+`ots.second_factor_at`, `ots.second_factor_method` and `ots.second_factor_identity`, and task T14
+reads all three plus the pending identity before it calls the guard — see "Finishing the sign-in"
+below.
 
 **Unthrottled until task T18**, like the code screen.
 
@@ -2167,6 +2168,79 @@ browser code is a static file at `public/js/passkey.js` loaded with a relative p
 options are a non-executable `<script type="application/json">` data block, and there is no inline
 script, no `eval` and no third-party host. A later `script-src 'self'` needs no exception for any of
 it.
+
+## Finishing the sign-in
+
+The last step of central sign-in (Phase 2 deliverable 5, decision 0022, task T14). A passed factor
+does not sign anybody in; `POST /sign-in/continue` does.
+
+**One class may call Laravel's guard.** `OpenTibbStack\Core\Identity\SignInSession` names the `Auth`
+facade and nothing else in `packages/*/src` or `skeleton/app` may name the facade, the `auth()`
+helper, the `auth` container binding, a guard contract as a type, or `login()`, `loginUsingId()`,
+`onceUsingId()` or `setUser()` on any receiver.
+`tests/Architecture/GuardCallBoundaryTest.php` scans for each of those — over the files' **code**,
+with comments stripped, so the eight files that explain the boundary do not trip it — and fails the
+check command on a second file. The same sweep pins the raw pending session keys to
+`PendingSecondFactor`, so the pass is always read through the window and the identity binding that
+class applies. It is a Pest test and not a PHPStan rule for decision 0021 section 2's reason: the
+guard is reachable five ways and only one of them is a static call.
+
+The guard is reached through the facade rather than injected on purpose. A constructor parameter
+would have made `CoreServiceProvider` name the guard to fill it, and the provider is inside the
+scanned tree.
+
+**Why there is a Continue step at all.** Enrolling a further factor is permitted only from a pending
+session that has already passed one (decision 0021 section 6), and the enrolment screens declare
+`ots.central:pending`. Signing somebody in the instant a factor passed would have ended the pending
+session and made "Add a passkey" unreachable for the one session allowed to use it. So the pass
+stands, the second-factor page offers what is still possible, and Continue is what the person asks
+for when they are done.
+
+**What is re-read at the guard.** A pending session carries an identity id and two marks and can be
+up to ten minutes old, so the row is read fresh and four things are checked again: the row still
+exists, it still has a password, it still holds a confirmed factor of either kind, and its account
+type may sign in. The account-type rule lives in one class, `Identity\MaySignIn`, asked by the
+password step and by this one — decision 0020's rule for coders, kept literally. Every refusal
+answers with the sign-in screen and **ends the attempt**, because a refusal leaves a pass in the
+session and a pass is what permits enrolling a further factor.
+
+**Audit.** `identity.signed_in` is committed **before** the guard is called, so a landlord database
+that cannot be written signs nobody in and answers 503. Its actor is the account:
+`actor_id` is the row id and `actor_label` is `identity:<id>` — never the email address, because an
+audit row is never updated, never re-wrapped and never pruned, so an address there is permanent
+personal data that `actor_id` already makes unnecessary (decision 0022 section 2). The released
+identities migration's docblock says the actor label uses the address; that sentence is wrong from
+this task on, and `AGENTS.md` rule 23 forbids editing a released migration, so decision 0022 is the
+record. The password step and both factor steps keep the `system` actor: a correct password alone
+does not prove the person at the keyboard.
+
+**What the session keeps.** `SessionGuard::login()` calls `regenerate(true)`, which destroys the
+stored record, mints a new session id and replaces the CSRF token while keeping the session **data** —
+so the pending keys have to be forgotten by hand. The identity, the password time, the pass and any
+challenge all go; when the factor was passed and which one it was are copied to `ots.factor_at` and
+`ots.factor_method` first, for re-authentication in task T17 and the Phase 4 dashboard. Clearing the
+pending keys is also what makes `ots.central:pending` refuse a signed-in person: the mode reads
+"pending", not "pending or signed in".
+
+**Sign-out ends the session before it touches the guard.** `SessionGuard::logout()` resolves the
+account first, which is a `SELECT` on the landlord database run before anything is cleared, so an
+unreachable landlord would throw out of the guard and leave a signed-in session standing. The id is
+captured, the session is invalidated, and only then is the guard called — by which point its own
+session key has gone and `user()` reaches no database. `identity.signed_out` carries the account as
+its actor when there was one, and `system` when the session was only ever pending.
+
+### What is not built
+
+**Nothing to do once signed in.** `GET /account` is one sentence and a sign-out button. The tenant
+picker is task T11 and the handoff token to a practice subdomain is task T10.
+
+**No recovery codes and no operator reset.** Still task T14's second half.
+
+**No session security.** No idle timeout, no absolute timeout, no re-authentication for sensitive
+actions and no sign-out everywhere: deliverable 13, task T17. Until it ships, a session that is
+already signed in cannot be ended by anybody but the person holding it.
+
+**Still unthrottled**, and nothing from Phase 2 is released before task T18.
 
 ## Access: every route declares one rule
 
@@ -2265,10 +2339,11 @@ visible diff.
 
 ### What is not wired yet
 
-Nobody is fully signed in: central sign-in now reaches "password verified and second factor
-verified" by either factor (tasks T12 and T13) and stops there, because task T14 is the task that
-calls the guard. The handoff token and the tenant picker are tasks T10 and T11, so `ots.can` is
-still proved on probe routes. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no
+Central sign-in finishes from task T14: a pending session that has passed a factor becomes a
+signed-in one when the person chooses Continue, and `GET /account` is the first route to declare the
+bare `ots.central`. There is still nowhere to go from there — the handoff token to a practice
+subdomain is task T10 and the tenant picker is task T11, so `ots.can` is still proved on probe
+routes. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no
 procedural pages (Phase 5), no MFA or suspension check on the access path, and no field-level deny
 (Phase 4). Serving files over HTTP from the local disk is off
 (`filesystems.disks.local.serve`): those are framework routes that cannot declare anything, and

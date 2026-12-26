@@ -2,12 +2,20 @@
     "Password verified and second factor verified" (Phase 2 deliverable 5, task
     T12).
 
-    The page a person reaches when their code was accepted. Nobody is signed in:
-    there is no `Auth::login()` anywhere in tasks T9 or T12, so
-    `$request->user()` is still null and every access rule task T7 built still
-    refuses. Task T14 is the task that turns these two session marks into an
-    authenticated session, and it brings the tenant picker's and the handoff
-    token's screens with the tasks after it.
+    The page a person reaches when their code was accepted. Nobody is signed in
+    yet: a passed factor marks the session and nothing more, and the Continue
+    button below is what asks the one class allowed to call the guard to finish
+    (decision 0022 section 1, task T14).
+
+    The step exists so that this page is reachable at all. Enrolling a further
+    factor is permitted only from a pending session that has already passed one
+    (decision 0021 section 6), and the enrolment screens declare
+    `ots.central:pending`, so signing somebody in the instant a factor passed
+    would have made "Add a passkey" unreachable for the one session that is
+    allowed to use it.
+
+    Choosing which practice to work in is the tenant picker (deliverable 4, task
+    T11) and the handoff token to a practice subdomain is task T10.
 
     It replaces `auth/second-factor.blade.php`, which task T9 shipped to say that
     the second step was not available yet. It is, so that page is gone.
@@ -37,9 +45,21 @@
 <main>
     <h1>Second step complete</h1>
     <p>
-        Your code was accepted. Signing in all the way through, and choosing which practice to work
-        in, is not available yet. Ask your administrator.
+        Your second step was accepted. Choose Continue when you are ready, or add another way to sign
+        in first.
     </p>
+
+    {{--
+        The last step, and a POST: it changes what this browser is, and a GET
+        that signed somebody in could be triggered from an <img> tag on any page
+        on the internet. It is served to any pending session, including one that
+        has not passed a factor — the server refuses that one and sends it back
+        to the sign-in screen, which is the same answer a stranger gets.
+    --}}
+    <form method="post" action="{{ route('ots.sign-in.continue') }}">
+        @csrf
+        <button type="submit">Continue</button>
+    </form>
 
     @if ($passkey ?? false)
         {{--

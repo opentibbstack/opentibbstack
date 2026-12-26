@@ -100,6 +100,36 @@ Route::middleware('ots.central:pending')->group(function (): void {
     */
     Route::get('/sign-in/second-factor', [SignInController::class, 'secondFactor'])
         ->name('ots.sign-in.second-factor');
+
+    /*
+    | Finishing the sign-in (Phase 2 deliverable 5, decision 0022, task T14).
+    |
+    | A POST: it changes what this browser is, and a GET that signed somebody in
+    | could be triggered from an <img> tag, exactly as a GET sign-out could.
+    |
+    | ots.central:pending and not ots.central, because the session it acts on is
+    | a pending one — it is the request that stops it being pending. That is also
+    | what keeps the page before it usable: enrolling a further factor is allowed
+    | only from a pending session that has passed one (decision 0021 section 6),
+    | and those screens are pending too.
+    */
+    Route::post('/sign-in/continue', [SignInController::class, 'continueSignIn'])
+        ->name('ots.sign-in.continue');
+});
+
+/*
+| Where a signed-in person lands (Phase 2 deliverable 5, task T14).
+|
+| The first route to declare the bare ots.central: an identity, and no current
+| practice. The mode has existed since task T7 and asked for an identity that
+| nothing created until this task called the guard.
+|
+| Deliberately one page. The tenant picker is deliverable 4 (task T11) and the
+| handoff token to a practice subdomain is task T10, so this names no practice.
+*/
+
+Route::middleware('ots.central')->group(function (): void {
+    Route::get('/account', [SignInController::class, 'account'])->name('ots.account');
 });
 
 /*
