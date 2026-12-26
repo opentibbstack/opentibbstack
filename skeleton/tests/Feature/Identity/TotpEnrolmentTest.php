@@ -23,7 +23,11 @@ use Tests\Support\TotpFixtures;
  *
  * The code costs are in TotpCostTest, replay is in TotpReplayTest, the audit
  * entries are in TotpAuditTest, who may reach these routes is in
- * TotpRouteAccessTest, and the pending window is in PendingWindowTest.
+ * TotpRouteAccessTest, and the pending window is in PendingWindowTest. From task
+ * T14 this screen also takes a lock on the identity row and compares the
+ * credential version before it creates anything, because showing the secret is a
+ * write; EnrolmentRaceTest and CredentialVersionTest cover that, and every
+ * assertion here is unchanged by it.
  *
  * Nothing here runs DDL, calls DB::purge() or asserts a literal id, which is what
  * RollsBackLandlordRows needs.

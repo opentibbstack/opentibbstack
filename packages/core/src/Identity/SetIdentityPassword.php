@@ -88,6 +88,20 @@ use OpenTibbStack\Core\Models\Landlord\Identity;
  * admin reads, and no deliverable needs it. Replacing is permitted and is
  * audited identically.
  *
+ * A second entry, `identity.totp_enrolment_discarded`, is written in the same
+ * transaction when an **unconfirmed** authenticator enrolment was thrown away;
+ * see {@see discardUnconfirmedTotp()}.
+ *
+ * ## It ends every pending sign-in for this account (task T14)
+ *
+ * Decision 0023 section 7. The credential version on the row is raised, in SQL,
+ * inside this transaction. A pending second-factor session records the version it
+ * saw when its password was accepted, so every such session opened before this
+ * moment is refused from here on — at the enrolment screen, at both factor POSTs,
+ * at the recovery POSTs and at the Continue POST. Without it, somebody who knew
+ * the old password would keep a usable ten-minute window after an operator had
+ * changed it, which is the window an operator runs this command to close.
+ *
  * Internal (decision 0014 section 3), so an application's automation runs
  * `ots:set-identity-password` rather than calling this.
  */
@@ -154,11 +168,35 @@ final class SetIdentityPassword
         $hash = $this->hasher->make($checked->password);
 
         try {
-            return $this->landlord()->transaction(function () use ($identity, $hash): Identity {
+            return $this->landlord()->transaction(function () use ($identity, $identityId, $hash): Identity {
+                // The identity row first, before anything else is read or written
+                // (decision 0023 section 6): one lock order across the whole
+                // identity path, so this cannot deadlock against an enrolment or
+                // a code creation holding the same row. `value()` rather than
+                // `first()`, because nothing here needs the row — only that it is
+                // still there and that it is held.
+                if ($this->landlord()->table(Identity::TABLE)
+                    ->where('id', $identityId)
+                    ->lockForUpdate()
+                    ->value('id') === null
+                ) {
+                    throw IdentityPasswordRefused::unknownIdentity($identityId);
+                }
+
                 // forceFill, not fill: see the class docblock. One column.
                 $identity->forceFill(['password' => $hash]);
 
                 $identity->save();
+
+                // The credential version, raised in SQL and never from the value
+                // on the instance above (decision 0023 sections 6 and 7). This is
+                // what refuses every pending second-factor session that was
+                // opened before this moment: taking the password away closes the
+                // next sign-in and does nothing about the session already
+                // standing, which is good for another ten minutes.
+                $this->landlord()->table(Identity::TABLE)
+                    ->where('id', $identityId)
+                    ->increment('credential_version');
 
                 $this->audit->write(
                     action: self::AUDIT_ACTION_SET,
@@ -167,14 +205,56 @@ final class SetIdentityPassword
                     context: ['credential' => self::CREDENTIAL_SET],
                 );
 
+                $this->discardUnconfirmedTotp($identityId);
+
                 return $identity;
             });
+        } catch (IdentityPasswordRefused $refusal) {
+            throw $refusal;
         } catch (QueryException $exception) {
             // Never the driver's own message, and never reported to the log as
             // itself: see IdentityCreationRefused for why that message is the
             // secret on this table.
             throw IdentityPasswordRefused::writeFailed($identityId, DriverDiagnosis::of($exception));
         }
+    }
+
+    /**
+     * Throw away an unconfirmed time-based enrolment, and audit it.
+     *
+     * Decision 0023 section 8. A row with a null `confirmed_at` is a secret that
+     * was **shown** and never confirmed, and whoever held the old password may
+     * have been the one it was shown to. Letting it stand would mean an
+     * authenticator app enrolled under the previous credential finishing its
+     * setup under the new one.
+     *
+     * A **confirmed** row is left alone: that is a working second factor, and
+     * removing one is `ots:reset-identity-factors`'s job, with a reason and a
+     * typed confirmation.
+     *
+     * The affected-row count decides whether anything is audited, so an account
+     * that never started a setup gains no entry. The actor is whatever
+     * `Audit\ActorResolver` makes of a console process, which is the `cli` actor:
+     * this runs from a command, unlike {@see VerifyPasskey}'s copy of the same
+     * action, which runs from a pending session and keeps `system`.
+     */
+    private function discardUnconfirmedTotp(int $identityId): void
+    {
+        $discarded = $this->landlord()->table(TotpFactor::TABLE)
+            ->where('identity_id', $identityId)
+            ->whereNull('confirmed_at')
+            ->delete();
+
+        if ($discarded < 1) {
+            return;
+        }
+
+        $this->audit->write(
+            action: VerifyTotp::AUDIT_ACTION_ENROLMENT_DISCARDED,
+            subjectType: self::AUDIT_SUBJECT,
+            subjectId: (string) $identityId,
+            context: ['second_factor' => VerifyTotp::SECOND_FACTOR],
+        );
     }
 
     private function landlord(): Connection

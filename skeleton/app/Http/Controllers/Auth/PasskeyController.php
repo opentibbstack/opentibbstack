@@ -147,6 +147,7 @@ final class PasskeyController extends Controller
             'retry' => self::RETRY,
             'unsupported' => self::UNSUPPORTED,
             'totp' => $landing->offersTotp(),
+            'recovery' => $landing->offersRecovery(),
         ]);
     }
 
@@ -195,6 +196,10 @@ final class PasskeyController extends Controller
             // `requestOptions()` was null, which means the account holds no
             // passkey — and then the destination is not this one.
             ChoosesSecondFactor::DESTINATION_PASSKEY => redirect()->route('ots.sign-in.passkey'),
+            // Task T14: the dead end with a door, for an account holding an
+            // unused recovery code. Reachable from here when passkeys were
+            // switched off between the page and the POST.
+            ChoosesSecondFactor::DESTINATION_RECOVERY => redirect()->route('ots.sign-in.recovery'),
             // The two dead ends, which this screen has no business rendering, and
             // any slug a later version of core adds: the sign-in screen is the one
             // answer that is always safe.

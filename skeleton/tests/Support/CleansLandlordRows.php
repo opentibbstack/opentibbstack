@@ -6,6 +6,9 @@ namespace Tests\Support;
 
 use Illuminate\Support\Facades\DB;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Identity\PasskeyFactor;
+use OpenTibbStack\Core\Identity\RecoveryCodeFactor;
+use OpenTibbStack\Core\Identity\TotpFactor;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use OpenTibbStack\Core\Models\Landlord\IdentityTenant;
@@ -31,10 +34,11 @@ use Tests\TestCase;
  *
  * ## What it deletes, and in what order
  *
- * `identity_tenant` first: its foreign keys to `identities` and `tenants` are
- * `restrictOnDelete`, so the parents cannot go first. Then `identities`,
- * `tenants` and `failed_jobs`. Query builder throughout: no model, no event and
- * no audit write on this path.
+ * `identity_tenant` first, then the three factor tables — `identity_totp`,
+ * `identity_passkey` and `identity_recovery_code` — because every one of those
+ * foreign keys to `identities` is `restrictOnDelete`, so the parent cannot go
+ * first. Then `identities`, `tenants` and `failed_jobs`. Query builder
+ * throughout: no model, no event and no audit write on this path.
  *
  * ## What it never touches
  *
@@ -83,6 +87,16 @@ trait CleansLandlordRows
      */
     private const array ROW_TABLES = [
         IdentityTenant::TABLE,
+        // The three factor tables, before `identities`: each one's foreign key to
+        // it is `restrictOnDelete`, so the parent cannot go first. They were not
+        // here until task T14, because every test that wrote a factor row was on
+        // RollsBackLandlordRows; the recovery-code tests that need a second
+        // connection cannot be (a second connection cannot see rows held in an
+        // open transaction), so they are on this trait and these rows have to be
+        // cleaned with the rest.
+        TotpFactor::TABLE,
+        PasskeyFactor::TABLE,
+        RecoveryCodeFactor::TABLE,
         Identity::TABLE,
         // A literal, because the released migration that creates this table
         // names it as one and the tenant model publishes no constant for it.

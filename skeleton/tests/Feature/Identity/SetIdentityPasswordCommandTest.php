@@ -7,11 +7,14 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Enums\AccountType;
+use OpenTibbStack\Core\Enums\ActorType;
 use OpenTibbStack\Core\Identity\CreateIdentity;
 use OpenTibbStack\Core\Identity\IdentityPasswordRefusal;
 use OpenTibbStack\Core\Identity\IdentityPasswordRefused;
 use OpenTibbStack\Core\Identity\PasswordInput;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
+use OpenTibbStack\Core\Identity\TotpFactor;
+use OpenTibbStack\Core\Identity\VerifyTotp;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use Tests\Support\RollsBackLandlordRows;
@@ -231,6 +234,142 @@ it('replaces an existing password and audits it the same way', function (): void
         // that is a fact about somebody's credential and no deliverable needs it.
         ->and($entries[count($entries) - 1]->context)
         ->toBe(['credential' => SetIdentityPassword::CREDENTIAL_SET]);
+});
+
+/**
+ * One authenticator row for an identity, confirmed or not.
+ */
+function t9Factor(int $identityId, bool $confirmed): TotpFactor
+{
+    $factor = new TotpFactor;
+
+    $factor->forceFill([
+        'identity_id' => $identityId,
+        'key_ref' => null,
+        'secret' => 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+        'confirmed_at' => $confirmed ? now() : null,
+        'last_step' => null,
+    ]);
+
+    $factor->save();
+
+    return $factor;
+}
+
+it('raises the credential version, so a pending sign-in has to start again', function (): void {
+    // Task T14, decision 0023 section 7. Taking the password away closes the next
+    // sign-in and does nothing about a session already standing, which is good
+    // for another ten minutes; this is what closes that window.
+    $identity = t9Identity();
+
+    $before = DB::connection(LandlordMigrations::CONNECTION)
+        ->table(Identity::TABLE)
+        ->where('id', $identity->id)
+        ->value('credential_version');
+
+    $this->artisan('ots:set-identity-password', ['id' => (string) $identity->id])
+        ->expectsQuestion('Password', 'correct horse battery')
+        ->expectsQuestion('Password again', 'correct horse battery')
+        ->expectsOutputToContain('has to start again')
+        ->assertSuccessful();
+
+    $after = DB::connection(LandlordMigrations::CONNECTION)
+        ->table(Identity::TABLE)
+        ->where('id', $identity->id)
+        ->value('credential_version');
+
+    expect((int) $after)->toBe((int) $before + 1);
+});
+
+it('discards an unconfirmed authenticator enrolment, and audits it', function (): void {
+    // Decision 0023 section 8: a row with a null `confirmed_at` is a secret that
+    // was **shown**, and whoever held the old password may have been the one it
+    // was shown to.
+    $identity = t9Identity();
+
+    t9Factor((int) $identity->id, confirmed: false);
+
+    $baseline = $this->landlordAuditBaseline;
+
+    $this->artisan('ots:set-identity-password', ['id' => (string) $identity->id])
+        ->expectsQuestion('Password', 'correct horse battery')
+        ->expectsQuestion('Password again', 'correct horse battery')
+        ->assertSuccessful();
+
+    expect(TotpFactor::query()->where('identity_id', $identity->id)->first())->toBeNull();
+
+    $discarded = array_values(array_filter(
+        t9Entries($baseline),
+        static fn (AuditEntry $entry): bool => $entry->action === VerifyTotp::AUDIT_ACTION_ENROLMENT_DISCARDED,
+    ));
+
+    expect($discarded)->toHaveCount(1)
+        ->and($discarded[0]->subject_id)->toBe((string) $identity->id)
+        // The console actor here, unlike the copy `VerifyPasskey` writes from a
+        // pending session: one action, two actors, told apart by `actor_type`.
+        ->and($discarded[0]->actor_type)->toBe(ActorType::Cli);
+});
+
+it('leaves a confirmed authenticator alone', function (): void {
+    // A working second factor, which only ots:reset-identity-factors removes —
+    // with a reason and a typed confirmation.
+    $identity = t9Identity();
+
+    t9Factor((int) $identity->id, confirmed: true);
+
+    $baseline = $this->landlordAuditBaseline;
+
+    $this->artisan('ots:set-identity-password', ['id' => (string) $identity->id])
+        ->expectsQuestion('Password', 'correct horse battery')
+        ->expectsQuestion('Password again', 'correct horse battery')
+        ->assertSuccessful();
+
+    expect(TotpFactor::query()->where('identity_id', $identity->id)->first()?->isConfirmed())->toBeTrue()
+        ->and(array_filter(
+            t9Entries($baseline),
+            static fn (AuditEntry $entry): bool => $entry->action === VerifyTotp::AUDIT_ACTION_ENROLMENT_DISCARDED,
+        ))->toBe([]);
+});
+
+it('locks the identity row before it touches a factor row', function (): void {
+    // One lock order across the whole identity path (decision 0023 section 6), so
+    // this cannot deadlock against an enrolment or a code creation holding the
+    // same row.
+    $identity = t9Identity();
+
+    t9Factor((int) $identity->id, confirmed: false);
+
+    $statements = [];
+
+    DB::connection(LandlordMigrations::CONNECTION)->listen(
+        function (object $query) use (&$statements): void {
+            if (is_string($query->sql)) {
+                $statements[] = strtolower($query->sql);
+            }
+        },
+    );
+
+    $this->artisan('ots:set-identity-password', ['id' => (string) $identity->id])
+        ->expectsQuestion('Password', 'correct horse battery')
+        ->expectsQuestion('Password again', 'correct horse battery')
+        ->assertSuccessful();
+
+    $lock = null;
+    $factorWrite = null;
+
+    foreach ($statements as $index => $sql) {
+        if ($lock === null && str_contains($sql, Identity::TABLE) && str_contains($sql, 'for update')) {
+            $lock = $index;
+        }
+
+        if ($factorWrite === null && str_contains($sql, TotpFactor::TABLE) && str_starts_with($sql, 'delete')) {
+            $factorWrite = $index;
+        }
+    }
+
+    expect($lock)->not->toBeNull()
+        ->and($factorWrite)->not->toBeNull()
+        ->and($lock)->toBeLessThan($factorWrite);
 });
 
 it('checks the password again inside the writer, whatever the caller asked', function (): void {

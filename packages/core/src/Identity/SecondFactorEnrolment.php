@@ -29,12 +29,27 @@ namespace OpenTibbStack\Core\Identity;
  * which is the one thing a second factor exists to prevent. Both directions are
  * refused here, and both are tested.
  *
- * ## An unconfirmed time-based enrolment may always be finished
+ * ## An unconfirmed time-based enrolment may be finished only while this rule
+ * still allows it
  *
  * A row with a null `confirmed_at` is a secret that was shown and never
  * confirmed. It confers nothing, so it is not a "confirmed factor" and does not
  * close the door on the enrolment it belongs to — otherwise somebody who
  * abandoned a setup halfway would be locked out of finishing their own.
+ *
+ * Task T14 narrowed that, and the narrowing is deliberate rather than a side
+ * effect (decision 0023 section 8). Decision 0021 section 6 said such an
+ * enrolment "may **always** be finished", and {@see VerifyTotp} read that
+ * literally: an unconfirmed row was let through without asking this class at
+ * all. So an account that gained a passkey after abandoning a setup could still
+ * have that setup finished by somebody holding only the password, which turns
+ * the exemption into a bypass. From task T14 this rule is asked at **every**
+ * time-based enrolment step — creating the row, showing an existing unconfirmed
+ * row, and confirming it — each time under a lock on the identity row, and
+ * storing a passkey deletes any unconfirmed row in the same transaction. An
+ * abandoned setup can therefore still be finished, but only while the account
+ * holds no confirmed factor or this session has passed one, which is the rule
+ * the rest of this class states.
  *
  * ## The pass must belong to this identity
  *

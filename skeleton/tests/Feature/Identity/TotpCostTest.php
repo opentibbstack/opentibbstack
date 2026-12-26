@@ -102,7 +102,7 @@ it('costs three code computations when a correct code is accepted', function ():
     expect($counter->codes)->toBe(3);
 });
 
-it('reads the factor row exactly once per attempt, whatever the answer', function (bool $enrolled, string $code): void {
+it('reads the factor row the same number of times per attempt, whatever the answer', function (bool $enrolled, string $code): void {
     if ($enrolled) {
         [, $secret] = $this->totpEnrolled();
 
@@ -129,9 +129,21 @@ it('reads the factor row exactly once per attempt, whatever the answer', functio
 
     $this->post('http://ots.test/sign-in/totp', ['code' => $submitted])->assertStatus(422);
 
-    // One SELECT on every path, including when there is no row to find: a
-    // refusal that skipped the query would answer faster than one that did not.
-    expect($reads)->toBe(1);
+    // Two SELECTs on every path, and the number is what matters rather than the
+    // number two: a refusal that skipped a query would answer faster than one
+    // that did not. One is the attempt itself, which reads the row once whether
+    // or not there is one to find. The second arrived with task T14: the refused
+    // page asks `ChoosesSecondFactor::offersRecovery()` to decide whether to
+    // offer the recovery link, and that question starts by asking whether the
+    // account holds a confirmed factor. It runs identically on all four paths
+    // below — it does not look at the submitted code, at the answer, or at
+    // anything else this attempt did — so what the file is about is unchanged.
+    //
+    // Pinning this at one by reordering that conjunction was considered and
+    // rejected: it would have made the count depend on which side of an `&&`
+    // somebody wrote first, which is a worse thing for a security property to
+    // rest on than a number with a reason beside it.
+    expect($reads)->toBe(2);
 })->with([
     'no factor, a plausible code' => [false, 'wrong'],
     'no factor, a value that is not a code' => [false, 'abcdef'],

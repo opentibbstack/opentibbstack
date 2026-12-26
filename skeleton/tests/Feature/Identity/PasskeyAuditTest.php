@@ -24,6 +24,13 @@ use Tests\Support\TotpFixtures;
  * `identity.passkey_verified` — and one for the single refusal worth recording,
  * `identity.passkey_counter_regressed`, which PasskeyCounterTest covers.
  *
+ * Task T14 added a third thing that can happen inside the enrolment transaction:
+ * an unconfirmed authenticator enrolment is discarded when a credential is stored
+ * (`identity.totp_enrolment_discarded`, decision 0023 section 8), which
+ * EnrolmentRaceTest covers. It also made sure a stale pending session never
+ * reaches the counter-regression action, which CredentialVersionTest asserts
+ * beside a real regression.
+ *
  * **Every other refused ceremony writes nothing**, the reasoning task T9 and task
  * T12 give: decision 0007 does not require auditing a refusal, AGENTS.md rule 18
  * lists a login rather than a refused one, and an unauthenticated POST appending

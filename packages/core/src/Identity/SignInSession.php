@@ -10,9 +10,12 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Identity;
 
+use Illuminate\Database\Connection;
+use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Auth;
 use OpenTibbStack\Core\Audit\ActingIdentity;
+use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\CompletesSignIn;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
@@ -51,7 +54,7 @@ use Throwable;
  * the password was accepted — the row may have been deleted, its password taken
  * away or its last factor removed, and the window is ten minutes wide.
  *
- * Five refusals, one answer:
+ * Seven refusals, one answer:
  *
  *  - no pending session, or a stale one — {@see PendingSecondFactor::activeIdentityId()};
  *  - no pass, an expired pass, or a pass earned by another identity —
@@ -60,7 +63,30 @@ use Throwable;
  *  - an identity row that is gone, or whose password is now null;
  *  - an identity that no longer holds a confirmed factor of either kind;
  *  - an account type that may not sign in — {@see MaySignIn}, the one place that
- *    rule lives (decision 0020's rule for coders).
+ *    rule lives (decision 0020's rule for coders);
+ *  - a pending session opened **before** this account's credentials changed —
+ *    {@see CredentialVersion}, compared under a lock on the identity row inside
+ *    the same transaction as the audit entry (task T14 PR B, decision 0023
+ *    section 7);
+ *  - an identity holding **no unused recovery code** (decision 0023 section 4),
+ *    which is the one refusal here that leaves the session standing.
+ *
+ * ## Six of the seven end the session, here
+ *
+ * A refusal leaves a **pass** in the session, and a pass is what decision 0021
+ * section 6 permits enrolling a further factor on, so a refused session left
+ * standing is a session that can still add one. {@see refused()} therefore ends
+ * and audits it, and the caller no longer does. The exception is the
+ * missing-codes refusal: that person has proved everything the platform asked
+ * for, the create-codes POST is waiting for them on the second-factor page, and
+ * ending their session would be the wrong answer to the only refusal they can act
+ * on.
+ *
+ * The order the two new checks are made in is load bearing, and it is the reason
+ * the caller cannot be trusted to tell them apart: an operator reset deletes the
+ * recovery codes **and** raises the version, so a session stale by a reset also
+ * has no codes. Checked the other way round it would be read as one that merely
+ * needs new codes, and kept alive.
  *
  * A null password is not a theoretical case. `identities.password` is nullable
  * for an account that has been invited and has not set one, and task T14's
@@ -125,10 +151,13 @@ final class SignInSession implements CompletesSignIn
 
     public function __construct(
         private readonly WritesAudit $audit,
+        private readonly DatabaseManager $databaseManager,
         private readonly PendingSecondFactor $pending,
         private readonly SecondFactorEnrolment $factors,
         private readonly MaySignIn $maySignIn,
         private readonly ActingIdentity $acting,
+        private readonly CredentialVersion $version,
+        private readonly RecoveryCodes $codes,
     ) {}
 
     /**
@@ -142,6 +171,8 @@ final class SignInSession implements CompletesSignIn
         $identityId = $this->pending->activeIdentityId();
 
         if ($identityId === null) {
+            // Nothing pending, or a stale window. There is no session to end and
+            // nothing to audit the end of.
             return false;
         }
 
@@ -149,26 +180,43 @@ final class SignInSession implements CompletesSignIn
         // it answers null for a pass earned by another identity, which is what
         // decision 0021 section 6 binds enrolment to.
         if ($this->pending->secondFactorVerifiedAt() === null) {
-            return false;
+            return $this->refused();
         }
 
         $method = $this->pending->secondFactorMethod();
 
         if ($method === null) {
-            return false;
+            return $this->refused();
         }
 
         $identity = $this->identityFor($identityId);
 
         if (! $identity instanceof Identity) {
-            return false;
+            return $this->refused();
         }
 
         if (! $this->stillSignable($identity, $identityId)) {
-            return false;
+            return $this->refused();
         }
 
-        $this->audited($identity, $method);
+        // The credential version, the unused-code count and the audit entry, in
+        // one transaction under a lock on the identity row. Three answers, and
+        // the middle one is the only refusal in this method that leaves the
+        // session standing.
+        $outcome = $this->audited($identity, $identityId, $method);
+
+        if ($outcome === false) {
+            return $this->refused();
+        }
+
+        if ($outcome === null) {
+            // No unused recovery code. The session, and the pass it holds, stay
+            // exactly as they were: this is the one refusal the person can act
+            // on, and the create-codes POST is waiting for them on the
+            // second-factor page. Ending the session here would be ending it for
+            // somebody who has proved everything the platform asked for.
+            return false;
+        }
 
         Auth::login($identity);
 
@@ -307,26 +355,82 @@ final class SignInSession implements CompletesSignIn
     }
 
     /**
-     * Record the sign-in, or refuse it.
+     * End this refused attempt, and answer false.
      *
-     * Before the guard, so a failure leaves nobody signed in. One `INSERT`, so
-     * no transaction: there is nothing for it to be atomic with, and a
-     * transaction around a single statement would say there was.
+     * Every refusal but the missing-codes one ends the pending session here
+     * rather than leaving it to the caller (decision 0023 section 4). It is not a
+     * courtesy: a refusal leaves a **pass** in the session, and a pass is what
+     * decision 0021 section 6 permits enrolling a further factor on, so a refused
+     * session left standing is a session that can still add one. Task T14's PR A
+     * had the controller do this; one place is better, because the controller
+     * cannot tell the refusals apart and must not learn to.
+     *
+     * Called only after the transaction below has closed (never inside it): the
+     * sign-out writes its own audit entry, and nesting that inside a transaction
+     * that is about to be rolled back would throw the entry away with it.
+     *
+     * The return type exists so a caller reads `return $this->refused()` and
+     * cannot forget to refuse.
+     */
+    private function refused(): bool
+    {
+        $this->signOut();
+
+        return false;
+    }
+
+    /**
+     * Record the sign-in, or refuse it, under a lock on the identity row.
+     *
+     * Before the guard, so a failure leaves nobody signed in. One transaction
+     * rather than task T14 PR A's bare `INSERT`, because two facts now have to be
+     * true at the instant the entry is written and both are read off rows another
+     * request can move:
+     *
+     *  - the **credential version** still matches what this session recorded, so
+     *    an operator's password change or factor reset is retroactive across the
+     *    ten-minute window rather than effective only from the next sign-in
+     *    (decision 0023 section 7);
+     *  - the identity holds **at least one unused recovery code** (decision 0023
+     *    section 4). MFA is mandatory for the two account types that may sign in,
+     *    and a lost phone must not be a permanent lockout, so the codes are part
+     *    of enrolment rather than an optional extra somebody declines once.
+     *
+     * Checked in that order, deliberately: a session that is stale **and** has no
+     * codes — which is every session an operator reset touches, because a reset
+     * deletes the codes too — must be refused as stale and ended, not read as one
+     * that merely needs new codes and kept alive.
+     *
+     * @return bool|null True: audited, the guard may be called. False: refused,
+     *                   and the caller ends the session. Null: no unused
+     *                   recovery code, and the caller leaves the session alone.
      *
      * @throws SignInUnavailable
      */
-    private function audited(Identity $identity, string $method): void
+    private function audited(Identity $identity, int $identityId, string $method): ?bool
     {
-        $identityId = $identity->id;
-
         try {
-            $this->acting->whileActingAs($identityId, function () use ($identityId, $method): void {
-                $this->audit->write(
-                    action: self::AUDIT_ACTION_SIGNED_IN,
-                    subjectType: self::AUDIT_SUBJECT,
-                    subjectId: (string) $identityId,
-                    context: ['second_factor' => $method],
-                );
+            return $this->landlord()->transaction(function () use ($identityId, $method): ?bool {
+                // The identity row first, before anything else is read (decision
+                // 0023 section 6): one lock order across the whole identity path.
+                if (! $this->version->matchesPendingLocked($identityId)) {
+                    return false;
+                }
+
+                if ($this->codes->unusedCount($identityId) < 1) {
+                    return null;
+                }
+
+                $this->acting->whileActingAs($identityId, function () use ($identityId, $method): void {
+                    $this->audit->write(
+                        action: self::AUDIT_ACTION_SIGNED_IN,
+                        subjectType: self::AUDIT_SUBJECT,
+                        subjectId: (string) $identityId,
+                        context: ['second_factor' => $method],
+                    );
+                });
+
+                return true;
             });
         } catch (QueryException $exception) {
             report(DriverDiagnosis::of($exception));
@@ -337,6 +441,11 @@ final class SignInSession implements CompletesSignIn
 
             throw SignInUnavailable::auditFailed();
         }
+    }
+
+    private function landlord(): Connection
+    {
+        return $this->databaseManager->connection(LandlordMigrations::CONNECTION);
     }
 
     /**

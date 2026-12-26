@@ -37,9 +37,14 @@ use OpenTibbStack\Core\Tenancy\CentralHosts;
  * | no  | no  | on  | enrol a time-based factor, passkey offered   |
  * | yes | no  | any | the code screen                              |
  * | no  | yes | on  | the passkey screen                           |
- * | no  | yes | off | **unavailable** or **wrong host**            |
+ * | no  | yes | off | **recovery**, **unavailable** or **wrong host** |
  * | yes | yes | on  | the passkey screen, code screen offered      |
  * | yes | yes | off | the code screen                              |
+ *
+ * Task T14 changed one cell of that table and nothing else: the row with a
+ * passkey and no code screen now lands on the recovery screen when the account
+ * holds an unused recovery code, and keeps the dead end when it does not
+ * (decision 0023, proposal 0006).
  *
  * Passkey first when both exist and passkeys can run: fewer steps and
  * phishing-resistant, with the code screen always one link away so a lost phone
@@ -88,6 +93,8 @@ final readonly class SecondFactorLanding implements ChoosesSecondFactor
     public function __construct(
         private PendingSecondFactor $pending,
         private SecondFactorEnrolment $factors,
+        private RecoveryCodes $codes,
+        private CredentialVersion $version,
         private CentralHosts $hosts,
         private Closure $passkeysEnabled,
         private Closure $currentHost,
@@ -122,7 +129,16 @@ final readonly class SecondFactorLanding implements ChoosesSecondFactor
         // A passkey and nothing else, and passkeys cannot run here. Either this
         // is the wrong host, which the person can act on, or the installation has
         // switched them off, which only an operator can.
-        return ($this->passkeysEnabled)() ? self::DESTINATION_WRONG_HOST : self::DESTINATION_UNAVAILABLE;
+        if (($this->passkeysEnabled)()) {
+            return self::DESTINATION_WRONG_HOST;
+        }
+
+        // Task T14: the dead end has a door now, when the account holds one
+        // (decision 0023). Only this arm of the table changes — the wrong-host
+        // page keeps its own answer and gains a link, because somebody there can
+        // still fix it by opening the right address and should not spend a code
+        // to avoid the trip.
+        return $this->offersRecovery() ? self::DESTINATION_RECOVERY : self::DESTINATION_UNAVAILABLE;
     }
 
     public function canonicalHost(): string
@@ -149,6 +165,49 @@ final readonly class SecondFactorLanding implements ChoosesSecondFactor
         $identityId = $this->pending->activeIdentityId();
 
         return $identityId !== null && $this->passkeysUsable() && ! $this->factors->holdsAPasskey($identityId);
+    }
+
+    public function offersRecovery(): bool
+    {
+        $identityId = $this->pending->activeIdentityId();
+
+        if ($identityId === null) {
+            return false;
+        }
+
+        // Both halves, and the first one matters: an account with codes and no
+        // confirmed factor belongs on the enrolment screen, because a recovery
+        // code is a way back into an account that has a second factor and never a
+        // substitute for enrolling one. `RecoveryCodes::verify()` enforces the
+        // same rule on the server.
+        return $this->factors->holdsAConfirmedFactor($identityId)
+            && $this->codes->unusedCount($identityId) > 0;
+    }
+
+    public function recoveryCodesRemaining(): ?int
+    {
+        $identityId = $this->pending->activeIdentityId();
+
+        if ($identityId === null) {
+            return null;
+        }
+
+        // A password alone does not entitle anybody to a count of somebody's
+        // remaining credentials.
+        if ($this->pending->secondFactorVerifiedAt() === null) {
+            return null;
+        }
+
+        // And neither does a session opened before the credentials changed. Null
+        // rather than zero here is load bearing: an operator reset deletes the
+        // codes and raises the version together, so a caller reading zero would
+        // mistake a reset account for one that merely needs a new set, and would
+        // keep a stale session alive to say so.
+        if (! $this->version->matchesPending()) {
+            return null;
+        }
+
+        return $this->codes->unusedCount($identityId);
     }
 
     /**

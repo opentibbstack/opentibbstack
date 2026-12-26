@@ -10,6 +10,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
+use OpenTibbStack\Core\Contracts\VerifiesRecoveryCodes;
 use OpenTibbStack\Core\Contracts\VerifiesSecondFactor;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
@@ -59,6 +60,8 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
  */
 final class TotpController extends Controller
 {
+    use SecondFactorPage;
+
     /**
      * The one sentence every refused code answers with.
      *
@@ -119,9 +122,10 @@ final class TotpController extends Controller
         Request $request,
         VerifiesSecondFactor $factor,
         ChoosesSecondFactor $landing,
+        VerifiesRecoveryCodes $codes,
     ): Response|RedirectResponse|View {
         if ($factor->confirmEnrolment($this->code($request))) {
-            return view('auth.second-factor-done', ['passkey' => $landing->offersPasskeyEnrolment()]);
+            return view('auth.second-factor-done', $this->donePage($landing, $codes));
         }
 
         $enrolment = $factor->beginEnrolment();
@@ -150,21 +154,29 @@ final class TotpController extends Controller
             return redirect()->route('ots.sign-in.totp.enrol');
         }
 
-        return view('auth.totp', ['passkey' => $landing->offersPasskey()]);
+        return view('auth.totp', [
+            'passkey' => $landing->offersPasskey(),
+            'recovery' => $landing->offersRecovery(),
+        ]);
     }
 
     /**
      * One code.
      */
-    public function store(Request $request, VerifiesSecondFactor $factor, ChoosesSecondFactor $landing): View|Response
-    {
+    public function store(
+        Request $request,
+        VerifiesSecondFactor $factor,
+        ChoosesSecondFactor $landing,
+        VerifiesRecoveryCodes $codes,
+    ): View|Response {
         if ($factor->verify($this->code($request))) {
-            return view('auth.second-factor-done', ['passkey' => $landing->offersPasskeyEnrolment()]);
+            return view('auth.second-factor-done', $this->donePage($landing, $codes));
         }
 
         return response()->view('auth.totp', [
             'refusal' => self::REFUSAL,
             'passkey' => $landing->offersPasskey(),
+            'recovery' => $landing->offersRecovery(),
         ], self::REFUSAL_STATUS);
     }
 
@@ -179,9 +191,13 @@ final class TotpController extends Controller
         return match ($landing->destination()) {
             ChoosesSecondFactor::DESTINATION_TOTP => redirect()->route('ots.sign-in.totp'),
             ChoosesSecondFactor::DESTINATION_PASSKEY => redirect()->route('ots.sign-in.passkey'),
+            // Task T14: the dead end with a door, for an account holding an
+            // unused recovery code.
+            ChoosesSecondFactor::DESTINATION_RECOVERY => redirect()->route('ots.sign-in.recovery'),
             ChoosesSecondFactor::DESTINATION_WRONG_HOST => response()->view('auth.passkey-wrong-host', [
                 'canonical' => $landing->canonicalHost(),
                 'totp' => $landing->offersTotp(),
+                'recovery' => $landing->offersRecovery(),
             ]),
             ChoosesSecondFactor::DESTINATION_UNAVAILABLE => response()->view('auth.second-factor-unavailable'),
             // Including DESTINATION_ENROL_TOTP, which is where this method is

@@ -57,12 +57,22 @@ use OpenTibbStack\Core\Identity\SetIdentityPassword;
  * refused password is reported by its {@see PasswordRefusal} case and, where the
  * case is about length, by the measurement the operator has to change.
  *
+ * ## It ends every pending sign-in for the account (task T14)
+ *
+ * Decision 0023 sections 7 and 8. Setting a password raises the account's
+ * credential version, which refuses every pending second-factor session opened
+ * before this moment, and discards an **unconfirmed** authenticator enrolment,
+ * because whoever held the old password may have been shown that secret. A
+ * confirmed factor is untouched: removing one is `ots:reset-identity-factors`'s
+ * job. The success line says both, without saying whether either happened to be
+ * the case — it is written in the general.
+ *
  * ## What this command does not do
  *
  * It is not a password reset: there is no self-service reset in OTS, and no
- * Phase 2 deliverable asks for one. It sets no MFA factor (tasks T12 to T14), so
- * an identity whose password is set here still cannot finish signing in until
- * MFA exists — the sign-in screen stops at "second factor pending" by design.
+ * Phase 2 deliverable asks for one. It sets no MFA factor and creates no recovery
+ * codes, so an identity whose password is set here still has to enrol a second
+ * factor and create a code set at its next sign-in before it can finish one.
  */
 final class SetIdentityPasswordCommand extends Command
 {
@@ -105,8 +115,10 @@ final class SetIdentityPasswordCommand extends Command
         }
 
         $this->components->info(sprintf(
-            'Identity [%d] now has a password. It still cannot finish signing in: a second factor is '
-            .'mandatory for practice users and platform admins, and MFA arrives with tasks T12 to T14.',
+            'Identity [%d] now has a password. Any sign-in that was half finished with the old password has '
+            .'to start again, and an authenticator setup that was shown but never confirmed was discarded '
+            .'with it. A second factor is still mandatory for practice users and platform admins, and so is '
+            .'a set of recovery codes.',
             $identity->id,
         ));
 

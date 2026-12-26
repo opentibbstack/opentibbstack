@@ -53,6 +53,18 @@
         </a></p>
     @endif
 
+    @if ($recovery ?? false)
+        {{--
+            Task T14. Offered here as well as on the working screens, and
+            deliberately **after** the address above: somebody on the wrong host
+            can fix that by opening the right one, and nobody should spend a
+            single-use code because they typed the wrong address.
+        --}}
+        <p><a href="{{ route('ots.sign-in.recovery', absolute: false) }}">
+            Use a recovery code instead
+        </a></p>
+    @endif
+
     <form class="sign-out" method="post" action="{{ route('ots.sign-out') }}">
         @csrf
         <button type="submit">Sign out</button>

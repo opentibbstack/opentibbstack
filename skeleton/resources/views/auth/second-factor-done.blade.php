@@ -14,6 +14,14 @@
     would have made "Add a passkey" unreachable for the one session that is
     allowed to use it.
 
+    Task T14's second half added three controls, each shown only where the server
+    would accept it (decision 0023): create a first set of recovery codes, which
+    Continue refuses without; replace a set that still has unused codes, which
+    needs a pass by an authenticator app or a passkey; and set up an authenticator
+    app, which is the route a passkey-only account takes on an installation with
+    passkeys switched off. None of them is access control — core re-checks every
+    one under a lock on the identity row (AGENTS.md rule 16).
+
     Choosing which practice to work in is the tenant picker (deliverable 4, task
     T11) and the handoff token to a practice subdomain is task T10.
 
@@ -49,17 +57,77 @@
         in first.
     </p>
 
-    {{--
-        The last step, and a POST: it changes what this browser is, and a GET
-        that signed somebody in could be triggered from an <img> tag on any page
-        on the internet. It is served to any pending session, including one that
-        has not passed a factor — the server refuses that one and sends it back
-        to the sign-in screen, which is the same answer a stranger gets.
-    --}}
-    <form method="post" action="{{ route('ots.sign-in.continue') }}">
-        @csrf
-        <button type="submit">Continue</button>
-    </form>
+    @if (($remaining ?? null) === 0)
+        {{--
+            No unused recovery code, so `complete()` will refuse (decision 0023
+            section 4): MFA is mandatory for the two account types that may sign
+            in, and a lost phone must not be a permanent lockout, so the codes are
+            part of enrolment rather than an optional extra. The Continue button
+            is replaced rather than shown beside this, because a button the server
+            refuses is a button that teaches people to click twice.
+        --}}
+        <p>
+            One thing left: create your recovery codes. They are what gets you in if you lose your
+            authenticator app or your passkey, and signing in is not finished until they exist.
+        </p>
+
+        <form method="post" action="{{ route('ots.sign-in.recovery-codes.create') }}">
+            @csrf
+            <button type="submit">Create recovery codes</button>
+        </form>
+    @else
+        @if (($remaining ?? null) !== null && $remaining <= 3)
+            {{--
+                Shown only at three or fewer, and only to a session that has
+                passed a factor and matches the account's credential version:
+                above three it is noise, and before a factor has passed it is a
+                fact about an account the person has not proved they are.
+            --}}
+            <p>
+                {{ $remaining }} recovery {{ $remaining === 1 ? 'code' : 'codes' }} left. Replace the set
+                below when you are ready.
+            </p>
+        @endif
+
+        {{--
+            The last step, and a POST: it changes what this browser is, and a GET
+            that signed somebody in could be triggered from an <img> tag on any page
+            on the internet. It is served to any pending session, including one that
+            has not passed a factor — the server refuses that one and sends it back
+            to the sign-in screen, which is the same answer a stranger gets.
+        --}}
+        <form method="post" action="{{ route('ots.sign-in.continue') }}">
+            @csrf
+            <button type="submit">Continue</button>
+        </form>
+    @endif
+
+    @if ($replace ?? false)
+        {{--
+            Replacing a set that still has unused codes needs a pass by an
+            authenticator app or a passkey, never by a recovery code (decision
+            0023 section 5): otherwise one stolen code is a path to ten fresh
+            ones. Core re-checks that under a lock, so this control is only ever
+            about whether there is a door to show.
+        --}}
+        <form method="post" action="{{ route('ots.sign-in.recovery-codes.create') }}">
+            @csrf
+            <button type="submit">Replace recovery codes</button>
+        </form>
+    @endif
+
+    @if ($totpEnrolment ?? false)
+        {{--
+            This account holds no confirmed authenticator app, and this session has
+            passed a factor, so it may add one (decision 0021 section 6). It is the
+            route that matters for a passkey-only account on an installation where
+            passkeys have been switched off: a recovery code got them here, and an
+            authenticator app is the factor they can actually add.
+        --}}
+        <p><a href="{{ route('ots.sign-in.totp.enrol', absolute: false) }}">
+            Set up an authenticator app
+        </a></p>
+    @endif
 
     @if ($passkey ?? false)
         {{--
