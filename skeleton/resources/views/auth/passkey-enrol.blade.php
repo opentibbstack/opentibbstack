@@ -72,8 +72,15 @@
         ], JSON_THROW_ON_ERROR | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) !!}
     </script>
 
+    {{--
+        Every sentence the browser half can render is a server constant carried on
+        a data attribute, and the button's second label with them: the script holds
+        no text of its own, so nothing it renders can be anything but one of these.
+    --}}
     <button type="button" id="ots-passkey-button"
             data-refusal="{{ $refusal }}"
+            data-browser-failure="{{ $browserFailure }}"
+            data-retry="{{ $retry }}"
             data-unsupported="{{ $unsupported }}">
         Continue
     </button>

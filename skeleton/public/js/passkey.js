@@ -12,9 +12,25 @@
  * <script type="application/json"> block, which is data rather than executable
  * script, so a later script-src 'self' policy needs no exception for any of this.
  *
- * What it must never do: show the server's reason for a refusal. The server
- * answers one sentence for every cause, and this file renders that sentence and
- * nothing else — not a status code, not a response body, not a JavaScript error.
+ * What it must never do: show a reason for a failure. Every sentence it can
+ * render is one of the page's own, carried on a data attribute from a constant on
+ * PasskeyController — never a status code, never a response body, never a
+ * JavaScript error name or message. It picks between those sentences by one
+ * distinction only: whether a POST was attempted.
+ *
+ *   - The browser refused, or threw, before anything was sent — a certificate
+ *     error, a cancelled prompt, a timeout. Nothing reached the server and the
+ *     challenge is still unused, so the button stays enabled and the next click
+ *     runs the ceremony again from a freshly built options object.
+ *   - A POST was attempted and was not accepted — a refusal, a non-JSON answer or
+ *     a network failure. The server consumes a challenge before it verifies, so
+ *     the options in this page are spent: the button is relabelled and the next
+ *     click reloads the page, which is issued a new challenge. It never starts a
+ *     second ceremony with the old options.
+ *
+ * The options in the data block are therefore read and never written: each click
+ * decodes a fresh copy, because decoding in place would leave base64url fields
+ * holding ArrayBuffers and make the second click throw.
  */
 (function () {
     'use strict';
@@ -57,6 +73,41 @@
         });
     }
 
+    /** A shallow copy, so nothing here writes to the parsed data block. */
+    function copy(source) {
+        var out = {};
+        Object.keys(source).forEach(function (key) {
+            out[key] = source[key];
+        });
+        return out;
+    }
+
+    /**
+     * One decoded options object, built from the data block and never over it.
+     *
+     * Called once per click. Every field the browser needs as an ArrayBuffer is
+     * decoded into the copy, which leaves the block's own strings as strings and
+     * lets the next click build another one.
+     */
+    function freshOptions(config) {
+        var source = config.options;
+        var options = copy(source);
+
+        options.challenge = decode(source.challenge);
+
+        if (config.ceremony === 'create') {
+            options.user = copy(source.user);
+            options.user.id = decode(source.user.id);
+            options.excludeCredentials = descriptors(source.excludeCredentials);
+
+            return options;
+        }
+
+        options.allowCredentials = descriptors(source.allowCredentials);
+
+        return options;
+    }
+
     function say(message) {
         var box = document.getElementById('ots-passkey-message');
         if (box) {
@@ -75,17 +126,57 @@
         }
     }
 
+    /** The credential the browser produced, in the shape the server reads. */
+    function payload(config, credential) {
+        if (config.ceremony === 'create') {
+            var label = document.getElementById('ots-passkey-label');
+
+            return {
+                label: label ? label.value : '',
+                response: JSON.stringify({
+                    id: credential.id,
+                    rawId: encode(credential.rawId),
+                    type: credential.type,
+                    response: {
+                        clientDataJSON: encode(credential.response.clientDataJSON),
+                        attestationObject: encode(credential.response.attestationObject),
+                        transports: credential.response.getTransports ? credential.response.getTransports() : []
+                    }
+                })
+            };
+        }
+
+        return {
+            response: JSON.stringify({
+                id: credential.id,
+                rawId: encode(credential.rawId),
+                type: credential.type,
+                response: {
+                    clientDataJSON: encode(credential.response.clientDataJSON),
+                    authenticatorData: encode(credential.response.authenticatorData),
+                    signature: encode(credential.response.signature),
+                    userHandle: credential.response.userHandle ? encode(credential.response.userHandle) : null
+                }
+            })
+        };
+    }
+
     /**
      * Post a ceremony result and follow the server's answer.
+     *
+     * Resolves true when the answer was an acceptance and the page is leaving,
+     * false for everything else, and never rejects: the caller tells a refused
+     * POST from a browser-side failure by that answer alone, and only a POST that
+     * was attempted may render the refusal sentence.
      *
      * The server answers JSON on both paths, but it does not always get to: an
      * audit failure renders the HTML "temporarily unavailable" page with a 503,
      * and a session that expired mid-ceremony gets a redirect to the sign-in
-     * form. So the body is parsed defensively and a non-JSON answer is reported
-     * as the page's own one sentence — never as the response body, which on the
-     * 503 path is a whole HTML document.
+     * form. So the body is parsed defensively and a non-JSON answer is a false,
+     * never a rendered response body, which on the 503 path is a whole HTML
+     * document.
      */
-    function send(url, payload, refusal) {
+    function send(url, body) {
         return window
             .fetch(url, {
                 method: 'POST',
@@ -96,7 +187,7 @@
                     'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
                     'X-Requested-With': 'XMLHttpRequest'
                 },
-                body: JSON.stringify(payload)
+                body: JSON.stringify(body)
             })
             .then(function (response) {
                 return response
@@ -104,16 +195,18 @@
                     .catch(function () {
                         return null;
                     })
-                    .then(function (body) {
-                        if (response.ok && body && body.ok && body.redirect) {
-                            window.location.assign(body.redirect);
-                            return;
+                    .then(function (answer) {
+                        if (response.ok && answer && answer.ok && answer.redirect) {
+                            window.location.assign(answer.redirect);
+
+                            return true;
                         }
-                        say(refusal);
+
+                        return false;
                     });
             })
             .catch(function () {
-                say(refusal);
+                return false;
             });
     }
 
@@ -126,12 +219,20 @@
 
         var config = JSON.parse(block.textContent);
         var refusal = button.getAttribute('data-refusal');
+        var browserFailure = button.getAttribute('data-browser-failure');
+        var retry = button.getAttribute('data-retry');
         var unsupported = button.getAttribute('data-unsupported');
+
+        // Set once a POST was attempted and not accepted. The challenge behind the
+        // options in this page is spent by then, so the button's job changes from
+        // running a ceremony to fetching a page that carries a new one.
+        var spent = false;
 
         // A secure context is required: https, or localhost. A named host over
         // plain http is not one, which is why the development profile needs local
         // TLS. The message is rendered rather than the button hidden, so somebody
-        // on the wrong URL is told why.
+        // on the wrong URL is told why. This is the one state that leaves the
+        // button disabled: no number of clicks can make a ceremony possible here.
         if (!window.isSecureContext || !window.PublicKeyCredential || !navigator.credentials) {
             button.disabled = true;
             say(unsupported);
@@ -139,78 +240,50 @@
         }
 
         button.addEventListener('click', function () {
-            busy(true);
-
-            var options = config.options;
-            options.challenge = decode(options.challenge);
-
-            if (config.ceremony === 'create') {
-                options.user.id = decode(options.user.id);
-                options.excludeCredentials = descriptors(options.excludeCredentials);
-
-                navigator.credentials
-                    .create({ publicKey: options })
-                    .then(function (credential) {
-                        var label = document.getElementById('ots-passkey-label');
-                        return send(
-                            config.url,
-                            {
-                                label: label ? label.value : '',
-                                response: JSON.stringify({
-                                    id: credential.id,
-                                    rawId: encode(credential.rawId),
-                                    type: credential.type,
-                                    response: {
-                                        clientDataJSON: encode(credential.response.clientDataJSON),
-                                        attestationObject: encode(credential.response.attestationObject),
-                                        transports: credential.response.getTransports
-                                            ? credential.response.getTransports()
-                                            : []
-                                    }
-                                })
-                            },
-                            refusal
-                        );
-                    })
-                    .catch(function () {
-                        say(refusal);
-                    })
-                    .then(function () {
-                        busy(false);
-                    });
-
+            if (spent) {
+                window.location.reload();
                 return;
             }
 
-            options.allowCredentials = descriptors(options.allowCredentials);
+            busy(true);
 
-            navigator.credentials
-                .get({ publicKey: options })
+            var ceremony;
+
+            try {
+                ceremony =
+                    config.ceremony === 'create'
+                        ? navigator.credentials.create({ publicKey: freshOptions(config) })
+                        : navigator.credentials.get({ publicKey: freshOptions(config) });
+            } catch (error) {
+                // Thrown rather than rejected, which some browsers do for a
+                // malformed or impossible request. Nothing was sent.
+                say(browserFailure);
+                busy(false);
+                return;
+            }
+
+            ceremony
                 .then(function (credential) {
-                    return send(
-                        config.url,
-                        {
-                            response: JSON.stringify({
-                                id: credential.id,
-                                rawId: encode(credential.rawId),
-                                type: credential.type,
-                                response: {
-                                    clientDataJSON: encode(credential.response.clientDataJSON),
-                                    authenticatorData: encode(credential.response.authenticatorData),
-                                    signature: encode(credential.response.signature),
-                                    userHandle: credential.response.userHandle
-                                        ? encode(credential.response.userHandle)
-                                        : null
-                                }
-                            })
-                        },
-                        refusal
-                    );
+                    return send(config.url, payload(config, credential));
+                })
+                .then(function (accepted) {
+                    if (accepted === false) {
+                        say(refusal);
+                        spent = true;
+                        // textContent for the reason say() gives, and the label is
+                        // the server's own constant.
+                        button.textContent = retry;
+                    }
                 })
                 .catch(function () {
-                    say(refusal);
+                    // Only reachable before the fetch: a rejected ceremony, or a
+                    // credential this cannot read. send() resolves either way, so
+                    // nothing that was posted lands here.
+                    say(browserFailure);
                 })
                 .then(function () {
+                    // Every path but the unsupported one leaves the button usable:
+                    // a ceremony to run again, or a page to reload.
                     busy(false);
                 });
         });

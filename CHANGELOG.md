@@ -96,6 +96,16 @@ roles and access, in progress. Nothing released yet.
   The ceremony options are a non-executable `<script type="application/json">` block; there is no
   inline script anywhere, so a later `script-src 'self'` policy needs no exception.
 
+  **Two failures, told apart by whether a POST was attempted.** A browser-side failure — a
+  certificate error, a cancelled prompt, a timeout — sent nothing and left the challenge unused, so
+  the page says `PasskeyController::BROWSER_FAILURE` and the next click runs the ceremony again from
+  a freshly built options object. A POST that was not accepted spent the challenge, because the
+  server consumes one before it verifies, so the page says `PasskeyController::REFUSAL`, relabels the
+  button `PasskeyController::RETRY` and reloads on the next click rather than starting a second
+  ceremony with spent options. Every sentence and that label are server constants read from data
+  attributes; the script holds no text of its own and shows no error name, message, status or body.
+  Only the unsupported state leaves the button disabled.
+
   **Not built:** enforcement and recovery (task T14), throttling (task T18), attestation
   verification, and any Content-Security-Policy. Passkeys cannot be exercised on `http://ots.test` at
   all — WebAuthn needs a secure context — so `skeleton/README.md` carries the local-TLS steps and

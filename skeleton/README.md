@@ -2143,6 +2143,31 @@ Step 2 moves every generated URL onto `auth.ots.test`, because the canonical hos
 the system generates URLs on. `ots.test` stays central and still serves the sign-in screen, so a
 password typed there lands on the wrong-host page rather than on a broken ceremony.
 
+### What happens when a ceremony does not finish
+
+The browser half tells two failures apart by one question: was a POST attempted?
+
+| What failed | Sentence | Button | Next click |
+| --- | --- | --- | --- |
+| The browser, before anything was sent — a certificate error, a cancelled prompt, a timeout | `PasskeyController::BROWSER_FAILURE` | enabled, unchanged | runs the ceremony again |
+| A POST was attempted and not accepted — a refusal, a non-JSON answer, a network failure | `PasskeyController::REFUSAL` | enabled, relabelled `PasskeyController::RETRY` | reloads the page |
+
+The split exists because the server consumes a challenge **before** it verifies anything. A browser
+refusal never reached the server, so the challenge in the page is still usable and clicking again is
+a real retry. A POST spends it, so the only way forward is a page that carries a new one — which is
+why that path reloads rather than starting a second ceremony with spent options. Each click builds a
+fresh decoded options object and never writes over the data block, so the strings in it stay strings.
+
+Every sentence is a constant on `PasskeyController`, passed to both views and read from a data
+attribute: `data-refusal`, `data-browser-failure`, `data-retry` and `data-unsupported`. The script
+carries no text of its own, renders with `textContent`, and never shows an error name, an error
+message, a status code or a response body. Only the unsupported state leaves the button disabled; no
+failure does.
+
+The suite cannot run JavaScript — there is no JavaScript test runner in this repository and task T13
+does not add one — so what the Pest tests prove is that both pages carry the four attributes with the
+exact texts.
+
 ### What is not built
 
 **It is still not enforced.** A practice user with no factor at all reaches the sign-in screen and
