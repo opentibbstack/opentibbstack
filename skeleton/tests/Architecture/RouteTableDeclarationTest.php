@@ -103,6 +103,18 @@ it('is the route table this release ships', function (): void {
         'POST /sign-in/totp/enrol => ots.central:pending',
         'GET|HEAD /sign-in/totp => ots.central:pending',
         'POST /sign-in/totp => ots.central:pending',
+        // Where a passed second factor lands (task T13). A GET of its own because
+        // a passkey ceremony answers JSON, so the page needs somewhere to send
+        // the browser; the authenticator route renders the same view in place.
+        'GET|HEAD /sign-in/second-factor => ots.central:pending',
+        // Passkeys (task T13). These four carry `ots.passkeys` as well, which is
+        // not an access declaration and so does not appear here: it answers the
+        // neutral not-found page when passkeys are switched off. The routes are
+        // registered either way, so this table is the same in every environment.
+        'GET|HEAD /sign-in/passkey/enrol => ots.central:pending',
+        'POST /sign-in/passkey/enrol => ots.central:pending',
+        'GET|HEAD /sign-in/passkey => ots.central:pending',
+        'POST /sign-in/passkey => ots.central:pending',
     ]);
 });
 

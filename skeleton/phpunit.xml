@@ -35,6 +35,17 @@
              not-found page (Phase 1 task T5). -->
         <env name="APP_URL" value="http://ots.test"/>
         <env name="OTS_CENTRAL_DOMAIN" value="ots.test"/>
+        <!-- Pinned to the shipped defaults on purpose. PHPUnit's env element without
+     force only sets a variable that is not already set, and Laravel loads .env
+     immutably, so any OTS_ variable this file does not pin is supplied by a
+     developer's .env and reaches the suite. OTS_CENTRAL_HOSTS and OTS_PASSKEYS
+     went unpinned until Phase 2 task T13, and a developer who set them to try
+     passkeys locally failed 14 tests about the canonical host. An empty value is
+     not unset to CentralHosts, which refuses it, so the list is pinned to the
+     tenant domain space explicitly. -->
+        <env name="OTS_CENTRAL_HOSTS" value="ots.test" force="true"/>
+        <!-- OTS_PASSKEYS must read (false), not false: with the plain text false the setting arrived as a string and PasskeyScope refused to boot, which failed the whole suite in T13. -->
+        <env name="OTS_PASSKEYS" value="(false)" force="true"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="BROADCAST_CONNECTION" value="null"/>

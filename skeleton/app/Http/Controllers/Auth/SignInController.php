@@ -10,8 +10,8 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
+use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
-use OpenTibbStack\Core\Contracts\VerifiesSecondFactor;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 /**
@@ -96,7 +96,7 @@ final class SignInController extends Controller
     public function store(
         Request $request,
         VerifiesCredentials $credentials,
-        VerifiesSecondFactor $factor,
+        ChoosesSecondFactor $landing,
     ): RedirectResponse|Response {
         if ($request->user() !== null) {
             Auth::logout();
@@ -123,16 +123,63 @@ final class SignInController extends Controller
         }
 
         // Task T9 rendered a page here saying the second step was not available.
-        // Task T12 built it, so this redirects to it instead: the code screen for
-        // an account that has already enrolled, the enrolment screen for one
-        // that has not. Which of the two is resolved on the server, from the
-        // pending state that `verify()` has just stored, and never from input.
+        // Task T12 built one and task T13 built the other, so this sends the
+        // person to whichever their account can actually use. Where that is comes
+        // from the server, from the pending state `verify()` has just stored, and
+        // never from input: see `OpenTibbStack\Core\Identity\SecondFactorLanding`
+        // for the table it implements.
         //
         // A redirect rather than a rendered page, so that a reload of the second
-        // factor is a reload of that screen and not a repost of a password.
-        return redirect()->route(
-            $factor->isEnrolled() ? 'ots.sign-in.totp' : 'ots.sign-in.totp.enrol',
-        );
+        // factor is a reload of that screen and not a repost of a password. The
+        // one exception is the dead end below, which has no screen to reload.
+        return $this->landing($landing);
+    }
+
+    /**
+     * The page a passed second factor lands on.
+     *
+     * A route of its own because a passkey ceremony answers JSON — only
+     * JavaScript can submit one — so the page needs somewhere to send the
+     * browser. The authenticator screens render the same view in place, for the
+     * reason task T12 gives.
+     *
+     * It is served to any pending session, including one that has not passed a
+     * factor: saying "you have not finished" to somebody who reached it by typing
+     * the URL would be a second shape of answer for a case the sentence on the
+     * page already covers, and nothing on it is a capability.
+     */
+    public function secondFactor(): View
+    {
+        return view('auth.second-factor-done');
+    }
+
+    /**
+     * Send the person to the screen their account can use, or render the dead
+     * end.
+     *
+     * Every slug the contract publishes today has an arm. The default arm is for
+     * a slug a later version of core adds — task T14's recovery codes will add
+     * one — and it answers with the sign-in screen rather than guessing: a
+     * destination this application does not know is a screen it does not have,
+     * and routing somebody to a plausible-looking wrong one is worse than
+     * starting them again. The contract says in terms that an unrecognised slug
+     * must be refused and never defaulted into another destination.
+     */
+    private function landing(ChoosesSecondFactor $landing): RedirectResponse|Response
+    {
+        return match ($landing->destination()) {
+            ChoosesSecondFactor::DESTINATION_ENROL_TOTP => redirect()->route('ots.sign-in.totp.enrol'),
+            ChoosesSecondFactor::DESTINATION_TOTP => redirect()->route('ots.sign-in.totp'),
+            ChoosesSecondFactor::DESTINATION_PASSKEY => redirect()->route('ots.sign-in.passkey'),
+            // Rendered in place, not redirected: neither is a screen somebody can
+            // do anything on, so neither gets a URL of its own.
+            ChoosesSecondFactor::DESTINATION_WRONG_HOST => response()->view('auth.passkey-wrong-host', [
+                'canonical' => $landing->canonicalHost(),
+                'totp' => $landing->offersTotp(),
+            ]),
+            ChoosesSecondFactor::DESTINATION_UNAVAILABLE => response()->view('auth.second-factor-unavailable'),
+            default => redirect()->route('ots.sign-in'),
+        };
     }
 
     /**

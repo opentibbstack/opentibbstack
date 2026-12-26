@@ -36,6 +36,8 @@
         p.refusal{margin:0 0 1rem;padding:.5rem .75rem;border:1px solid #a1a1aa;border-radius:.25rem;color:#27272a}
         form.sign-out{margin-top:2rem}
         form.sign-out button{background:transparent;color:#52525b;padding:0;text-decoration:underline}
+        p.other{margin-top:1.5rem}
+        a{color:#52525b}
     </style>
 </head>
 <body>
@@ -58,6 +60,16 @@
 
         <button type="submit">Continue</button>
     </form>
+
+    @if ($passkey ?? false)
+        {{--
+            The other route, shown only when the account really holds a passkey
+            and a ceremony can run here (task T13).
+        --}}
+        <p class="other"><a href="{{ route('ots.sign-in.passkey', absolute: false) }}">
+            Use your passkey instead
+        </a></p>
+    @endif
 
     {{--
         There is no "lost your authenticator" link. Recovery codes are task T14,

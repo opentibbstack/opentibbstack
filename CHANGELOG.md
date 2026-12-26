@@ -17,6 +17,93 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **Passkeys as a second factor** (task P2-T13). WebAuthn, on the same pending state the password
+  screen leaves behind (deliverable 5, decision 0021). **Not passwordless sign-in**: the password is
+  still the first factor, and an accepted ceremony marks the same session mark a code does.
+
+  **OTS does not implement WebAuthn.** `web-auth/webauthn-lib ^5.4` does, required by
+  `packages/core` and bringing 11 new packages — the opposite answer from decision 0020's for
+  RFC 6238, and for the opposite reason: that algorithm is 25 lines against published test vectors,
+  this one is several hundred lines of parsing attacker-supplied binary for which no comparable set
+  of published test vectors was found for this task. Exactly one class,
+  `Identity\PasskeyCeremonies`, may name the library, enforced by
+  `tests/Architecture/PasskeyLibraryBoundaryTest.php` rather than by `phpstan-disallowed.neon`,
+  which would have looked like a rule and checked nothing: the library calls its primitives inside
+  `vendor/`, which PHPStan does not analyse. That file is **unchanged**.
+
+  **Off by default, and three boot refusals.** `OTS_PASSKEYS` defaults to false and must be a strict
+  boolean, because Laravel's `env()` would turn `1` into a true-by-accident string. Turning it on
+  refuses to boot when the canonical central host is the tenant domain space — a relying-party ID is
+  matched by domain suffix, so such a credential would be presentable on every practice subdomain —
+  or when it is an IP address. The relying-party ID and the origin come from configuration alone,
+  never from a request or a header, and the scheme is the literal `https`.
+
+  **Still nobody is signed in.** No `Auth::login()` in task T9, T12 or T13. An accepted ceremony
+  marks `ots.second_factor_at`, `ots.second_factor_method` and `ots.second_factor_identity`; task T14
+  reads all three plus the pending identity and is the only thing that may call the guard.
+
+  **Enrolling a factor now needs more than a password, and this changed task T12 too.** Any factor —
+  authenticator app or passkey — may be added only by an account that holds none of either kind, or
+  by a session that has already passed one (decision 0021 section 6). Before this, a password holder
+  could add a passkey to an account protected by an authenticator app, or the reverse: a second
+  factor added by somebody who only ever proved the first. One class,
+  `Identity\SecondFactorEnrolment`, answers it for both services.
+
+  **A pass now belongs to the sign-in that earned it.** Starting a pending session clears the pass,
+  its method and any challenge, and the pass records which identity earned it. This closes a hole
+  that was **real in merged task T12 code**: `Session::regenerate()` keeps the session data, so a
+  pass earned by one identity survived into the next sign-in in the same browser. It was latent while
+  nothing read the mark, and would have stopped being latent the moment the enrolment rule above read
+  it.
+
+  **Parameters fixed by decision 0021:** `attestation: none`, `userVerification: preferred`,
+  `residentKey: discouraged`, `excludeCredentials` populated. Constants, not configuration. The UV
+  flag is neither required nor recorded, and there is no AAGUID column: with `none` the client zeroes
+  it, and it means nothing without a metadata service, which stays off.
+
+  **The challenge** is 32 bytes, five minutes, single use, held in the session with its purpose, and
+  **consumed before verification** — one left standing after a failure is one somebody can grind
+  signatures against. A challenge issued for one ceremony is refused at the other. One per session, so
+  a second tab invalidates the first; that is documented rather than worked around, because a per-tab
+  store would mean a client-supplied tab identifier deciding which challenge is valid.
+
+  **The signature counter** advances only from strictly below, by a compare-and-swap whose
+  affected-row count is checked. Zero is accepted only while the stored counter is still zero, which
+  is what lets always-zero platform authenticators work without opening a replay window. A stored
+  counter above zero with a received one that is not higher, zero included, is a regression: refused,
+  and **the one audited refusal in Phase 2** — reaching it needs a valid signature over a live
+  challenge, so it is bounded by possession of the private key. The credential is not auto-disabled,
+  because that would let one replayed assertion lock somebody out of their own key.
+
+  **What a row holds:** `credential_id` (`varbinary(1023)`, unique) and `public_key` plain,
+  `label` encrypted. Backwards-looking until the reason: a credential id travels in the clear in every
+  `allowCredentials` list and a public key is public by construction, while a label is a sentence
+  somebody typed about their own device. Ten per identity, capped in the service because enrolment is
+  reachable from a session that is unthrottled until task T18.
+
+  **Audited:** `identity.passkey_enrolled`, `identity.passkey_verified` and
+  `identity.passkey_counter_regressed`, by identity id, `tenant_id` null, context
+  `{"second_factor":"passkey"}`, inside the same landlord transaction as the write. Showing a
+  ceremony's options is not audited, and no other refusal is.
+
+  **Where a password lands** is now a table, not a boolean: core answers it through
+  `Contracts\ChoosesSecondFactor` and the application maps the slugs to routes. Two dead ends are
+  told apart — "your passkey works on another address", which a person can act on, and "passkeys are
+  switched off here", which only an operator can.
+
+  **The browser half** is a static file, `public/js/passkey.js`, loaded with a relative path. No Vite
+  entry and no npm package, so a contributor who has never run `npm install` gets a working screen.
+  The ceremony options are a non-executable `<script type="application/json">` block; there is no
+  inline script anywhere, so a later `script-src 'self'` policy needs no exception.
+
+  **Not built:** enforcement and recovery (task T14), throttling (task T18), attestation
+  verification, and any Content-Security-Policy. Passkeys cannot be exercised on `http://ots.test` at
+  all — WebAuthn needs a secure context — so `skeleton/README.md` carries the local-TLS steps and
+  `.env.example` is unchanged.
+
+  **Migration:** one landlord migration, `identity_passkey`, many rows per identity, unique on
+  `credential_id` platform-wide, both foreign-key actions restricting.
+
 - **The second factor: time-based one-time passwords** (task P2-T12). An identity can now enrol an
   authenticator app and answer a code with it (deliverable 5, decisions 0004, 0016, 0017 and 0020).
   Four screens on the central host, declared `ots.central:pending` — a **third mode** on

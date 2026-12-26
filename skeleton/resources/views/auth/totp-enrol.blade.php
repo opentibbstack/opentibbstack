@@ -45,6 +45,8 @@
         p.refusal{margin:0 0 1rem;padding:.5rem .75rem;border:1px solid #a1a1aa;border-radius:.25rem;color:#27272a}
         form.sign-out{margin-top:2rem}
         form.sign-out button{background:transparent;color:#52525b;padding:0;text-decoration:underline}
+        p.other{margin-top:1.5rem}
+        a{color:#52525b}
     </style>
 </head>
 <body>
@@ -83,6 +85,17 @@
 
         <button type="submit">Finish setup</button>
     </form>
+
+    @if ($passkey ?? false)
+        {{--
+            The other way to set up a second factor (task T13). Shown only where a
+            passkey ceremony can actually run: passkeys on, and this the
+            canonical central host, which is where the relying-party ID belongs.
+        --}}
+        <p class="other"><a href="{{ route('ots.sign-in.passkey.enrol', absolute: false) }}">
+            Use a passkey instead
+        </a></p>
+    @endif
 
     <form class="sign-out" method="post" action="{{ route('ots.sign-out') }}">
         @csrf

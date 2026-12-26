@@ -55,8 +55,10 @@ use OpenTibbStack\Core\Console\SetIdentityPasswordCommand;
 use OpenTibbStack\Core\Console\SetTenantStateCommand;
 use OpenTibbStack\Core\Console\TenantOrphansCommand;
 use OpenTibbStack\Core\Console\TenantStatusCommand;
+use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
 use OpenTibbStack\Core\Contracts\PermissionRegistry;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
+use OpenTibbStack\Core\Contracts\VerifiesPasskeys;
 use OpenTibbStack\Core\Contracts\VerifiesSecondFactor;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
@@ -65,11 +67,19 @@ use OpenTibbStack\Core\Database\StatementRule;
 use OpenTibbStack\Core\Encryption\Totp;
 use OpenTibbStack\Core\Identity\DummyCredential;
 use OpenTibbStack\Core\Identity\GeneratesTotpCodes;
+use OpenTibbStack\Core\Identity\PasskeyCeremonies;
+use OpenTibbStack\Core\Identity\PasskeyScope;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
+use OpenTibbStack\Core\Identity\RequirePasskeys;
+use OpenTibbStack\Core\Identity\SecondFactorEnrolment;
+use OpenTibbStack\Core\Identity\SecondFactorLanding;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
+use OpenTibbStack\Core\Identity\VerifyPasskey;
 use OpenTibbStack\Core\Identity\VerifyTotp;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
+use OpenTibbStack\Core\Tenancy\CentralDomain;
+use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 use Spatie\Multitenancy\Contracts\IsTenant;
@@ -117,6 +127,8 @@ final class CoreServiceProvider extends ServiceProvider
         $this->refuseUndeclaredRoutes();
 
         $this->answerAbilities();
+
+        $this->assertPasskeysAreUsable();
 
         if ($this->app->runningInConsole()) {
             $this->registerCommands();
@@ -312,12 +324,20 @@ final class CoreServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            SecondFactorEnrolment::class,
+            static fn (Application $app): SecondFactorEnrolment => new SecondFactorEnrolment(
+                $app->make(PendingSecondFactor::class),
+            ),
+        );
+
+        $this->app->singleton(
             VerifyTotp::class,
             static fn (Application $app): VerifyTotp => new VerifyTotp(
                 $app->make(WritesAudit::class),
                 $app->make(DatabaseManager::class),
                 $app->make(GeneratesTotpCodes::class),
                 $app->make(PendingSecondFactor::class),
+                $app->make(SecondFactorEnrolment::class),
                 static fn (): int => CarbonImmutable::now()->getTimestamp(),
                 static function () use ($app): string {
                     // What an authenticator app shows this platform as. The
@@ -333,6 +353,105 @@ final class CoreServiceProvider extends ServiceProvider
         $this->app->singleton(
             VerifiesSecondFactor::class,
             static fn (Application $app): VerifiesSecondFactor => $app->make(VerifyTotp::class),
+        );
+
+        $this->registerPasskeys();
+    }
+
+    /**
+     * Passkeys (Phase 2 deliverable 5, decision 0021, task T13).
+     *
+     * Every value the ceremonies need comes from configuration here, as a
+     * closure, so that {@see PasskeyCeremonies} cannot read a host from a request
+     * even by accident (decision 0021 section 3, AGENTS.md rule 17).
+     */
+    private function registerPasskeys(): void
+    {
+        $this->app->singleton(
+            PasskeyCeremonies::class,
+            static fn (Application $app): PasskeyCeremonies => new PasskeyCeremonies(
+                static fn (): string => $app->make(CentralHosts::class)->canonical(),
+                // The literal https, never the request's scheme: there is no
+                // legitimate http origin for a passkey. No port, because
+                // CentralHosts refuses an entry that carries one.
+                static fn (): string => 'https://'.$app->make(CentralHosts::class)->canonical(),
+                static function () use ($app): string {
+                    $name = $app->make(ConfigRepository::class)->get('app.name');
+
+                    return is_string($name) && $name !== '' ? $name : 'OpenTibbStack';
+                },
+            ),
+        );
+
+        $this->app->singleton(
+            VerifyPasskey::class,
+            static fn (Application $app): VerifyPasskey => new VerifyPasskey(
+                $app->make(WritesAudit::class),
+                $app->make(DatabaseManager::class),
+                $app->make(PasskeyCeremonies::class),
+                $app->make(PendingSecondFactor::class),
+                $app->make(SecondFactorEnrolment::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
+
+        $this->app->singleton(
+            VerifiesPasskeys::class,
+            static fn (Application $app): VerifiesPasskeys => $app->make(VerifyPasskey::class),
+        );
+
+        $this->app->singleton(
+            RequirePasskeys::class,
+            static fn (Application $app): RequirePasskeys => new RequirePasskeys(
+                $app->make(NeutralNotFound::class),
+                static fn (): bool => $app->make(ConfigRepository::class)->get(PasskeyScope::CONFIG_KEY) === true,
+            ),
+        );
+
+        $this->app->singleton(
+            SecondFactorLanding::class,
+            static fn (Application $app): SecondFactorLanding => new SecondFactorLanding(
+                $app->make(PendingSecondFactor::class),
+                $app->make(SecondFactorEnrolment::class),
+                $app->make(CentralHosts::class),
+                static fn (): bool => $app->make(ConfigRepository::class)->get(PasskeyScope::CONFIG_KEY) === true,
+                static function () use ($app): string {
+                    // The host this request arrived on, normalised the one way
+                    // the host gate normalises it. Used only to decide whether to
+                    // *offer* a passkey; the relying-party ID and the origin come
+                    // from configuration alone.
+                    $request = $app->make(Request::class);
+
+                    return CentralDomain::hostFromHeader($request->getHost());
+                },
+            ),
+        );
+
+        // Through the contract as well, because that is the only name an
+        // application may use (decision 0014 section 2) and the one the sign-in
+        // controller type-hints.
+        $this->app->singleton(
+            ChoosesSecondFactor::class,
+            static fn (Application $app): ChoosesSecondFactor => $app->make(SecondFactorLanding::class),
+        );
+    }
+
+    /**
+     * Refuse to boot when passkeys are on and cannot be served safely
+     * (decision 0021 section 3).
+     *
+     * In `boot()` rather than `register()`, because it reads the central hosts,
+     * and nothing should force that singleton to be built while providers are
+     * still registering.
+     */
+    private function assertPasskeysAreUsable(): void
+    {
+        $config = $this->app->make(ConfigRepository::class);
+
+        PasskeyScope::assertUsable(
+            $config->get(PasskeyScope::CONFIG_KEY),
+            $this->app->make(CentralHosts::class),
+            CentralDomain::fromConfigValue($config->get(CentralDomain::CONFIG_KEY)),
         );
     }
 

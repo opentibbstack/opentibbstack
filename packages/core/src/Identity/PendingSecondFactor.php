@@ -107,6 +107,60 @@ final class PendingSecondFactor
     public const string SECOND_FACTOR_KEY = 'ots.second_factor_at';
 
     /**
+     * The session key holding which factor was passed (task T13).
+     *
+     * `totp` or `passkey` today; task T14 adds a third for a recovery code. Task
+     * T14 is the only thing that may read it, and it needs it: the audit entry
+     * for a sign-in, re-authentication for sensitive actions (deliverable 13) and
+     * the security dashboard (Phase 4 deliverable 10) all have to know which
+     * factor answered.
+     */
+    public const string SECOND_FACTOR_METHOD_KEY = 'ots.second_factor_method';
+
+    /**
+     * The session key holding which identity the pass was earned for (task T13,
+     * decision 0021 section 6).
+     *
+     * A pass belongs to the sign-in that earned it. Without this key a browser
+     * that passed a factor as one identity and then typed a password for another
+     * would carry the first pass into the second — and under decision 0021
+     * section 6 that pass is what permits enrolling a further factor.
+     */
+    public const string SECOND_FACTOR_IDENTITY_KEY = 'ots.second_factor_identity';
+
+    /**
+     * The session keys a passkey ceremony holds between the page and the
+     * response (task T13).
+     *
+     * The challenge itself, what it was issued for (`create` or `get`) and when.
+     * A challenge is single use, is consumed before verification, and one issued
+     * for one purpose is refused for the other.
+     */
+    public const string PASSKEY_CHALLENGE_KEY = 'ots.passkey_challenge';
+
+    public const string PASSKEY_CHALLENGE_PURPOSE_KEY = 'ots.passkey_challenge_purpose';
+
+    public const string PASSKEY_CHALLENGE_AT_KEY = 'ots.passkey_challenge_at';
+
+    /**
+     * Everything a new pending session throws away (decision 0021 section 6).
+     *
+     * Not the identity and not the password time: `begin()` writes those. These
+     * are the keys that belong to a *previous* sign-in and must not survive into
+     * the next one.
+     *
+     * @var list<string>
+     */
+    private const array CLEARED_ON_BEGIN = [
+        self::SECOND_FACTOR_KEY,
+        self::SECOND_FACTOR_METHOD_KEY,
+        self::SECOND_FACTOR_IDENTITY_KEY,
+        self::PASSKEY_CHALLENGE_KEY,
+        self::PASSKEY_CHALLENGE_PURPOSE_KEY,
+        self::PASSKEY_CHALLENGE_AT_KEY,
+    ];
+
+    /**
      * How long a pending second factor stays good for, in seconds (task T12).
      *
      * Ten minutes, measured from when the password was accepted and not from the
@@ -115,6 +169,18 @@ final class PendingSecondFactor
      * by guessing.
      */
     public const int WINDOW_SECONDS = 600;
+
+    /**
+     * How long a passkey challenge stays good for, in seconds (task T13,
+     * decision 0021 section 5).
+     *
+     * Five minutes: long enough for somebody to find a hardware key, plug it in
+     * and touch it, and short enough that a challenge captured from a page is
+     * worthless by the time it is replayed. The browser is given the same figure
+     * as its `timeout` hint, but that hint is advisory and client-side; this is
+     * the one that decides.
+     */
+    public const int PASSKEY_CHALLENGE_SECONDS = 300;
 
     /**
      * @param  Closure(): Session  $session  The current session, as a factory:
@@ -130,6 +196,18 @@ final class PendingSecondFactor
 
     /**
      * Record that this identity's password was accepted, on a fresh session id.
+     *
+     * ## Why the previous sign-in's pass is forgotten here
+     *
+     * `Session::regenerate()` defaults to `$destroy = false`: it rotates the
+     * session **id** and migrates the data. So without the loop below, a pass
+     * earned by one identity would survive into the next sign-in — and decision
+     * 0021 section 6 makes that pass the thing which permits enrolling a further
+     * factor, so a browser that had passed a factor as A could add a second
+     * factor to B's account having typed only B's password. The keys are
+     * forgotten explicitly rather than by `regenerate(destroy: true)`, which
+     * would also throw away the CSRF token and anything an application put in
+     * the session for its own reasons.
      */
     public function begin(Identity $identity): void
     {
@@ -138,6 +216,10 @@ final class PendingSecondFactor
         // Before anything is written: a session id that was chosen by somebody
         // else must not become the session that holds a verified password.
         $session->regenerate();
+
+        foreach (self::CLEARED_ON_BEGIN as $key) {
+            $session->forget($key);
+        }
 
         $session->put(self::IDENTITY_KEY, $identity->id);
         $session->put(self::SINCE_KEY, ($this->now)());
@@ -210,29 +292,153 @@ final class PendingSecondFactor
     }
 
     /**
-     * Record that this session has passed its second factor (task T12).
+     * Record that this session has passed its second factor (tasks T12 and T13).
      *
      * The session is **not** regenerated again. Task T9 already rotated the id
      * when the password was accepted, a second rotation buys nothing, and the
      * pending state this is written beside has to survive.
      *
-     * This signs nobody in. Task T14 reads this mark and
-     * {@see IDENTITY_KEY} together, and is the only thing that may call the
-     * guard.
+     * Three keys, not one: when, by what, and **for whom**. The identity is
+     * written so that a pass can be read back only for the account that earned
+     * it (decision 0021 section 6), which `begin()` already enforces by
+     * forgetting the keys — this is the second lock on the same door, for a
+     * session that reaches a reader some other way.
+     *
+     * This signs nobody in. Task T14 reads these marks and {@see IDENTITY_KEY}
+     * together, and is the only thing that may call the guard.
+     *
+     * @param  string  $method  Which factor answered: `totp` or `passkey`.
+     *                          Resolved on the server by the service that
+     *                          verified it, never from input.
      */
-    public function markSecondFactorVerified(): void
+    public function markSecondFactorVerified(string $method): void
     {
-        ($this->session)()->put(self::SECOND_FACTOR_KEY, ($this->now)());
+        $session = ($this->session)();
+
+        $session->put(self::SECOND_FACTOR_KEY, ($this->now)());
+        $session->put(self::SECOND_FACTOR_METHOD_KEY, $method);
+        $session->put(self::SECOND_FACTOR_IDENTITY_KEY, $this->identityId());
     }
 
     /**
      * When this session passed its second factor, as a Unix timestamp, or null.
+     *
+     * Null unless the pass was earned by the identity this session is pending
+     * for. A pass for anybody else is not a pass here.
      */
     public function secondFactorVerifiedAt(): ?int
     {
+        if (! $this->passIsCurrent()) {
+            return null;
+        }
+
         $value = ($this->session)()->get(self::SECOND_FACTOR_KEY);
 
         return is_int($value) ? $value : null;
+    }
+
+    /**
+     * Which factor this session passed, or null.
+     *
+     * Null on the same terms as {@see secondFactorVerifiedAt()}.
+     */
+    public function secondFactorMethod(): ?string
+    {
+        if (! $this->passIsCurrent()) {
+            return null;
+        }
+
+        $value = ($this->session)()->get(self::SECOND_FACTOR_METHOD_KEY);
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
+     * Issue a passkey challenge for one purpose, replacing any previous one
+     * (task T13, decision 0021 section 5).
+     *
+     * One challenge per session. Each page load replaces the previous one, so a
+     * second tab invalidates the first — a per-tab store would mean a tab
+     * identifier from the client deciding which challenge is valid, which is
+     * exactly the kind of claim AGENTS.md rule 17 refuses.
+     *
+     * @param  string  $challenge  Raw bytes from the caller's CSPRNG.
+     * @param  string  $purpose  `create` or `get`.
+     */
+    public function issuePasskeyChallenge(string $challenge, string $purpose): void
+    {
+        $session = ($this->session)();
+
+        $session->put(self::PASSKEY_CHALLENGE_KEY, base64_encode($challenge));
+        $session->put(self::PASSKEY_CHALLENGE_PURPOSE_KEY, $purpose);
+        $session->put(self::PASSKEY_CHALLENGE_AT_KEY, ($this->now)());
+    }
+
+    /**
+     * Take the challenge for this purpose and forget it, whatever happens next.
+     *
+     * **Consumed before verification**, which is the point: a challenge left
+     * standing after a failed ceremony is a challenge somebody can grind
+     * signatures against. Null when there is none, when it was issued for the
+     * other purpose, or when it is older than {@see PASSKEY_CHALLENGE_SECONDS} —
+     * and the keys are forgotten in every one of those cases too.
+     */
+    public function takePasskeyChallenge(string $purpose): ?string
+    {
+        $session = ($this->session)();
+
+        $stored = $session->get(self::PASSKEY_CHALLENGE_KEY);
+        $storedPurpose = $session->get(self::PASSKEY_CHALLENGE_PURPOSE_KEY);
+        $issuedAt = $session->get(self::PASSKEY_CHALLENGE_AT_KEY);
+
+        $session->forget(self::PASSKEY_CHALLENGE_KEY);
+        $session->forget(self::PASSKEY_CHALLENGE_PURPOSE_KEY);
+        $session->forget(self::PASSKEY_CHALLENGE_AT_KEY);
+
+        if (! is_string($stored) || $stored === '' || $storedPurpose !== $purpose || ! is_int($issuedAt)) {
+            return null;
+        }
+
+        if (($this->now)() - $issuedAt > self::PASSKEY_CHALLENGE_SECONDS) {
+            return null;
+        }
+
+        $decoded = base64_decode($stored, true);
+
+        return is_string($decoded) && $decoded !== '' ? $decoded : null;
+    }
+
+    /**
+     * Whether the recorded pass is this session's, for this identity, now.
+     *
+     * Three things have to hold, and each closes a different hole:
+     *
+     *  - the session is **still pending** ({@see isPending()}), so a pass does not
+     *    outlive the window its password opened. Without this a browser left open
+     *    past ten minutes would still count as having proved a factor, which is
+     *    what decision 0021 section 6 permits enrolling another factor on;
+     *  - there **is** a pending identity;
+     *  - the pass **names** that identity, so one earned as somebody else cannot
+     *    travel into this sign-in. `begin()` already forgets it; this is the
+     *    second lock on the same door.
+     *
+     * No pass, an expired pass and a pass for somebody else all answer the same
+     * way, because to every caller they mean the same thing: this session has not
+     * passed a factor.
+     */
+    private function passIsCurrent(): bool
+    {
+        if (! $this->isPending()) {
+            return false;
+        }
+
+        $identityId = $this->identityId();
+
+        if ($identityId === null) {
+            return false;
+        }
+
+        return ($this->session)()->get(self::SECOND_FACTOR_IDENTITY_KEY) === $identityId;
     }
 
     /**
