@@ -19,6 +19,7 @@ use OpenTibbStack\Core\Tenancy\CreateTenant;
 use OpenTibbStack\Core\Tenancy\RequireTenant;
 use OpenTibbStack\Core\Tenancy\TenantConnection;
 use OpenTibbStack\Core\Tenancy\TenantQueue;
+use OpenTibbStack\Core\Tenancy\TenantWorkStates;
 use Tests\Support\CleansLandlordRows;
 use Tests\Support\Console\ProbeForEachTenantCommand;
 use Tests\Support\CreatesTenantsForReal;
@@ -306,6 +307,35 @@ it('lets a login attempt reach its handler only in a state that serves requests'
     'read-only' => [TenantState::ReadOnly, 200, true],
     'suspended' => [TenantState::Suspended, 503, false],
     'exited' => [TenantState::Exited, 404, false],
+]);
+
+it('answers the serves-requests predicate the same way the host gate does', function (
+    TenantState $state,
+    bool $served,
+): void {
+    // Task T10 added `TenantWorkStates::permitsRequests()`, because the handoff
+    // has to ask "does this practice serve requests" on a **central** host,
+    // where no practice is current and `ResolveTenant` has nothing to say about
+    // one. `ResolveTenant::refusalForState()` stays as it is, because it answers
+    // more than a predicate can: it also decides which refusal a non-serving
+    // state gets, the 503 notice page or the neutral not-found page.
+    //
+    // Two answers to one question, so they are pinned equal here over real
+    // requests, in the shape `TenantSelectionTest` already pins
+    // `permitsBackgroundWork()` against the queue gate. A state that the
+    // predicate called serving and the gate refused would be a handoff token
+    // issued for a practice nobody can reach.
+    t10MatrixMoveTo($this->tenant, $state);
+
+    $reaches = $this->get('http://quarryfield.ots.test/t10/read')->getStatusCode() === 200;
+
+    expect(TenantWorkStates::permitsRequests($state))->toBe($served)
+        ->and($reaches)->toBe($served);
+})->with([
+    'active' => [TenantState::Active, true],
+    'read-only' => [TenantState::ReadOnly, true],
+    'suspended' => [TenantState::Suspended, false],
+    'exited' => [TenantState::Exited, false],
 ]);
 
 it('never names the practice on the notice page or the not-found page', function (TenantState $state): void {

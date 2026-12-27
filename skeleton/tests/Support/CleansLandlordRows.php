@@ -6,6 +6,7 @@ namespace Tests\Support;
 
 use Illuminate\Support\Facades\DB;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use OpenTibbStack\Core\Identity\HandoffToken;
 use OpenTibbStack\Core\Identity\PasskeyFactor;
 use OpenTibbStack\Core\Identity\RecoveryCodeFactor;
 use OpenTibbStack\Core\Identity\TotpFactor;
@@ -34,7 +35,9 @@ use Tests\TestCase;
  *
  * ## What it deletes, and in what order
  *
- * `identity_tenant` first, then the three factor tables — `identity_totp`,
+ * `identity_handoff_token` first, because it is the only table with a
+ * restricting foreign key to `identities` **and** to `tenants`. Then
+ * `identity_tenant`, then the three factor tables — `identity_totp`,
  * `identity_passkey` and `identity_recovery_code` — because every one of those
  * foreign keys to `identities` is `restrictOnDelete`, so the parent cannot go
  * first. Then `identities`, `tenants` and `failed_jobs`. Query builder
@@ -86,6 +89,10 @@ trait CleansLandlordRows
      * @var list<string>
      */
     private const array ROW_TABLES = [
+        // Before `identities` **and** before `tenants`: this is the only table
+        // in the suite with a restricting foreign key to both, so neither parent
+        // can go first (task T10).
+        HandoffToken::TABLE,
         IdentityTenant::TABLE,
         // The three factor tables, before `identities`: each one's foreign key to
         // it is `restrictOnDelete`, so the parent cannot go first. They were not

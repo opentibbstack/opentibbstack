@@ -20,6 +20,7 @@ use OpenTibbStack\Core\Contracts\CompletesSignIn;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Models\Landlord\Identity;
+use OpenTibbStack\Core\Models\Landlord\Tenant;
 use Throwable;
 
 /**
@@ -29,6 +30,18 @@ use Throwable;
  * The implementation behind {@see CompletesSignIn}, and the owner of sign-out.
  * Tasks T9, T12 and T13 each said in terms that nothing calls `Auth::login()`
  * before task T14; this is that task, and this is that call.
+ *
+ * ## Two ways in, one class
+ *
+ * {@see complete()} finishes a central sign-in from a pending second-factor
+ * session (task T14). {@see completeFromHandoff()} signs somebody in **on a
+ * practice host** against a handoff token (task T10, decision 0024 section 10).
+ * They share nothing but this class and the guard call, and that sharing is the
+ * point: the boundary decision 0022 section 1 draws is one file, and a second
+ * host is not a reason for a second file. The handoff's own machinery —
+ * admitting the pairing, finding the row, the one hash comparison, the
+ * conditional `UPDATE` — is {@see HandoffAdmission}'s and
+ * {@see HandoffTokens}', neither of which knows this class exists.
  *
  * ## The boundary, and what enforces it
  *
@@ -145,6 +158,18 @@ final class SignInSession implements CompletesSignIn
     public const string AUDIT_ACTION_SIGNED_OUT = 'identity.signed_out';
 
     /**
+     * A handoff token exchanged on a practice host (task T10, decision 0024
+     * section 10).
+     *
+     * A sign-in like any other, and a different action from
+     * {@see AUDIT_ACTION_SIGNED_IN} on purpose: the two happen on different
+     * hosts, prove different things and answer different questions in the
+     * Phase 4 viewer. This is the only identity action in Phase 2 whose entries
+     * carry a `tenant_id`.
+     */
+    public const string AUDIT_ACTION_HANDOFF = 'identity.handoff_exchanged';
+
+    /**
      * The audit subject type: the same row `CreateIdentity` writes about.
      */
     public const string AUDIT_SUBJECT = 'identity';
@@ -153,11 +178,12 @@ final class SignInSession implements CompletesSignIn
         private readonly WritesAudit $audit,
         private readonly DatabaseManager $databaseManager,
         private readonly PendingSecondFactor $pending,
-        private readonly SecondFactorEnrolment $factors,
-        private readonly MaySignIn $maySignIn,
+        private readonly SignableIdentity $signable,
         private readonly ActingIdentity $acting,
         private readonly CredentialVersion $version,
         private readonly RecoveryCodes $codes,
+        private readonly HandoffAdmission $admission,
+        private readonly HandoffTokens $tokens,
     ) {}
 
     /**
@@ -195,7 +221,7 @@ final class SignInSession implements CompletesSignIn
             return $this->refused();
         }
 
-        if (! $this->stillSignable($identity, $identityId)) {
+        if (! $this->stillSignable($identity)) {
             return $this->refused();
         }
 
@@ -224,6 +250,107 @@ final class SignInSession implements CompletesSignIn
         // keys below are copied from, and the guard keeps session data while it
         // rotates the id, so they are still there to copy.
         $this->pending->completed();
+
+        return true;
+    }
+
+    /**
+     * Sign somebody in on a practice host, against a handoff token (Phase 2
+     * deliverable 3, decision 0024 section 10, task T10).
+     *
+     * The second place in OTS that calls the guard, and it is in this class for
+     * the two reasons decision 0022 gives: section 1 lets exactly one class reach
+     * the guard, and section 3 lets exactly one class pin an audit actor — and
+     * the entry below is written at an instant when nobody is signed in, so it
+     * has to be pinned or it would be a `system` entry for the thing a person
+     * did.
+     *
+     * Everything about the token itself — finding the row, the one hash
+     * comparison, the conditional `UPDATE` — belongs to {@see HandoffTokens},
+     * which knows nothing about this class. What is here is the order.
+     *
+     * ## Inside the transaction, and in this order
+     *
+     *  1. the identity row, locked (inside {@see HandoffAdmission}, which reads
+     *     the credential version under `FOR UPDATE` first);
+     *  2. the rest of the admission: the account may sign in, holds a password
+     *     and a confirmed factor, belongs to this practice, and the practice
+     *     serves requests;
+     *  3. the spend, whose affected-row count is what makes the token single
+     *     use and what refuses a spent or an expired one;
+     *  4. the audit entry, pinned to the arriving account, carrying the
+     *     practice.
+     *
+     * One transaction, so the spend and the entry cannot land apart, and the
+     * entry is written **before** the guard so that an unwritable landlord
+     * leaves nobody signed in — task T9's shape for an accepted credential.
+     *
+     * ## After the commit, and in this order
+     *
+     *  5. a session already signed in **as somebody else** on this host is ended
+     *     and audited, through {@see signOut()}. It is after the commit and never
+     *     inside it, because that sign-out writes its own entry and nesting it in
+     *     a transaction that might roll back would throw the entry away with it —
+     *     decision 0023's reason for calling {@see refused()} only once the
+     *     transaction has closed. A session already signed in as the **same**
+     *     person is left alone: nothing ended, the guard moves it.
+     *  6. the factor time and method the token carried are planted on this
+     *     host's session, through {@see PendingSecondFactor}, the only class that
+     *     may touch those keys. After the sign-out, because invalidating a
+     *     session would wipe them.
+     *  7. the guard, which rotates the session id (`SessionGuard::updateSession()`
+     *     calls `migrate(true)`).
+     *
+     * The residual is the one decision 0023 section 7 already records for
+     * `complete()`, and it is the same window: a reset that commits between the
+     * commit here and `Auth::login()` still signs somebody in. Closing it means
+     * holding a landlord transaction open across a session write or re-checking
+     * after the guard, which is re-authentication — task T17's, as it is there.
+     *
+     * @param  HandoffToken  $row  The row {@see HandoffTokens::verify()} matched.
+     *                             Never built from input.
+     * @param  Identity  $identity  The row the token names, read fresh from the
+     *                              landlord database by the caller.
+     * @param  Tenant  $tenant  The practice this host resolved to, which the
+     *                          caller has already checked is the one the token
+     *                          names.
+     * @return bool True when somebody is now signed in on this host.
+     *
+     * @throws SignInUnavailable when the exchange could not be audited, in which
+     *                           case the token was not spent and nobody was
+     *                           signed in.
+     */
+    public function completeFromHandoff(HandoffToken $row, Identity $identity, Tenant $tenant): bool
+    {
+        $identityId = $identity->getKey();
+        $tenantId = $tenant->getKey();
+
+        if (! is_int($identityId) || ! is_int($tenantId)) {
+            return false;
+        }
+
+        if (! $this->auditedHandoff($row, $identity, $tenant, $identityId, $tenantId)) {
+            return false;
+        }
+
+        // After the commit. A different person's session on this host is ended
+        // and audited before the new one begins; the same person's is not,
+        // because the guard moves it rather than ending it.
+        $standing = $this->signedInIdentityId();
+
+        if ($standing !== null && $standing !== $identityId) {
+            $this->signOut();
+        }
+
+        // Before the guard and after any sign-out: `invalidate()` would have
+        // wiped these, and `Auth::login()` keeps session data while it rotates
+        // the id.
+        $this->pending->adoptFactorPass(
+            $row->factor_at?->getTimestamp(),
+            $row->factor_method,
+        );
+
+        Auth::login($identity);
 
         return true;
     }
@@ -336,22 +463,18 @@ final class SignInSession implements CompletesSignIn
      *
      * Three facts the pending state cannot vouch for, because it was written up
      * to ten minutes ago: the password may have been taken away, the last
-     * factor may have been removed, and — read through the one place that rule
-     * lives — the account type may not sign in at all.
+     * factor may have been removed, and the account type may not sign in at
+     * all.
+     *
+     * The three moved to {@see SignableIdentity} in task T10, unchanged and in
+     * the same order. They had to: the handoff asks the same question at a
+     * second moment, on a practice host, with no pending session in sight, and a
+     * second copy of three conditions is how two moments start disagreeing about
+     * who may sign in.
      */
-    private function stillSignable(Identity $identity, int $identityId): bool
+    private function stillSignable(Identity $identity): bool
     {
-        $password = $identity->password;
-
-        if (! is_string($password) || $password === '') {
-            return false;
-        }
-
-        if (! $this->factors->holdsAConfirmedFactor($identityId)) {
-            return false;
-        }
-
-        return $this->maySignIn->permits($identity);
+        return $this->signable->permits($identity);
     }
 
     /**
@@ -443,6 +566,69 @@ final class SignInSession implements CompletesSignIn
         }
     }
 
+    /**
+     * Admit, spend and audit a handoff token, in one transaction (task T10).
+     *
+     * Before the guard, so a failure leaves nobody signed in and nothing spent.
+     * The order inside is the one {@see completeFromHandoff()} sets out, and the
+     * identity row is locked first by {@see HandoffAdmission::permitsExchange()}
+     * (decision 0023 section 6).
+     *
+     * @throws SignInUnavailable
+     */
+    private function auditedHandoff(
+        HandoffToken $row,
+        Identity $identity,
+        Tenant $tenant,
+        int $identityId,
+        int $tenantId,
+    ): bool {
+        try {
+            return $this->landlord()->transaction(function () use (
+                $row,
+                $identity,
+                $tenant,
+                $identityId,
+                $tenantId,
+            ): bool {
+                if (! $this->admission->permitsExchange($identity, $tenant, $row->credential_version)) {
+                    return false;
+                }
+
+                if (! $this->tokens->spend($row)) {
+                    // Spent between the lookup and here, expired between them, or
+                    // raced by another request that got there first. Nothing was
+                    // written and nothing is audited.
+                    return false;
+                }
+
+                $this->acting->whileActingAs($identityId, function () use ($identityId, $tenantId, $row): void {
+                    $this->audit->write(
+                        action: self::AUDIT_ACTION_HANDOFF,
+                        subjectType: self::AUDIT_SUBJECT,
+                        subjectId: (string) $identityId,
+                        tenantId: $tenantId,
+                        // Which kind of factor the central sign-in passed, and
+                        // nothing else. No token, no selector, no handle, no
+                        // subdomain and no practice name (AGENTS.md rules 11 and
+                        // 12, decision 0015).
+                        context: ['second_factor' => $row->factor_method ?? 'unknown'],
+                    );
+                });
+
+                return true;
+            });
+        } catch (QueryException $exception) {
+            report(DriverDiagnosis::of($exception));
+
+            throw SignInUnavailable::auditFailed();
+        } catch (Throwable $exception) {
+            report($exception);
+
+            throw SignInUnavailable::auditFailed();
+        }
+    }
+
     private function landlord(): Connection
     {
         return $this->databaseManager->connection(LandlordMigrations::CONNECTION);
@@ -458,6 +644,32 @@ final class SignInSession implements CompletesSignIn
             action: self::AUDIT_ACTION_SIGNED_OUT,
             subjectType: self::AUDIT_SUBJECT,
             subjectId: (string) $identityId,
+            tenantId: self::currentTenantId(),
         );
+    }
+
+    /**
+     * The practice this request is on, or null (task T10).
+     *
+     * Every task T14 sign-out entry had `tenant_id` null, because a sign-out
+     * could only happen on a central host — there was nothing else to be on. The
+     * handoff puts sessions on practice hosts, so a sign-out can now end a
+     * session **inside** one, and an entry that did not say which practice would
+     * be the one record of somebody leaving a practice that does not name it.
+     *
+     * Read from the tenant the request was resolved to (`Tenancy\ResolveTenant`,
+     * from the host) and never from input (AGENTS.md rule 17). Null on a central
+     * host, in a console command and in a queued job, which is what every
+     * existing caller gets and why none of their entries change.
+     */
+    private static function currentTenantId(): ?int
+    {
+        if (! Tenant::checkCurrent()) {
+            return null;
+        }
+
+        $key = Tenant::current()?->getKey();
+
+        return is_int($key) ? $key : null;
     }
 }

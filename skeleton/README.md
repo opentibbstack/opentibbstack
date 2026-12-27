@@ -2394,10 +2394,121 @@ entries.
 everywhere, so the reset takes the account back from the next sign-in onward. Task T17 owes the rest,
 and `MASTERPLAN.md` carries it as an open item.
 
+## The handoff to a practice
+
+Decision 0004: "Sign-in: once on a central domain, then a token hands off to the tenant
+subdomain", and the token "is single-use, short-lived and bound to one user and one tenant".
+Decision 0024 is how that is built, and task T10's first pull request ships the mechanism
+behind `OpenTibbStack\Core\Contracts\HandsOffToTenant`. **It registers no route and ships no
+page**: the four screens, the `/account` form and the practice landing page are the second
+pull request, so nothing below is reachable from a browser yet.
+
+### Four legs, two hosts
+
+| Leg | Host | What happens |
+| --- | --- | --- |
+| 1 | a central host | The person chooses a practice. The server reads the membership row they named, refuses unless it is theirs, admits the pairing, remembers the practice in the central session, and sends the browser to the practice. |
+| 2 | the practice host | A fresh **browser handle** is minted into the practice host's own session, and the browser goes back to the central host it came from. |
+| 3 | a central host | The token is minted, bound to that identity, that practice and that handle, and sent to the browser in a page that posts it onward. |
+| 4 | the practice host | The token is verified, checked against the handle this host's session holds, spent with one conditional statement, audited, and only then is the guard called. |
+
+### Why four and not two
+
+Because of the browser handle, and the handle is the whole point. Without it, a link carrying
+an attacker's token signs the victim into the attacker's practice, and the victim then types
+patient records into a database the attacker reads. Single use and a short life do not touch
+that attack — the attacker is spending their own token on purpose. Binding the token to
+something the receiving host put in the browser **before** the token existed is what closes
+it, and that needs a leg on the practice host first.
+
+The handle is a secret while it is live: whoever learns one can bind a token of their own to
+the browser that holds it. So it expires on the token's own clamp, it is replaced on every
+arrival, and it is forgotten on every exchange, accepted or refused. What is left, and
+decision 0024 states it: somebody who can read a central host's access log **live**, within
+that window, holds a usable handle.
+
+### The token never travels in a URL
+
+A query string puts a credential in the practice host's access log, in the `Referer` of every
+sub-resource on the page that answers it, and in browser history. A fragment never reaches the
+server and still survives in history. So the token travels in a **POST body**, from an
+auto-submitting form, with `Cache-Control: no-store`.
+
+That is the one cross-host POST in the flow, and it carries the practice host's own session
+cookie. `session.same_site` is `lax`, and a browser sends a Lax cookie on a cross-origin POST
+only between **same-site** hosts — so **every central host must sit under the tenant domain
+space** (`ots.test`, or anything below it) for the handoff to work from it.
+`OpenTibbStack\Core\Tenancy\CentralHosts` still accepts a central host outside that space, for
+a surface that never hands off; the **handoff** refuses on such a host at the first leg, with
+the same one sentence every other refusal gives.
+
+The check is a plain suffix test on a dot boundary and not a registrable-domain test, so it
+also refuses some hosts a browser would call same-site — `auth.example.test` beside
+`demo.example.test`. Deciding that correctly needs a public suffix list, which is a
+dependency, a data file that goes stale and a new way for the application to refuse to start.
+The test is conservative in the safe direction instead.
+
+### One sentence for every refusal
+
+A membership that does not exist, a membership belonging to somebody else, an account type
+that may not sign in, an account with no password or no confirmed factor, a suspended
+practice, an exited practice, a central host that cannot hand off, a handle that is not a
+handle, a stale credential version, a token that was spent, a token that expired, a token for
+another practice: one answer, naming no practice (decision 0015) and not saying which of them
+it was.
+
+At the exchange the **shape** of the refusal depends on the browser handle and never on the
+token. A browser holding a live handle did leg 2 on this host a moment ago and is sent back to
+the central host; a browser that does not gets the neutral not-found page, which is what a
+stranger gets. Telling a dead token from an unknown one would say that the dead one was real.
+
+### What the exchange does, in order
+
+Inside one landlord transaction: the identity row is locked first (decision 0023 section 6),
+then the admission — the account may sign in, holds a password and a confirmed factor, belongs
+to this practice, the practice serves requests, and the credential version still matches what
+the token recorded — then the spend, `UPDATE … WHERE id = ? AND used_at IS NULL AND expires_at
+> ?` with the affected-row count checked, then the audit entry. After the commit: a session
+already signed in **as somebody else** on this host is ended and audited, the factor time and
+method the token carried are planted on this host's session for task T17, and the guard is
+called, which rotates the session id.
+
+A `read-only` practice is entered normally. Nothing in the exchange writes to a tenant
+database — the token row, the identity, the membership and the audit entry are all landlord
+rows and the session is in Redis — so the read-only write gate is never reached.
+
+### What is audited
+
+`identity.handoff_issued` on the central host and `identity.handoff_exchanged` on the practice
+host, and they are the first identity entries in Phase 2 to carry a `tenant_id`. A sign-out on
+a practice host now carries one too. A **refused** exchange writes nothing, like every other
+refused sign-in surface in Phase 2, for the reason task T9's `MASTERPLAN.md` row gives; task
+T18 owns the failed-attempt record and the rate limit that bounds it.
+
+### How long a token lives
+
+`OTS_HANDOFF_TOKEN_TTL`, in seconds. Unset means 60, clamped to 15..300. The same value
+expires the browser handle.
+
+### Old rows
+
+There is no scheduled cleanup. Every issue deletes **that identity's** spent and expired rows,
+inside the transaction that is already open. It loses no audited fact: both facts worth
+keeping are audit entries, append-only and never pruned. It does cost one question — "was a
+token issued and never used" can no longer be answered from the table once a later issue has
+swept it, and is answered from the audit log instead.
+
+### Signing out still ends one session only
+
+Cookies are host-only and practice sessions sit in per-tenant Redis key spaces, so somebody
+who has entered two practices and the central host holds three independent sessions and
+signing out of one leaves two. Sign-out everywhere is task T17, and this task makes it bigger:
+T17 now has to end sessions on hosts other than the one the request arrived on.
+
 ## Access: every route declares one rule
 
 Deny by default (Phase 2 deliverable 10, `AGENTS.md` rule 15). A route is reachable because
-it says so. Every route declares **exactly one** of three things, as middleware:
+it says so. Every route declares **exactly one** of four things, as middleware:
 
 | Declaration | Means | What it enforces |
 | --- | --- | --- |
@@ -2405,7 +2516,16 @@ it says so. Every route declares **exactly one** of three things, as middleware:
 | `ots.central` | a central screen for a signed-in person | an identity, and no current practice |
 | `ots.central:guest` | a central screen anybody may reach, such as sign-in | no current practice; an identity is optional |
 | `ots.central:pending` | a central screen for a session waiting for its second factor | no current practice; a pending second factor, inside its window |
+| `ots.practice` | a page inside a practice that needs no particular permission | a current practice, an identity, and a membership of that practice |
+| `ots.practice:guest` | the handoff exchange, which runs before anybody is signed in | a current practice; an identity is optional |
 | `ots.can:<permission>` | a page inside a practice | the permission, in the current practice |
+
+`ots.practice` arrived with task T10 and is the fourth. It exists because the handoff
+exchange runs **on a practice host with nobody signed in**, and none of the other three can
+carry such a route: `ots.public` enforces no host rule at all, `ots.central` refuses on a
+practice host by design, and `ots.can` needs the identity the exchange is about to create.
+Its bare mode asks for a membership as well as an identity, because a signed-in identity is a
+central fact and says nothing about this practice.
 
 ```php
 Route::get('/', fn () => view('welcome'))->middleware('ots.public');
@@ -2430,7 +2550,9 @@ nothing can declare an alias on it.
 
 | Cause | Answer |
 | --- | --- |
-| the route declares nothing, two things, an unknown permission or an unknown central mode | neutral not-found page |
+| the route declares nothing, two things, an unknown permission, or an unknown central or practice mode | neutral not-found page |
+| no current practice on an `ots.practice` route | neutral not-found page |
+| no identity, or no membership of this practice, on a bare `ots.practice` route | neutral not-found page |
 | no identity on an `ots.central` route | **302** to `/sign-in` |
 | no pending second factor, or a stale one, on an `ots.central:pending` route | **302** to `/sign-in` |
 | no identity on an `ots.central` route asking for JSON | neutral not-found page |
@@ -2451,9 +2573,9 @@ resolves to a practice. `ots.can` keeps the neutral page for the same reason —
 on a practice subdomain, and reaching a practice from a central session is the handoff token
 (task T10), not a redirect.
 
-### The two refusing declarations run before the CSRF check
+### The refusing declarations run before the CSRF check
 
-`ots.central` and `ots.can` are ordered ahead of `PreventRequestForgery` in `bootstrap/app.php`.
+`ots.central`, `ots.practice` and `ots.can` are ordered ahead of `PreventRequestForgery` in `bootstrap/app.php`.
 Laravel does not put its CSRF middleware in the priority list and `SortedMiddleware` only reorders
 entries that are in it, so until task T9 the CSRF check answered first: a POST with no token on a
 practice subdomain was a **419** where the same POST on an unknown host is the neutral **404**, and
@@ -2462,6 +2584,16 @@ that difference tells a stranger the subdomain belongs to the platform.
 The CSRF check still runs — it moved, it did not go. `tests/Architecture/MiddlewareOrderTest.php`
 pins both facts, because no feature test can see a 419:
 `PreventRequestForgery::handle()` returns early under the test runner.
+
+**One path is exempt from the check altogether**: `practice/enter`, the handoff exchange
+(task T10). It has to be — the form is served by the *central* host, which cannot read the
+practice host's CSRF token and must never be able to, because the two sessions are host-only.
+What replaces it is the browser handle, a random value in the practice host's own session
+bound to a token that is single use and dead in a minute, which is what a CSRF token is plus
+three properties a CSRF token does not have. The exemption also means **no 419 is reachable on
+that path at all**, so the answer there is byte-identical to the answer on a host the platform
+has never heard of. `tests/Architecture/CsrfExemptionTest.php` pins the list to exactly that
+one path; a second entry needs a new decision.
 
 ### Where the answer comes from
 
@@ -2493,9 +2625,10 @@ visible diff.
 
 Central sign-in finishes from task T14: a pending session that has passed a factor becomes a
 signed-in one when the person chooses Continue, and `GET /account` is the first route to declare the
-bare `ots.central`. There is still nowhere to go from there — the handoff token to a practice
-subdomain is task T10 and the tenant picker is task T11, so `ots.can` is still proved on probe
-routes. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no
+bare `ots.central`. Task T10's first half ships the mechanism that goes somewhere from there — see
+**The handoff to a practice** above — but **no route and no page**: the four screens are task T10's
+second pull request, and the tenant picker is task T11, so `ots.practice` and `ots.can` are both
+still proved on probe routes registered inside the tests. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no
 procedural pages (Phase 5), no MFA or suspension check on the access path, and no field-level deny
 (Phase 4). Serving files over HTTP from the local disk is off
 (`filesystems.disks.local.serve`): those are framework routes that cannot declare anything, and

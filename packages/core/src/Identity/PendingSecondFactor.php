@@ -595,6 +595,48 @@ final class PendingSecondFactor
     }
 
     /**
+     * Carry a factor pass that happened **on another host** into this session
+     * (Phase 2 deliverable 3, decision 0024 section 10, task T10).
+     *
+     * Called by {@see SignInSession::completeFromHandoff()} before the guard,
+     * and by nothing else.
+     *
+     * The handoff signs somebody in on a practice host, where no second factor
+     * was ever passed and no pending session ever existed: the factor was passed
+     * minutes earlier on a central host, and the token row carried the two facts
+     * across. So this writes the same two keys {@see completed()} writes, from
+     * values a caller supplies rather than from the pending state.
+     *
+     * It is here and not in `Identity\HandoffSession`, which owns the handoff's
+     * own keys, because `ots.factor_*` is **this** class's vocabulary: decision
+     * 0022 section 1's sweep pins those literals to this file, and task T17 will
+     * read them through {@see factorPassedAt()} and {@see factorMethod()}
+     * wherever the session is. A second writer spelling the same keys would be
+     * the thing that sweep exists to stop.
+     *
+     * No window and no binding are applied, and none can be: the pass is a fact
+     * the server recorded on a landlord row it wrote, not a claim this session
+     * is making. A null is written as nothing rather than as a null, so that
+     * {@see factorPassedAt()} cannot start answering "passed at no time".
+     *
+     * @param  int|null  $at  When the factor was passed, as a Unix timestamp.
+     * @param  string|null  $method  Which kind of factor it was, never which
+     *                               credential.
+     */
+    public function adoptFactorPass(?int $at, ?string $method): void
+    {
+        $session = ($this->session)();
+
+        if ($at !== null) {
+            $session->put(self::FACTOR_AT_KEY, $at);
+        }
+
+        if ($method !== null && $method !== '') {
+            $session->put(self::FACTOR_METHOD_KEY, $method);
+        }
+    }
+
+    /**
      * When the factor that opened this signed-in session was passed, or null.
      *
      * No binding and no window: this session is not pending any more, and the

@@ -113,6 +113,57 @@ final readonly class CredentialVersion
     }
 
     /**
+     * The version this row holds right now, read under `FOR UPDATE` (task T10).
+     *
+     * Not a comparison: this is the read that **records** a version, for the
+     * handoff token row that a later exchange compares against
+     * ({@see matchesLocked()}). It is here rather than in the caller so that one
+     * class owns every read of `identities.credential_version`, and because the
+     * lock it takes is the lock decision 0023 section 6 requires a transaction on
+     * the identity path to take first.
+     *
+     * Must be called with a landlord transaction already open.
+     *
+     * @return int|null Null when the row is gone, which the caller answers as a
+     *                  refusal.
+     */
+    public function lockedVersion(int $identityId): ?int
+    {
+        return $this->storedVersion($identityId, locking: true);
+    }
+
+    /**
+     * The same locking comparison, against a number the **server** recorded
+     * rather than one a session claims (Phase 2 deliverable 3, decision 0024
+     * section 7, task T10).
+     *
+     * The handoff needs this comparison on a practice host, where there is no
+     * pending session at all: what it compares is the number
+     * `Identity\HandoffTokens` wrote onto the token row when the token was
+     * issued. That number came off the identity row the server had just read, so
+     * AGENTS.md rule 17 is satisfied by where it comes from rather than by this
+     * method distrusting it.
+     *
+     * It is a sibling of {@see matchesPendingLocked()} and not a widening of it,
+     * deliberately: that method's contract is "read through the pending session,
+     * never from input", and a parameter that let a caller supply the recorded
+     * number would have taken that guarantee away from the four callers decision
+     * 0023 section 7 lists.
+     *
+     * Must be called with a landlord transaction already open, for the reason the
+     * class docblock gives.
+     *
+     * @param  int  $identityId  Resolved on the server by the caller.
+     * @param  int  $recorded  What the row held when the token was issued.
+     */
+    public function matchesLocked(int $identityId, int $recorded): bool
+    {
+        $stored = $this->storedVersion($identityId, locking: true);
+
+        return $stored !== null && $stored === $recorded;
+    }
+
+    /**
      * Compare what the session recorded against what the row holds.
      */
     private function matches(?int $stored): bool

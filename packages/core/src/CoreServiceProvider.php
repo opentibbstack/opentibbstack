@@ -31,6 +31,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use OpenTibbStack\Core\Access\CentralRoute;
 use OpenTibbStack\Core\Access\PermissionCatalogue;
+use OpenTibbStack\Core\Access\PracticeRoute;
 use OpenTibbStack\Core\Access\PublicRoute;
 use OpenTibbStack\Core\Access\RefuseUndeclaredRoutes;
 use OpenTibbStack\Core\Access\RequirePermission;
@@ -59,6 +60,7 @@ use OpenTibbStack\Core\Console\TenantOrphansCommand;
 use OpenTibbStack\Core\Console\TenantStatusCommand;
 use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
 use OpenTibbStack\Core\Contracts\CompletesSignIn;
+use OpenTibbStack\Core\Contracts\HandsOffToTenant;
 use OpenTibbStack\Core\Contracts\PermissionRegistry;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\VerifiesPasskeys;
@@ -72,6 +74,10 @@ use OpenTibbStack\Core\Encryption\Totp;
 use OpenTibbStack\Core\Identity\CredentialVersion;
 use OpenTibbStack\Core\Identity\DummyCredential;
 use OpenTibbStack\Core\Identity\GeneratesTotpCodes;
+use OpenTibbStack\Core\Identity\HandoffAdmission;
+use OpenTibbStack\Core\Identity\HandoffLifetime;
+use OpenTibbStack\Core\Identity\HandoffSession;
+use OpenTibbStack\Core\Identity\HandoffTokens;
 use OpenTibbStack\Core\Identity\MaySignIn;
 use OpenTibbStack\Core\Identity\PasskeyCeremonies;
 use OpenTibbStack\Core\Identity\PasskeyScope;
@@ -82,13 +88,16 @@ use OpenTibbStack\Core\Identity\ResetIdentityFactors;
 use OpenTibbStack\Core\Identity\SecondFactorEnrolment;
 use OpenTibbStack\Core\Identity\SecondFactorLanding;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
+use OpenTibbStack\Core\Identity\SignableIdentity;
 use OpenTibbStack\Core\Identity\SignInSession;
+use OpenTibbStack\Core\Identity\TenantHandoff;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
 use OpenTibbStack\Core\Identity\VerifyPasskey;
 use OpenTibbStack\Core\Identity\VerifyTotp;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Tenancy\CentralDomain;
 use OpenTibbStack\Core\Tenancy\CentralHosts;
+use OpenTibbStack\Core\Tenancy\HandoffHosts;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 use Spatie\Multitenancy\Contracts\IsTenant;
@@ -333,6 +342,14 @@ final class CoreServiceProvider extends ServiceProvider
         $this->app->singleton(MaySignIn::class);
 
         $this->app->singleton(
+            SignableIdentity::class,
+            static fn (Application $app): SignableIdentity => new SignableIdentity(
+                $app->make(SecondFactorEnrolment::class),
+                $app->make(MaySignIn::class),
+            ),
+        );
+
+        $this->app->singleton(
             VerifyCredentials::class,
             static fn (Application $app): VerifyCredentials => new VerifyCredentials(
                 $app->make(WritesAudit::class),
@@ -556,11 +573,12 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(WritesAudit::class),
                 $app->make(DatabaseManager::class),
                 $app->make(PendingSecondFactor::class),
-                $app->make(SecondFactorEnrolment::class),
-                $app->make(MaySignIn::class),
+                $app->make(SignableIdentity::class),
                 $app->make(ActingIdentity::class),
                 $app->make(CredentialVersion::class),
                 $app->make(RecoveryCodes::class),
+                $app->make(HandoffAdmission::class),
+                $app->make(HandoffTokens::class),
             ),
         );
 
@@ -570,6 +588,106 @@ final class CoreServiceProvider extends ServiceProvider
         $this->app->singleton(
             CompletesSignIn::class,
             static fn (Application $app): CompletesSignIn => $app->make(SignInSession::class),
+        );
+
+        $this->registerHandoff();
+    }
+
+    /**
+     * The handoff from a central host to a practice (Phase 2 deliverable 3,
+     * decision 0024, task T10).
+     *
+     * Four classes and a contract. The dependency order is spelt out in
+     * {@see TenantHandoff}'s docblock, including why none of it closes a
+     * construction cycle through `WritesAudit`: nothing below names
+     * {@see TenantHandoff}, {@see HandoffTokens} does not name
+     * {@see SignInSession}, and {@see HandoffAdmission} does not name
+     * {@see HandoffTokens}.
+     *
+     * The hasher is injected rather than reached through the `Hash` facade, for
+     * the reason {@see registerCredentials()} gives, and it is the same hasher the
+     * password and recovery-code paths use: one hasher, one habit.
+     */
+    private function registerHandoff(): void
+    {
+        $this->app->singleton(
+            HandoffLifetime::class,
+            static fn (Application $app): HandoffLifetime => new HandoffLifetime(
+                $app->make(ConfigRepository::class),
+            ),
+        );
+
+        $this->app->singleton(
+            HandoffSession::class,
+            static fn (Application $app): HandoffSession => new HandoffSession(
+                // Illuminate\Contracts\Session\Session is aliased to
+                // `session.store`, so the contract resolves the request's own
+                // store without naming the concrete class — the shape
+                // PendingSecondFactor is bound in.
+                static fn (): Session => $app->make(Session::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+                $app->make(HandoffLifetime::class),
+            ),
+        );
+
+        $this->app->singleton(
+            HandoffAdmission::class,
+            static fn (Application $app): HandoffAdmission => new HandoffAdmission(
+                $app->make(SignableIdentity::class),
+                $app->make(TenantMembership::class),
+                $app->make(CredentialVersion::class),
+            ),
+        );
+
+        $this->app->singleton(
+            HandoffTokens::class,
+            static fn (Application $app): HandoffTokens => new HandoffTokens(
+                $app->make(WritesAudit::class),
+                $app->make(DatabaseManager::class),
+                $app->make(HashManager::class),
+                // The same stand-in hash every other credential path compares
+                // against when there is no credential, so that a guess at a token
+                // costs what a real one costs.
+                $app->make(DummyCredential::class),
+                $app->make(HandoffAdmission::class),
+                $app->make(CredentialVersion::class),
+                $app->make(HandoffLifetime::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
+
+        $this->app->singleton(
+            HandoffHosts::class,
+            static fn (Application $app): HandoffHosts => new HandoffHosts(
+                $app->make(CentralHosts::class),
+                CentralDomain::fromConfigValue(
+                    $app->make(ConfigRepository::class)->get(CentralDomain::CONFIG_KEY),
+                ),
+            ),
+        );
+
+        $this->app->singleton(
+            TenantHandoff::class,
+            static fn (Application $app): TenantHandoff => new TenantHandoff(
+                $app->make(HandoffSession::class),
+                $app->make(HandoffTokens::class),
+                $app->make(HandoffAdmission::class),
+                $app->make(SignInSession::class),
+                $app->make(PendingSecondFactor::class),
+                $app->make(HandoffHosts::class),
+                CentralDomain::fromConfigValue(
+                    $app->make(ConfigRepository::class)->get(CentralDomain::CONFIG_KEY),
+                ),
+                static fn (): IsTenant => $app->make(IsTenant::class),
+            ),
+        );
+
+        // Through the contract as well, because that is the only name an
+        // application may use (decision 0014 section 2) and the one the handoff
+        // controllers type-hint.
+        $this->app->singleton(
+            HandsOffToTenant::class,
+            static fn (Application $app): HandsOffToTenant => $app->make(TenantHandoff::class),
         );
     }
 
@@ -637,6 +755,15 @@ final class CoreServiceProvider extends ServiceProvider
                     }
                 },
                 $app->make(PendingSecondFactor::class),
+            ),
+        );
+
+        $this->app->singleton(
+            PracticeRoute::class,
+            static fn (Application $app): PracticeRoute => new PracticeRoute(
+                static fn (): IsTenant => $app->make(IsTenant::class),
+                $app->make(TenantMembership::class),
+                $app->make(NeutralNotFound::class),
             ),
         );
 

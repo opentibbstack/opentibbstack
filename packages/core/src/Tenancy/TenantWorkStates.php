@@ -109,6 +109,37 @@ final class TenantWorkStates
     }
 
     /**
+     * Whether a tenant in this state serves an HTTP request at all (task T10,
+     * Phase 2 deliverable 3).
+     *
+     * `active` and `read-only` are served; `suspended` and `exited` are not.
+     * This is the same question {@see ResolveTenant::refusalForState()} answers
+     * in the global host gate — and that method stays as it is, because it
+     * answers more than this one does: it also decides *which* refusal a
+     * non-serving state gets, the 503 notice page for `suspended` and the
+     * neutral not-found page for `exited` (decision 0008). What it cannot do is
+     * be asked as a predicate, which is what the handoff needs
+     * (`Identity\HandoffAdmission`): a token is issued on a central host, where
+     * no practice is current and the gate has nothing to say about one.
+     *
+     * The two are pinned equal by `skeleton/tests/Feature/TenantStateMatrixTest.php`
+     * rather than left to agree by inspection, in the shape
+     * `TenantSelectionTest` already pins {@see permitsBackgroundWork()} against
+     * the queue gate.
+     *
+     * Note that this is **not** the same answer as {@see permitsWrites()}: a
+     * `read-only` practice serves every request and refuses the writes, which is
+     * {@see TenantWriteGate}'s half of decision 0008.
+     */
+    public static function permitsRequests(TenantState $state): bool
+    {
+        return match ($state) {
+            TenantState::Active, TenantState::ReadOnly => true,
+            TenantState::Suspended, TenantState::Exited => false,
+        };
+    }
+
+    /**
      * Every state that permits a write, in the order `TenantState` declares
      * them.
      *

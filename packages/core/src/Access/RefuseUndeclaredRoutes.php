@@ -16,7 +16,8 @@ use Illuminate\Routing\Events\RouteMatched;
  * Deny by default, for every matched route (Phase 2 deliverable 10,
  * acceptance check "a route with no declared permission is refused", task T7).
  *
- * A route is reachable because it declares one of three things. This listener is
+ * A route is reachable because it declares one of four things (three until task
+ * T10 added `ots.practice`). This listener is
  * what makes the sentence true for routes nobody remembered to declare: it runs
  * on every match, reads the declaration through {@see RouteDeclarations}, and
  * throws {@see RouteDeclarationInvalid} when there is not exactly one valid one.

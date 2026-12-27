@@ -77,6 +77,18 @@ enum DeclarationRefusal: string
     case UnknownCentralMode = 'unknown-central-mode';
 
     /**
+     * `ots.practice:<something>` naming a mode the middleware does not offer
+     * (task T10). The alias takes one optional argument — `guest` — and a
+     * misspelling of it must fail closed for the reason
+     * {@see UnknownCentralMode} gives, which applies here with the consequences
+     * swapped round: read as a bare `ots.practice` it would silently ask a
+     * handoff route for the identity the handoff is about to create, and read as
+     * `guest` it would silently open a practice page to anybody who can reach
+     * the host.
+     */
+    case UnknownPracticeMode = 'unknown-practice-mode';
+
+    /**
      * One line for the log and for the checker's failure message. It names the
      * defect and what to do, and it names no identity, no tenant and no role.
      */
@@ -84,15 +96,17 @@ enum DeclarationRefusal: string
     {
         return match ($this) {
             self::Missing => 'declares no access rule. Every route declares exactly one of '
-                .'ots.public, ots.central or ots.can:<permission>.',
+                .'ots.public, ots.central, ots.practice or ots.can:<permission>.',
             self::Several => 'declares more than one access rule. Exactly one of ots.public, '
-                .'ots.central or ots.can:<permission>, never two.',
+                .'ots.central, ots.practice or ots.can:<permission>, never two.',
             self::PermissionNameMissing => 'declares ots.can with no permission name.',
             self::SeveralPermissionNames => 'declares ots.can with more than one permission name. '
                 .'One route, one permission.',
             self::UnregisteredPermission => 'declares a permission the installed code does not offer.',
             self::UnknownCentralMode => 'declares ots.central with a mode it does not offer. The alias takes '
                 .'no argument, or one of the arguments guest and pending.',
+            self::UnknownPracticeMode => 'declares ots.practice with a mode it does not offer. The alias '
+                .'takes no argument, or the argument guest.',
         };
     }
 }
