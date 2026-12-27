@@ -99,19 +99,6 @@ final readonly class HandoffSession
     public const string CENTRAL_KEY = 'ots.handoff_central';
 
     /**
-     * Every key this class owns, so that {@see endHandoff()} cannot be written
-     * with one of them forgotten.
-     *
-     * @var list<string>
-     */
-    private const array ALL_KEYS = [
-        self::TENANT_KEY,
-        self::HANDLE_KEY,
-        self::HANDLE_AT_KEY,
-        self::CENTRAL_KEY,
-    ];
-
-    /**
      * @param  Closure(): Session  $session  The request's own session store, as a
      *                                       factory: this is a singleton and the
      *                                       store is per request — the shape
@@ -225,8 +212,13 @@ final readonly class HandoffSession
      * with nothing left to bind.
      *
      * The central host is deliberately kept, because the refusal answer is a
-     * redirect to it and that is decided after this is called. It is forgotten
-     * with everything else by {@see endHandoff()}.
+     * redirect to it and that is decided after this is called — and, on an
+     * accepted exchange, because the sign-out control on the practice page needs
+     * it later ({@see rememberCentralHost()}).
+     *
+     * Nothing here ends a session. Ending one is
+     * {@see SignInSession::signOut()}'s, and it invalidates the whole store,
+     * which takes every key above with it.
      */
     public function forgetHandle(): void
     {
@@ -237,19 +229,27 @@ final readonly class HandoffSession
     }
 
     /**
-     * Forget everything this class owns.
+     * Write the central host back onto a session the exchange has just replaced.
      *
-     * For the end of a handoff on either host. It is not a sign-out: ending a
-     * session is {@see SignInSession::signOut()}'s, and this only clears the
-     * keys above.
+     * An exchange that finds **somebody else** signed in on this practice host
+     * ends that session first ({@see SignInSession::completeFromHandoff()}), and
+     * `invalidate()` takes {@see CENTRAL_KEY} with it — so the browser that has
+     * just entered would have nothing left to say where it came from, and the
+     * sign-out control on the practice page would send it to the canonical
+     * central host instead of the one it holds a session on. That is a sign-out
+     * which drops somebody on a host where they are a stranger.
+     *
+     * So the host is written again, after the exchange and from the value that
+     * was resolved **before** it — the same validated host {@see beginHandle()}
+     * stored, never one that arrived with this request.
+     *
+     * @param  string  $centralHost  Already validated by the caller against the
+     *                               configured central hosts, as
+     *                               {@see beginHandle()} requires.
      */
-    public function endHandoff(): void
+    public function rememberCentralHost(string $centralHost): void
     {
-        $session = ($this->session)();
-
-        foreach (self::ALL_KEYS as $key) {
-            $session->forget($key);
-        }
+        ($this->session)()->put(self::CENTRAL_KEY, $centralHost);
     }
 
     /**

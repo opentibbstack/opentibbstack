@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Auth\HandoffController;
 use App\Http\Controllers\Auth\PasskeyController;
 use App\Http\Controllers\Auth\RecoveryController;
 use App\Http\Controllers\Auth\SignInController;
 use App\Http\Controllers\Auth\TotpController;
+use App\Http\Controllers\PracticeController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -14,7 +16,8 @@ use Illuminate\Support\Facades\Route;
 |--------------------------------------------------------------------------
 |
 | Every route declares exactly one access rule (Phase 2 deliverable 10, task
-| T7): ots.public, ots.central or ots.can:<permission>. A route that declares
+| T7): ots.public, ots.central, ots.practice or ots.can:<permission>. A route
+| that declares
 | none is refused before its handler is entered, and
 | tests/Architecture/RouteTableDeclarationTest.php fails the check command if one
 | is registered.
@@ -152,6 +155,67 @@ Route::middleware('ots.central:pending')->group(function (): void {
 
 Route::middleware('ots.central')->group(function (): void {
     Route::get('/account', [SignInController::class, 'account'])->name('ots.account');
+
+    /*
+    | The two central legs of the handoff (Phase 2 deliverable 3, decision 0024,
+    | task T10 PR B).
+    |
+    | The bare ots.central and not guest: a handoff starts from a signed-in
+    | central session, and there is nothing here for a stranger to start.
+    |
+    | Leg 1 is a POST because it writes — core remembers the chosen practice in
+    | the central session, so that leg 3 does not take it from a query — and
+    | because a GET that did so could be triggered from an <img> tag.
+    |
+    | Leg 3 is a GET that mints a credential, which is the one place in OTS that
+    | pair appears, and the shape of the flow is what asks for it: leg 2 is a
+    | redirect from another host and a redirect cannot be a POST. What makes it
+    | safe is the browser handle it carries, which the practice host minted into
+    | its own session before the token existed, so a GET somebody else triggers
+    | mints nothing they can spend. A reload mints nothing either: core forgets
+    | the remembered practice on success and keeps it only on a refusal, so that
+    | somebody whose practice was briefly unreachable can press the button again.
+    */
+    Route::post('/handoff', [HandoffController::class, 'start'])->name('ots.handoff.start');
+    Route::get('/handoff/issue', [HandoffController::class, 'issue'])->name('ots.handoff.issue');
+});
+
+/*
+| Inside a practice (Phase 2 deliverable 3, decision 0024 section 5, task T10
+| PR B). The first routes in OTS on a practice host.
+|
+| The two handoff legs declare ots.practice:guest — a current practice, and an
+| identity is optional — because the exchange is the request that creates the
+| identity on this host. The landing page and sign-out declare the bare
+| ots.practice: a current practice, an identity, and a membership of it.
+| Deliberately not a permission, because a landing page or a sign-out control
+| behind one is a page somebody whose role changed cannot reach, which turns a
+| role edit into a lockout.
+|
+| POST /practice/enter is the one path in OTS exempt from the CSRF check, set in
+| bootstrap/app.php and pinned to exactly that path by
+| tests/Architecture/CsrfExemptionTest.php. It has to be: the form is served by
+| the central host, which cannot read this host's CSRF token and must never be
+| able to. What replaces it is the browser handle, which is a random value in
+| this host's own session bound to a token that is single use and dead in a
+| minute. Sign-out is not exempt and carries an ordinary token, because the page
+| that submits it is served by this host.
+|
+| Sign-out is a POST for the reason the central one is: a GET sign-out can be
+| triggered from an <img> tag on any page on the internet.
+*/
+
+Route::middleware('ots.practice:guest')->group(function (): void {
+    Route::get('/practice/enter', [PracticeController::class, 'arrive'])
+        ->name('ots.practice.arrive');
+    Route::post('/practice/enter', [PracticeController::class, 'enter'])
+        ->name('ots.practice.enter');
+});
+
+Route::middleware('ots.practice')->group(function (): void {
+    Route::get('/practice', [PracticeController::class, 'show'])->name('ots.practice.home');
+    Route::post('/practice/sign-out', [PracticeController::class, 'destroy'])
+        ->name('ots.practice.sign-out');
 });
 
 /*

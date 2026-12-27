@@ -111,13 +111,5 @@ it('falls back to a configured central host that cannot hand off only by refusin
     // target either — the fallback is the canonical host, which can.
     $hosts = t10Hosts('ots.test,other.test');
 
-    expect($hosts->resolveCentralHost('other.test'))->toBe('ots.test')
-        ->and($hosts->canonicalPermits())->toBeTrue();
-});
-
-it('says when the canonical host cannot hand off at all', function (): void {
-    // A platform whose canonical host sits outside the tenant domain space has
-    // nowhere safe to fall back to, and the issue leg refuses rather than
-    // minting a token nobody can spend.
-    expect(t10Hosts('other.test,ots.test')->canonicalPermits())->toBeFalse();
+    expect($hosts->resolveCentralHost('other.test'))->toBe('ots.test');
 });

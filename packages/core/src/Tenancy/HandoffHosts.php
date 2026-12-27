@@ -115,19 +115,6 @@ final readonly class HandoffHosts
     }
 
     /**
-     * Whether the canonical central host can hand off at all.
-     *
-     * The fallback in {@see resolveCentralHost()} is only safe if the host it
-     * falls back to works, and on a platform whose canonical host sits outside
-     * the tenant domain space it does not. Asked by the issue leg, which refuses
-     * rather than minting a token nobody can spend.
-     */
-    public function canonicalPermits(): bool
-    {
-        return $this->permits($this->hosts->canonical());
-    }
-
-    /**
      * Whether this host is the tenant domain space or sits under it.
      *
      * The dot is part of the comparison, so `notots.test` is not under

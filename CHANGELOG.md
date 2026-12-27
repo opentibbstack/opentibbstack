@@ -17,6 +17,62 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **The handoff screens: choosing a practice, entering it and leaving it** (task P2-T10, PR B).
+  The second half of deliverable 3. PR A shipped the mechanism behind
+  `OpenTibbStack\Core\Contracts\HandsOffToTenant` and registered no route; this ships the six
+  routes and the four pages, so a person can now sign in centrally and end up inside a practice.
+
+  **Six routes.** `POST /handoff` and `GET /handoff/issue` declare `ots.central`;
+  `GET` and `POST /practice/enter` declare `ots.practice:guest`; `GET /practice` and
+  `POST /practice/sign-out` declare the bare `ots.practice`. The first routes in OTS on a
+  practice host. `POST /practice/enter` is the one CSRF-exempt path, which the exemption test
+  has pinned since PR A; sign-out carries an ordinary token, because the page that submits it
+  is served by the same host.
+
+  **`/account` lists the practices an account belongs to**, one form each, posting a membership
+  id and never a tenant id or a subdomain. Each is named by subdomain and never by practice
+  name (decision 0015), ordered by subdomain, with the practices loaded in one query. The list
+  carries **no practice state**: a suspended practice is listed like any other, and choosing it
+  answers the one refusal sentence. An account that is a member of nothing gets one plain
+  sentence.
+
+  **One refusal, one sentence, one set of bytes.** `That practice is not available.` with status
+  422, re-rendering the account page in place, for every cause — a membership that is somebody
+  else's, an id no row holds, a suspended or exited practice, a central host that cannot hand
+  off, a handle that is not a handle. Asserted as whole-response equality across eight causes
+  rather than claimed in a comment.
+
+  **The issue page needs no JavaScript to work.** `public/js/handoff.js` submits the form that
+  carries the token; the page also has an ordinary, always-visible **Continue** button rather
+  than one inside `<noscript>`, because a script that is blocked, missing or broken leaves a
+  `<noscript>` block silent. No inline script, no Vite, nothing from another host. The response
+  carries `Cache-Control: no-store`, and all four legs carry `Referrer-Policy: no-referrer`.
+
+  **A refused exchange answers the neutral not-found page with one stated difference.** The
+  application layer may not name `Tenancy\NeutralNotFound` (decision 0014 section 4), so the
+  controller throws `App\Exceptions\HandoffRefused` and `bootstrap/app.php` renders it through
+  the same call the host gate makes: same status, same body bytes. The headers differ by the
+  session and XSRF cookies, because this refusal happens after `StartSession` and an unknown
+  host is refused before any session exists. The cookies are deliberately not stripped, and the
+  difference is accepted: `GET /` and `GET /practice/enter` already confirm that a practice host
+  exists. The exception is registered as **not reported** — the path is an unauthenticated POST
+  and a reported exception would be a log a stranger can fill — and carries no token, handle, id
+  or previous exception.
+
+  **`HandsOffToTenant::leave()`**, one new method on an unreleased contract (approved by Max on
+  2026-12-27, recorded in decision 0024). It ends the practice host's session, audits it with
+  the practice on the entry, and answers the central origin to return to — the host the browser
+  came from, or the canonical one. The host is read **before** the session is ended, because
+  ending it is what throws it away, and the exchange now writes it back after signing a
+  different person out, so somebody who has just entered is not later dropped on a central host
+  they hold no session on.
+
+  **Removed:** `Tenancy\HandoffHosts::canonicalPermits()`, which nothing called, and
+  `Identity\HandoffSession::endHandoff()` with its key list, which nothing needs now that
+  sign-out invalidates the whole store. `HandsOffToTenant::start()`'s docblock said an unknown
+  central host was replaced with the canonical one; the code refuses it, and the docblock now
+  says so.
+
 - **Recovery codes, a credential version, and an audited operator reset** (task P2-T14, PR B). The
   rest of deliverable 5, and the answer to a debt decisions 0020 and 0021 both record: "no operator
   command clears a factor", and "turning passkeys off while an identity holds only passkeys leaves

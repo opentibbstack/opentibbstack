@@ -33,6 +33,11 @@ use Spatie\Multitenancy\Contracts\IsTenant;
  * of the legs and nothing else — it resolves what each leg needs, asks one of
  * those two, and answers an origin.
  *
+ * {@see leave()} is the way out and not a fifth leg: it reads the central host
+ * the practice session has been holding since leg 2, then asks
+ * {@see SignInSession} to end and audit the session. The order is the whole
+ * method — ending the session is what destroys the thing it has to answer with.
+ *
  * ## There is no construction cycle, and that is why the split is this way round
  *
  * `AuditLog` holds `Audit\ActorResolver`, which holds a closure naming
@@ -236,10 +241,11 @@ final readonly class TenantHandoff implements HandsOffToTenant
         }
 
         // Where a refused browser goes, decided before anything is spent and from
-        // the handle alone.
-        $refusalOrigin = TenantHost::originForHost(
-            $this->hosts->resolveCentralHost($this->session->centralHost()),
-        );
+        // the handle alone. The host is kept as well as the origin, because an
+        // accepted exchange has to write it back (below).
+        $centralHost = $this->hosts->resolveCentralHost($this->session->centralHost());
+
+        $refusalOrigin = TenantHost::originForHost($centralHost);
 
         try {
             $row = $this->tokens->verify($token);
@@ -271,9 +277,20 @@ final readonly class TenantHandoff implements HandsOffToTenant
 
             $entered = $this->signIn->completeFromHandoff($row, $identity, $tenant);
 
-            return $entered
-                ? ['entered' => true, 'refusal_origin' => null]
-                : self::refused($refusalOrigin);
+            if (! $entered) {
+                return self::refused($refusalOrigin);
+            }
+
+            // Written back after the exchange, from the host resolved before it.
+            // An exchange that found somebody else signed in on this host ended
+            // that session, and `invalidate()` took this key with it — so without
+            // this, the sign-out control on the practice page would send the
+            // person who has just entered to the canonical central host rather
+            // than to the one they hold a session on. The value is the validated
+            // one, never anything that arrived with this request.
+            $this->session->rememberCentralHost($centralHost);
+
+            return ['entered' => true, 'refusal_origin' => null];
         } finally {
             // Whatever happened, including a throw: a handle that survived a
             // refusal would be a live secret somebody could keep presenting
@@ -281,6 +298,26 @@ final readonly class TenantHandoff implements HandsOffToTenant
             // secret with nothing left to bind (decision 0024 section 3).
             $this->session->forgetHandle();
         }
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function leave(): string
+    {
+        // Read and resolved **first**. `signOut()` invalidates the whole session
+        // store, which takes the central host with it, so a sign-out that read it
+        // afterwards would always answer the canonical host — and a browser signed
+        // in on `ots.test` holds no session on `auth.ots.test`.
+        $host = $this->hosts->resolveCentralHost($this->session->centralHost());
+
+        // Ends the session and audits it, with the practice on the entry because
+        // this is a sign-out inside one. Nothing here clears the handoff keys
+        // separately: invalidating the store is what ends the session, and it
+        // takes every one of them.
+        $this->signIn->signOut();
+
+        return TenantHost::originForHost($host);
     }
 
     /**
