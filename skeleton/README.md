@@ -2398,10 +2398,10 @@ and `MASTERPLAN.md` carries it as an open item.
 
 Decision 0004: "Sign-in: once on a central domain, then a token hands off to the tenant
 subdomain", and the token "is single-use, short-lived and bound to one user and one tenant".
-Decision 0024 is how that is built, and task T10's first pull request ships the mechanism
-behind `OpenTibbStack\Core\Contracts\HandsOffToTenant`. **It registers no route and ships no
-page**: the four screens, the `/account` form and the practice landing page are the second
-pull request, so nothing below is reachable from a browser yet.
+Decision 0024 is how that is built. Task T10's first pull request shipped the mechanism
+behind `OpenTibbStack\Core\Contracts\HandsOffToTenant`; the second ships the screens, so all
+of it is now reachable from a browser: the practice list on `/account`, the four legs, the
+practice landing page and the way out again.
 
 ### Four legs, two hosts
 
@@ -2498,12 +2498,126 @@ keeping are audit entries, append-only and never pruned. It does cost one questi
 token issued and never used" can no longer be answered from the table once a later issue has
 swept it, and is answered from the audit log instead.
 
+### The six routes, and what each page says
+
+| Route | Declares | What it is |
+| --- | --- | --- |
+| `POST /handoff` | `ots.central` | Leg 1. The body names a **membership id** and nothing else. A POST because it writes: the chosen practice is remembered in the central session. |
+| `GET /handoff/issue` | `ots.central` | Leg 3. The one response in OTS that ever carries a handoff token, as a form that posts it to the practice. `Cache-Control: no-store`. |
+| `GET /practice/enter` | `ots.practice:guest` | Leg 2. Mints the browser handle into the practice host's own session and sends the browser back. |
+| `POST /practice/enter` | `ots.practice:guest` | Leg 4. The exchange, and the one CSRF-exempt path in OTS. |
+| `GET /practice` | `ots.practice` | The landing page inside a practice: a membership, and deliberately not a permission. |
+| `POST /practice/sign-out` | `ots.practice` | Leaving. An ordinary CSRF token, because the page that submits it is served by this host. |
+
+All four legs answer with `Referrer-Policy: no-referrer`: two of them carry a handle in a
+query string and one carries a token in a body.
+
+**`/account` lists the practices this account belongs to**, one form each, each posting that
+membership's id. Every membership is listed, ordered by subdomain, and each is named by
+**subdomain and never by practice name** (decision 0015). The list carries **no practice
+state**: a suspended practice is listed like any other and choosing it answers the one refusal
+sentence, because a page that marked it unavailable would be per-practice state readable from
+a central host. An account that is a member of nothing gets one plain sentence.
+
+**Every refusal of either central leg is the account page again, with
+`That practice is not available.` and status 422** — the same bytes for every cause, which is
+what a test asserts rather than what a comment claims.
+
+**The issue page needs no JavaScript.** `public/js/handoff.js` submits the form, and the page
+also carries an ordinary, always-visible **Continue** button rather than one inside
+`<noscript>`: a script that is blocked, missing, stale in a cache or broken by an extension
+leaves a `<noscript>` block silent, and the person still has to get into the practice.
+
+**The practice landing page says nothing about the practice.** No name, no subdomain, no
+address, no account type and no role — everything on it is true of everybody who can reach it.
+Its sign-out form is the one form in the application with a relative action, so that the
+subdomain is not spelt into the page.
+
+### The one way a refused exchange differs from an unknown host
+
+A `POST /practice/enter` from a browser holding **no live handle** answers
+`NeutralNotFound::response()` — the same status and the same body bytes an unknown host gets.
+The **headers** differ by one thing: this refusal happens inside the routed request, after
+`StartSession`, so the response also carries the session and XSRF cookies, where a host the
+platform has never heard of is refused before any session exists and carries none.
+
+The cookies are deliberately not stripped. Stripping them would be a second code path whose
+only job is keeping two answers in step, and what the difference tells a stranger is that a
+session was started here — which `GET /` (declared `ots.public`) and `GET /practice/enter`
+already say out loud on every practice host, each by answering at all.
+`tests/Feature/Identity/HandoffNeutralBytesTest.php` asserts the status, the body and every
+other header equal, and names the difference. The neutral page sends **no** `Referrer-Policy`,
+on either host: a header one host sent and the other did not would be the oracle the page
+exists to prevent.
+
+### Leaving a practice
+
+`HandsOffToTenant::leave()` is the contract method the second pull request adds. It ends
+**this host's** session, audits it with the practice on the entry, and answers the central
+origin to go back to — the host this browser came from, which the practice session has held
+since leg 2, and the canonical central host when it holds none or holds one that cannot hand
+off.
+
+The central host is read **before** the session is ended, because ending it is what throws it
+away. The exchange has to write the same value back for one case: an exchange that finds
+somebody else signed in on this host ends that session first, and invalidating it takes the
+stored host with it, so somebody who has just entered would be signed out onto the canonical
+host rather than onto the one they hold a session on.
+
 ### Signing out still ends one session only
 
 Cookies are host-only and practice sessions sit in per-tenant Redis key spaces, so somebody
 who has entered two practices and the central host holds three independent sessions and
 signing out of one leaves two. Sign-out everywhere is task T17, and this task makes it bigger:
 T17 now has to end sessions on hosts other than the one the request arrived on.
+
+### Trying the handoff by hand
+
+The handoff cannot be exercised over plain http: every origin is built with the literal
+`https` (`Tenancy\TenantHost`), for the reason decision 0021 section 3 gives for the passkey
+origin. So this needs local TLS on `ots.test` and on `*.ots.test`, exactly as the passkey
+screens do — see **Wildcard subdomains** below for the hostnames, and the passkey section for
+the certificate.
+
+Two practices, one account in both, from a clean landlord database. Each of these commands
+needs an **interactive terminal**: the practice name, the email address and the password are
+prompted for rather than passed as arguments, because an argument is written to the shell's
+history file and is visible in the process list to every account on the machine.
+
+```sh
+cd skeleton
+
+# Two practices. The argument is the subdomain; the name is prompted for and is
+# never echoed back (decision 0015).
+php artisan ots:create-tenant demo
+php artisan ots:create-tenant clinic-two
+
+# One account that may sign in. The type is the argument, the address is
+# prompted for, and the confirmation line prints the identity id — call it 1
+# below.
+php artisan ots:create-identity practice-user
+
+# Its password, prompted for twice, for the id that command printed.
+php artisan ots:set-identity-password 1
+
+# A membership of each practice. The tenant is named by id or subdomain, the
+# identity by id; omit the identity to be asked for the address instead.
+php artisan ots:add-identity-membership demo 1
+php artisan ots:add-identity-membership clinic-two 1
+```
+
+Then, in a browser: sign in at `https://ots.test/sign-in`, enrol an authenticator app, save
+the recovery codes, and choose Continue. `/account` lists `clinic-two` and `demo`. Choosing one
+is four requests across two hosts and looks like one click; the practice page offers **Leave
+this practice**, which puts you back on `/account` on the central host you started from.
+
+To see the four legs rather than the click, open the browser's network panel with "preserve
+log" on: `POST /handoff` → 303, `GET /practice/enter` → 303, `GET /handoff/issue` → 200, then
+`POST /practice/enter` → 303. To see the refusal, suspend one practice —
+`php artisan ots:set-tenant-state demo suspended --reason="trying the refusal"` — and choose
+it: the account page comes back with one sentence, naming neither the practice nor the state,
+and `demo` is still in the list, because the list carries no state. Entering `clinic-two`
+still works, which is the thing worth seeing.
 
 ## Access: every route declares one rule
 
@@ -2625,10 +2739,11 @@ visible diff.
 
 Central sign-in finishes from task T14: a pending session that has passed a factor becomes a
 signed-in one when the person chooses Continue, and `GET /account` is the first route to declare the
-bare `ots.central`. Task T10's first half ships the mechanism that goes somewhere from there — see
-**The handoff to a practice** above — but **no route and no page**: the four screens are task T10's
-second pull request, and the tenant picker is task T11, so `ots.practice` and `ots.can` are both
-still proved on probe routes registered inside the tests. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no
+bare `ots.central`. Task T10 now takes it somewhere: `/account` lists the practices an account
+belongs to and the four legs put somebody inside one — see **The handoff to a practice** above. The
+tenant picker proper is task T11, so that list is a list of subdomains and nothing more, and
+`ots.can` is still proved on probe routes registered inside the tests, because no route in the
+application declares a permission yet. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no
 procedural pages (Phase 5), no MFA or suspension check on the access path, and no field-level deny
 (Phase 4). Serving files over HTTP from the local disk is off
 (`filesystems.disks.local.serve`): those are framework routes that cannot declare anything, and

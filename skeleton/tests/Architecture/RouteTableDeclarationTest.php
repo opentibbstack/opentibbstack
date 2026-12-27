@@ -128,6 +128,27 @@ it('is the route table this release ships', function (): void {
         // a mode that has existed since task T7 and asked for an identity that
         // nothing created until this task called the guard.
         'GET|HEAD /account => ots.central',
+        // The two central legs of the handoff (task T10 PR B). The bare
+        // ots.central and not guest: a handoff starts from a signed-in central
+        // session, and there is nothing here for a stranger to start. Leg 1 is a
+        // POST because it writes — the chosen practice is remembered in the
+        // central session so that leg 3 does not take it from a query — and leg 3
+        // is a GET because leg 2 is a redirect from another host and a redirect
+        // cannot be a POST.
+        'POST /handoff => ots.central',
+        'GET|HEAD /handoff/issue => ots.central',
+        // Inside a practice (task T10 PR B). The first routes in OTS on a
+        // practice host. The two handoff legs declare ots.practice:guest, because
+        // the exchange is the request that creates the identity on that host; the
+        // landing page and sign-out declare the bare ots.practice, which is a
+        // membership and deliberately not a permission.
+        //
+        // POST /practice/enter is the one CSRF-exempt path in OTS, pinned to
+        // exactly that path by CsrfExemptionTest. Sign-out is not exempt.
+        'GET|HEAD /practice/enter => ots.practice:guest',
+        'POST /practice/enter => ots.practice:guest',
+        'GET|HEAD /practice => ots.practice',
+        'POST /practice/sign-out => ots.practice',
         // Passkeys (task T13). These four carry `ots.passkeys` as well, which is
         // not an access declaration and so does not appear here: it answers the
         // neutral not-found page when passkeys are switched off. The routes are

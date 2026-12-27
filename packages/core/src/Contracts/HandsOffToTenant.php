@@ -33,6 +33,15 @@ namespace OpenTibbStack\Core\Contracts;
  *  4. {@see enter()} — on the practice host. The token is spent and the person
  *     is signed in.
  *
+ * ## And the way out
+ *
+ * {@see leave()} is not a fifth leg of the handoff: it is the other end of it,
+ * the sign-out of a session the exchange created. It is here rather than on
+ * `VerifiesCredentials` because what makes it different from an ordinary
+ * sign-out is a fact only the handoff holds — which central host this browser
+ * came from — and that fact has to be read before the session that holds it is
+ * ended.
+ *
  * ## Origins, never paths
  *
  * Every method answers an **origin** — `https://demo.ots.test` — and never a
@@ -82,10 +91,17 @@ interface HandsOffToTenant
      * @param  string  $centralHost  The host this request arrived on, so that
      *                               leg 3 comes back to it: a central session is
      *                               host-only, and somebody signed in on one
-     *                               central host has no session on another. It
-     *                               is validated against the configured central
-     *                               hosts and replaced with the canonical one if
-     *                               it is not among them.
+     *                               central host has no session on another. A
+     *                               host that is not a configured central host,
+     *                               or is one that cannot hand off, is
+     *                               **refused** here with the same `null` every
+     *                               other cause answers: a handoff that cannot
+     *                               be finished is not started, and it is not
+     *                               silently moved to the canonical host, which
+     *                               is a host this browser may hold no session
+     *                               on. The canonical host is the fallback on
+     *                               legs 2 and 4, where the alternative is an
+     *                               open redirect rather than a refusal.
      * @return string|null The practice origin to redirect to, or null for every
      *                     refusal.
      */
@@ -158,4 +174,33 @@ interface HandsOffToTenant
      * @return array{entered: bool, refusal_origin: ?string}
      */
     public function enter(string $token): array;
+
+    /**
+     * Leave a practice: end this host's session, audited, and answer where the
+     * browser goes.
+     *
+     * For a sign-out control **on a practice host**. It ends the session the
+     * exchange created, writes the sign-out audit entry — carrying the practice,
+     * because the one record of somebody leaving a practice has to name it — and
+     * answers the central origin to send the browser to afterwards.
+     *
+     * The origin is the central host this browser arrived from, which the
+     * practice session has been holding since leg 2, and the canonical central
+     * host when it holds none or holds one that cannot hand off. That value is
+     * read **before** the session is ended, because ending it is what throws it
+     * away.
+     *
+     * Safe to call when nothing was signed in: it answers the same origin and
+     * says nothing about what it found, for the reason the central sign-out
+     * gives.
+     *
+     * It ends **one** session, on **one** host. Somebody who has entered three
+     * practices holds four sessions and this ends the one the request arrived on;
+     * ending the others needs a session index and is not in Phase 2.
+     *
+     * @return string The central origin to redirect to. Never null: there is
+     *                always a central host to go back to, and a refusal has
+     *                nothing to refuse.
+     */
+    public function leave(): string;
 }

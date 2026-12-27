@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Exceptions\HandoffRefused;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -178,6 +179,34 @@ return Application::configure(basePath: dirname(__DIR__))
         // spatie's own NeedsTenant middleware if an application adds it.
         $exceptions->render(
             fn (NoCurrentTenant $e, Request $request) => app(NeutralNotFound::class)->response($request),
+        );
+
+        // A handoff exchange from a browser holding no live handle (Phase 2 task
+        // T10, decision 0024 section 6). The same neutral page, through the same
+        // call the host gate makes, because the application layer may not name a
+        // core internal (decision 0014 section 4) and this file is the one place
+        // on the reviewed list that may.
+        //
+        // Status and body are identical to an unknown host's by construction.
+        // The **headers** are not quite: this refusal happens inside the routed
+        // request, after StartSession, so the response also carries the session
+        // and XSRF cookies, and an unknown host — refused by the global gate
+        // before the session starts — carries none. The cookies are deliberately
+        // not stripped: a response that quietly dropped them would be a second
+        // code path keeping two answers in step, and the difference tells a
+        // stranger only that a session was started, which `GET /` (declared
+        // ots.public) and `GET /practice/enter` already say on every practice
+        // host. `tests/Feature/Identity/HandoffNeutralBytesTest.php` asserts
+        // every other header and the bytes equal, and names the difference.
+        //
+        // No Referrer-Policy is added here. The other four legs send
+        // `no-referrer` because they carry a handle or a token; this page carries
+        // nothing, and a header the neutral page sent on one host and not another
+        // would be the oracle the page exists to prevent.
+        $exceptions->dontReport(HandoffRefused::class);
+
+        $exceptions->render(
+            fn (HandoffRefused $e, Request $request) => app(NeutralNotFound::class)->response($request),
         );
 
         // Laravel's handler turns a host it considers suspicious into its own

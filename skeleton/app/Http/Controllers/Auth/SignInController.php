@@ -59,6 +59,7 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
  */
 final class SignInController extends Controller
 {
+    use AccountPage;
     use SecondFactorPage;
 
     /**
@@ -220,20 +221,29 @@ final class SignInController extends Controller
     }
 
     /**
-     * Where a signed-in person lands (task T14).
+     * Where a signed-in person lands (task T14), and chooses a practice (task
+     * T10 PR B).
      *
      * The first route in OTS to declare the bare `ots.central`, which is the
      * enforcement proof as much as the page is: the mode has existed since task
-     * T7 and asked for an identity that nothing created until now.
+     * T7 and asked for an identity that nothing created until task T14.
      *
-     * Deliberately minimal. Choosing a practice is the tenant picker
-     * (deliverable 4, task T11) and the handoff to a practice subdomain is task
-     * T10, so this names no practice (decision 0015), no address and no account
-     * type.
+     * It now lists this account's memberships, one form each, posting a
+     * membership id to the first leg of the handoff ({@see HandoffController}).
+     * Each is named by **subdomain** and never by `tenants.name` (decision 0015),
+     * and the list carries no practice state: choosing a practice that cannot be
+     * entered answers the one refusal sentence, like every other cause. What the
+     * page is told is {@see AccountPage}'s, because the two refusing legs
+     * re-render this same view and a second copy of it is a second thing to keep
+     * in step.
+     *
+     * Still no address and no account type. The tenant picker proper —
+     * deliverable 4, task T11 — is a screen with more than a list of subdomains
+     * on it.
      */
-    public function account(): View
+    public function account(Request $request): View
     {
-        return view('auth.account');
+        return view('auth.account', $this->accountPage($request));
     }
 
     /**
