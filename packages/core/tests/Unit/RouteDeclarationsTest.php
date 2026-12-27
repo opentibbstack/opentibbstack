@@ -12,6 +12,7 @@ use Illuminate\Routing\Route;
 use OpenTibbStack\Core\Access\CentralRoute;
 use OpenTibbStack\Core\Access\DeclarationRefusal;
 use OpenTibbStack\Core\Access\PermissionCatalogue;
+use OpenTibbStack\Core\Access\PracticeRoute;
 use OpenTibbStack\Core\Access\PublicRoute;
 use OpenTibbStack\Core\Access\RequirePermission;
 use OpenTibbStack\Core\Access\RouteDeclarations;
@@ -184,8 +185,43 @@ it('finds the declarations in a flat middleware list', function (): void {
         ->and(RouteDeclarations::declarationAliasesIn([static fn (): bool => true, new stdClass]))->toBe([]);
 });
 
-it('names the three aliases, and only those three', function (): void {
-    expect(RouteDeclarations::aliases())->toBe(['ots.public', 'ots.central', 'ots.can']);
+it('names the four aliases, and only those four', function (): void {
+    // Three until task T10, which added `ots.practice` for a route that runs on
+    // a practice host with nobody signed in. The order is the order a reader of
+    // the rule meets them, and the list is pinned so that a fifth is a visible
+    // diff rather than a silent widening of what a route may say.
+    expect(RouteDeclarations::aliases())
+        ->toBe(['ots.public', 'ots.central', 'ots.practice', 'ots.can']);
+});
+
+it('refuses an ots.practice mode it does not offer', function (string $declaration): void {
+    // The alias takes no argument, or the one mode PracticeRoute::modes() names.
+    // A misspelling must fail closed for the reason the central case gives, with
+    // the consequences swapped round: read as a bare ots.practice it would ask a
+    // handoff route for the identity the handoff is about to create, and read as
+    // guest it would open a practice page to anybody who can reach the host.
+    expect(t7Declarations()->refusalFor(t7Route([$declaration])))
+        ->toBe(DeclarationRefusal::UnknownPracticeMode);
+})->with([
+    'a misspelling' => [PracticeRoute::ALIAS.':gust'],
+    'an empty mode' => [PracticeRoute::ALIAS.':'],
+    'two modes' => [PracticeRoute::ALIAS.':guest,guest'],
+    'a central mode on the practice alias' => [PracticeRoute::ALIAS.':pending'],
+]);
+
+it('accepts both ots.practice modes', function (string $declaration): void {
+    expect(t7Declarations()->refusalFor(t7Route([$declaration])))->toBeNull();
+})->with([
+    'the bare alias' => [PracticeRoute::ALIAS],
+    'the guest mode' => [PracticeRoute::ALIAS.':'.PracticeRoute::GUEST_MODE],
+]);
+
+it('reads the practice alias from the middleware class too', function (): void {
+    // Both spellings, because `withoutMiddleware()` and a hand-written group may
+    // name either and a rule that read only one could be stepped around by using
+    // the other.
+    expect(RouteDeclarations::declarationAliasesIn([PracticeRoute::class]))
+        ->toBe([PracticeRoute::ALIAS]);
 });
 
 it('refuses an ots.central mode it does not offer', function (string $declaration): void {

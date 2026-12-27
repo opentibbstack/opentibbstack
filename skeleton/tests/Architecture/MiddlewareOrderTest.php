@@ -8,6 +8,7 @@ use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Routing\Router;
 use Illuminate\Session\Middleware\StartSession;
 use OpenTibbStack\Core\Access\CentralRoute;
+use OpenTibbStack\Core\Access\PracticeRoute;
 use OpenTibbStack\Core\Access\RequirePermission;
 use OpenTibbStack\Core\Identity\RequirePasskeys;
 use Tests\TestCase;
@@ -112,6 +113,37 @@ it('puts both refusing declarations in the priority list before the CSRF check',
         ->and($csrf)->toBeGreaterThan(-1)
         ->and($central)->toBeLessThan($csrf)
         ->and($permission)->toBeLessThan($csrf);
+});
+
+it('puts the practice declaration before the CSRF check too', function (): void {
+    // Task T10. `ots.practice` is the fourth declaration and the first one that
+    // ever answers on a practice host with nobody signed in, so the ordering
+    // that task T9 established for `ots.central` and `ots.can` has to hold for
+    // it as well: a 419 on a practice host where an unknown host gives a 404 is
+    // the oracle `NeutralNotFound` exists to prevent.
+    //
+    // The exchange path is additionally exempt from the check altogether
+    // (`CsrfExemptionTest`), which is what removes the 419 from that one path
+    // rather than merely ordering it behind the host rule. This assertion is
+    // about the other practice routes, which keep full CSRF protection.
+    $priority = t9Priority();
+
+    $practice = t9IndexOf($priority, PracticeRoute::class);
+    $central = t9IndexOf($priority, CentralRoute::class);
+    $permission = t9IndexOf($priority, RequirePermission::class);
+    $csrf = t9IndexOf($priority, PreventRequestForgery::class);
+
+    expect($practice)->toBeGreaterThan(-1)
+        ->and($central)->toBeLessThan($practice)
+        ->and($practice)->toBeLessThan($permission)
+        ->and($practice)->toBeLessThan($csrf);
+});
+
+it('keeps the practice declaration after the session has started', function (): void {
+    // It reads the authenticated user in its bare mode, so a check that ran
+    // before the session existed would read nobody and refuse everybody.
+    expect(t9IndexOf(t9Priority(), StartSession::class))
+        ->toBeLessThan(t9IndexOf(t9Priority(), PracticeRoute::class));
 });
 
 it('keeps both declarations after the session has started', function (): void {

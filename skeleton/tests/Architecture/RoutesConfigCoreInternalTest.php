@@ -68,6 +68,7 @@ $allowed = [
         'OpenTibbStack\Core\Tenancy\NeutralNotFound' => 'the one neutral answer (task T5)',
         'OpenTibbStack\Core\Access\PublicRoute' => 'an access declaration alias (task T7)',
         'OpenTibbStack\Core\Access\CentralRoute' => 'an access declaration alias (task T7)',
+        'OpenTibbStack\Core\Access\PracticeRoute' => 'an access declaration alias (task T10)',
         'OpenTibbStack\Core\Access\RequirePermission' => 'an access declaration alias (task T7)',
         'OpenTibbStack\Core\Access\RouteDeclarationInvalid' => 'its render rule (task T7)',
         'OpenTibbStack\Core\Identity\SignInUnavailable' => 'its render rule (task T9)',

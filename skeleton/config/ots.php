@@ -157,4 +157,28 @@ return [
      */
     'migration_lock_ttl' => env('OTS_MIGRATION_LOCK_TTL'),
 
+    /*
+     * How long a handoff token lives, in seconds (Phase 2 deliverable 3,
+     * decision 0024 section 2, OpenTibbStack\Core\Identity\HandoffLifetime).
+     *
+     * The token that carries a central sign-in to a practice subdomain is
+     * single use and short lived, and this is "short". Unset means 60 seconds,
+     * which is what every environment has today. Clamped to 15..300.
+     *
+     * The same value expires the browser handle the token is bound to: a handle
+     * that outlived its token would be a secret lying around for no reason, and
+     * one that died first would make a live token unspendable.
+     *
+     * 15 at the bottom, because the handoff is four requests across two hosts
+     * and a slow connection spends seconds on them. 300 at the top, because
+     * beyond that the window stops being short and the audit entry stops meaning
+     * that the person was at the keyboard a moment ago.
+     *
+     * A number outside the range is clamped rather than refused, as
+     * OTS_MIGRATION_LOCK_TTL is. A value that is not a whole number of seconds
+     * is refused, because that is a typo rather than a preference and reading it
+     * as zero would expire every token before it was issued.
+     */
+    'handoff_token_ttl' => env('OTS_HANDOFF_TOKEN_TTL'),
+
 ];

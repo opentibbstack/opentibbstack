@@ -11,6 +11,7 @@ use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 use OpenTibbStack\Core\Access\CentralRoute;
+use OpenTibbStack\Core\Access\PracticeRoute;
 use OpenTibbStack\Core\Access\PublicRoute;
 use OpenTibbStack\Core\Access\RequirePermission;
 use OpenTibbStack\Core\Access\RouteDeclarationInvalid;
@@ -48,8 +49,9 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 | what Laravel sorts a route's middleware by. A tenant-only route refused on the
 | central host therefore never starts a session and never sets a cookie.
 |
-| Phase 2 task T7 adds the three access declarations to the same alias list:
-| ots.public, ots.central and ots.can:<permission>. Every route declares exactly
+| Phase 2 task T7 adds the access declarations to the same alias list:
+| ots.public, ots.central and ots.can:<permission>, joined by ots.practice in
+| task T10. Every route declares exactly
 | one of them. The refusal of a route that declares none is not wired here and
 | cannot be: it is on the router's own RouteMatched event, inside core, because
 | a rule registered in this file as middleware would be a rule the next route
@@ -78,6 +80,12 @@ return Application::configure(basePath: dirname(__DIR__))
             RequireTenant::ALIAS => RequireTenant::class,
             PublicRoute::ALIAS => PublicRoute::class,
             CentralRoute::ALIAS => CentralRoute::class,
+            // The fourth access declaration (Phase 2 task T10): a current
+            // practice, and — unless the declaration says `guest` — an identity
+            // that belongs to it. It exists because the handoff exchange runs on
+            // a practice host with nobody signed in, and none of the three above
+            // can carry such a route; see PracticeRoute for each reason.
+            PracticeRoute::ALIAS => PracticeRoute::class,
             RequirePermission::ALIAS => RequirePermission::class,
             // Not an access declaration (Phase 2 task T13). The four passkey
             // routes declare ots.central:pending and carry this alias as well;
@@ -93,11 +101,12 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->prependToPriorityList(before: StartSession::class, prepend: RequireTenant::class);
 
-        // The three declarations run after the session has started, because two
+        // The declarations run after the session has started, because three
         // of them read the authenticated user and a check that runs before the
         // session exists would read nobody and refuse everybody.
         //
-        // The two that refuse — ots.central and ots.can — run *before* the CSRF
+        // The three that refuse — ots.central, ots.practice and ots.can — run
+        // *before* the CSRF
         // middleware, and that ordering is a security rule rather than a
         // preference (Phase 2 task T9). PreventRequestForgery is not in
         // Laravel's own priority list, and SortedMiddleware only reorders
@@ -120,9 +129,39 @@ return Application::configure(basePath: dirname(__DIR__))
         // group happens to declare, for the reason RequireTenant is pinned: the
         // priority list is what Laravel sorts a route's middleware by.
         $middleware->appendToPriorityList(after: ShareErrorsFromSession::class, append: CentralRoute::class);
-        $middleware->appendToPriorityList(after: CentralRoute::class, append: RequirePermission::class);
+        $middleware->appendToPriorityList(after: CentralRoute::class, append: PracticeRoute::class);
+        $middleware->appendToPriorityList(after: PracticeRoute::class, append: RequirePermission::class);
         $middleware->appendToPriorityList(after: RequirePermission::class, append: PreventRequestForgery::class);
         $middleware->appendToPriorityList(after: SubstituteBindings::class, append: PublicRoute::class);
+
+        // The handoff exchange is the one path in OTS exempt from the CSRF check
+        // (Phase 2 task T10, decision 0024 section 6), and it has to be: the form
+        // is served by the *central* host, which cannot read the practice host's
+        // CSRF token and must never be able to — the two sessions are host-only
+        // (Tenancy\SessionCookieScope). What replaces it is the browser handle,
+        // which is a random value in the practice host's own session, bound to a
+        // token that is single use and dead in a minute. That is what a CSRF
+        // token is, plus three properties a CSRF token does not have.
+        //
+        // The exemption also means no 419 is reachable on that path at all, with
+        // a token, without one or with a wrong one — which is what keeps the
+        // answer on a practice host byte-identical to the answer on a host the
+        // platform has never heard of (the oracle task T9 closed). Every refusal
+        // there is the neutral not-found page, except a browser holding a live
+        // handle, which is redirected to the central host it came from.
+        //
+        // It is set here rather than with ->withoutMiddleware() on the route, so
+        // that the whole exemption is one line next to the ordering comment
+        // above, and tests/Architecture/CsrfExemptionTest.php pins the list to
+        // exactly this one path. RouteDeclarations is unaffected: it subtracts
+        // only declaration aliases found in a route's excluded middleware, and
+        // PreventRequestForgery is not one, so the route still declares exactly
+        // one access rule.
+        //
+        // The path matches on every host, including the central one. A POST to
+        // it there is refused by PracticeRoute's first check — no current
+        // practice — before CSRF would have run in any case.
+        $middleware->validateCsrfTokens(except: ['practice/enter']);
 
         $middleware->trustHosts(
             at: static fn (): array => app(CentralHosts::class)->trustedHostPatterns(),

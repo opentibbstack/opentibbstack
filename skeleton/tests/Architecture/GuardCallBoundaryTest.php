@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use OpenTibbStack\Core\Identity\HandoffSession;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
 
 /*
@@ -64,6 +65,12 @@ use OpenTibbStack\Core\Identity\PendingSecondFactor;
  * scanned for in the same sweep, because a file that spelled one out would be a
  * file reading a pass without the window and the identity binding decision 0021
  * section 6 put on it.
+ *
+ * Task T10 extends the same sweep to `ots.handoff_*`, pinned to
+ * `Identity\HandoffSession`, for the same reason with a sharper edge: one of
+ * those keys holds the browser handle a handoff token is bound to, which is a
+ * secret with a window on it, and a file that read it from a raw key would be a
+ * file reading it without the window (decision 0024 section 3).
  */
 
 $repoRoot = dirname(__DIR__, 3);
@@ -72,6 +79,17 @@ $repoRoot = dirname(__DIR__, 3);
  * The one class allowed to reach the guard.
  */
 const T14_GUARD_FILE = 'packages/core/src/Identity/SignInSession.php';
+
+/**
+ * The one class allowed to spell a handoff session key (task T10).
+ *
+ * A second file, beside {@see T14_GUARD_FILE}, because the handoff's own keys
+ * are a different vocabulary on a different host: `ots.handoff_*` lives on both
+ * the central and the practice session and is owned by `Identity\HandoffSession`,
+ * while `ots.factor_*` stays with `PendingSecondFactor`, which is what the
+ * exchange writes them through.
+ */
+const T10_HANDOFF_SESSION_FILE = 'packages/core/src/Identity/HandoffSession.php';
 
 /**
  * Every PHP file OTS ships, as a path relative to the repository root.
@@ -239,4 +257,45 @@ it('declares the keys the scan above is looking for', function (): void {
         ->and(PendingSecondFactor::SECOND_FACTOR_KEY)->toStartWith('ots.second_factor')
         ->and(PendingSecondFactor::FACTOR_AT_KEY)->toStartWith('ots.factor_')
         ->and(PendingSecondFactor::PASSKEY_CHALLENGE_KEY)->toStartWith('ots.passkey_challenge');
+});
+
+it('spells a handoff session key in one class only', function () use ($t14SourceFiles, $t14Matching, $repoRoot): void {
+    // Task T10. The same rule as the pass keys above, for the same reason: the
+    // browser handle is a secret with a window on it, and a file that read it
+    // from a raw key would be a file reading it without the window.
+    //
+    // The lookahead takes out `ots.handoff_token_ttl`, which is a **configuration
+    // key** and not a session key: `Identity\HandoffLifetime` names it, and that
+    // class is the one place the lifetime is read. It is excluded by its exact
+    // spelling rather than by excluding the file, so a session key added to
+    // `HandoffLifetime` would still fail this, and a second configuration key
+    // under the same prefix has to be added here — which is a visible change in
+    // a file about the boundary.
+    $named = $t14Matching($t14SourceFiles($repoRoot), '/([\'"])ots\.handoff_(?!token_ttl)/', $repoRoot);
+
+    expect($named)->toBe([T10_HANDOFF_SESSION_FILE]);
+});
+
+it('spells the handoff configuration key in one class only', function () use ($t14SourceFiles, $t14Matching, $repoRoot): void {
+    // The other half of the lookahead above: the one string it lets through is
+    // read in one place, so excluding it from the session-key scan cannot be a
+    // way to spell a key somewhere it should not be.
+    $named = $t14Matching($t14SourceFiles($repoRoot), '/([\'"])ots\.handoff_token_ttl/', $repoRoot);
+
+    expect($named)->toBe(['packages/core/src/Identity/HandoffLifetime.php']);
+});
+
+it('declares the handoff keys the scan above is looking for', function (): void {
+    // The probe for that scan.
+    expect(HandoffSession::TENANT_KEY)->toStartWith('ots.handoff_')
+        ->and(HandoffSession::HANDLE_KEY)->toStartWith('ots.handoff_')
+        ->and(HandoffSession::HANDLE_AT_KEY)->toStartWith('ots.handoff_')
+        ->and(HandoffSession::CENTRAL_KEY)->toStartWith('ots.handoff_');
+});
+
+it('calls the guard in the one class that is allowed to, for the handoff too', function () use ($t14Matching, $repoRoot): void {
+    // Task T10 adds a second guard call, and it is in the same file. The scans
+    // above would already fail if it were anywhere else; this names it, so that
+    // the one-file allow-list is not passing because nothing matched.
+    expect($t14Matching([T14_GUARD_FILE], '/completeFromHandoff\s*\(/', $repoRoot))->toBe([T14_GUARD_FILE]);
 });

@@ -8,12 +8,15 @@ use Illuminate\Contracts\Hashing\Hasher;
 use Illuminate\Hashing\HashManager;
 use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
 use OpenTibbStack\Core\Contracts\CompletesSignIn;
+use OpenTibbStack\Core\Contracts\HandsOffToTenant;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\VerifiesRecoveryCodes;
 use OpenTibbStack\Core\Identity\DummyCredential;
+use OpenTibbStack\Core\Identity\HandoffTokens;
 use OpenTibbStack\Core\Identity\RecoveryCodes;
 use OpenTibbStack\Core\Identity\SecondFactorLanding;
 use OpenTibbStack\Core\Identity\SignInSession;
+use OpenTibbStack\Core\Identity\TenantHandoff;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
 
 /**
@@ -110,6 +113,13 @@ trait CountsHashOperations
         $this->app->forgetInstance(CompletesSignIn::class);
         $this->app->forgetInstance(SecondFactorLanding::class);
         $this->app->forgetInstance(ChoosesSecondFactor::class);
+        // From task T10 the handoff is a fourth: it hashes one verifier when a
+        // token is issued and compares one when a token is presented, against
+        // the same dummy. SignInSession and TenantHandoff both hold it, so all
+        // four have to take the rebuilt one.
+        $this->app->forgetInstance(HandoffTokens::class);
+        $this->app->forgetInstance(TenantHandoff::class);
+        $this->app->forgetInstance(HandsOffToTenant::class);
 
         return $counting;
     }

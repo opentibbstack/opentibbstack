@@ -61,7 +61,7 @@ use OpenTibbStack\Core\Tenancy\ResolveTenant;
  * matched request or the first assertion in the checker, which is after every
  * module has had its chance to register (task T3).
  *
- * ## An `ots.central` mode is checked here too
+ * ## An `ots.central` or `ots.practice` mode is checked here too
  *
  * The alias takes no argument, or one of the modes {@see CentralRoute::modes()}
  * names: `guest` (task T9, the sign-in screen) or `pending` (task T12, the
@@ -71,6 +71,9 @@ use OpenTibbStack\Core\Tenancy\ResolveTenant;
  * outside until one of them is the wrong one. The list is read from the
  * middleware rather than spelt again here, so the vocabulary the check command
  * validates and the vocabulary the middleware enforces cannot drift apart.
+ *
+ * `ots.practice` is read the same way, from {@see PracticeRoute::modes()}: no
+ * argument, or `guest` (task T10, the handoff exchange).
  *
  * ## The one exemption: /up
  *
@@ -94,13 +97,17 @@ final class RouteDeclarations
     public function __construct(private readonly PermissionRegistry $registry) {}
 
     /**
-     * The three aliases, in the order a reader of the rule meets them.
+     * The four aliases, in the order a reader of the rule meets them.
+     *
+     * Three until task T10, which added `ots.practice` for a route that runs on
+     * a practice host with nobody signed in; see {@see PracticeRoute} for why
+     * none of the other three could carry one.
      *
      * @return list<string>
      */
     public static function aliases(): array
     {
-        return [PublicRoute::ALIAS, CentralRoute::ALIAS, RequirePermission::ALIAS];
+        return [PublicRoute::ALIAS, CentralRoute::ALIAS, PracticeRoute::ALIAS, RequirePermission::ALIAS];
     }
 
     /**
@@ -138,6 +145,10 @@ final class RouteDeclarations
 
         if ($declaration['alias'] === CentralRoute::ALIAS) {
             return self::centralModeRefusal($declaration['arguments']);
+        }
+
+        if ($declaration['alias'] === PracticeRoute::ALIAS) {
+            return self::practiceModeRefusal($declaration['arguments']);
         }
 
         if ($declaration['alias'] !== RequirePermission::ALIAS) {
@@ -184,6 +195,34 @@ final class RouteDeclarations
         }
 
         return DeclarationRefusal::UnknownCentralMode;
+    }
+
+    /**
+     * Why an `ots.practice` declaration's mode is wrong, or null when it is not
+     * (task T10).
+     *
+     * The alias takes no argument, or exactly one of the modes
+     * {@see PracticeRoute::modes()} names. Anything else is refused rather than
+     * read as one of them, for the reason {@see centralModeRefusal()} gives; see
+     * {@see DeclarationRefusal::UnknownPracticeMode}.
+     *
+     * The list is read from the middleware rather than spelt again here, so the
+     * vocabulary the check command validates and the vocabulary the middleware
+     * enforces cannot drift apart.
+     *
+     * @param  list<string>  $arguments
+     */
+    private static function practiceModeRefusal(array $arguments): ?DeclarationRefusal
+    {
+        if ($arguments === []) {
+            return null;
+        }
+
+        if (count($arguments) === 1 && in_array($arguments[0], PracticeRoute::modes(), true)) {
+            return null;
+        }
+
+        return DeclarationRefusal::UnknownPracticeMode;
     }
 
     /**
@@ -299,6 +338,7 @@ final class RouteDeclarations
         $byClass = [
             PublicRoute::class => PublicRoute::ALIAS,
             CentralRoute::class => CentralRoute::ALIAS,
+            PracticeRoute::class => PracticeRoute::ALIAS,
             RequirePermission::class => RequirePermission::ALIAS,
         ];
 

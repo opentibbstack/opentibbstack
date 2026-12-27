@@ -7,6 +7,7 @@ use Illuminate\Foundation\Http\Kernel as FoundationKernel;
 use Illuminate\Routing\Route as RegisteredRoute;
 use Illuminate\Support\Facades\Route;
 use OpenTibbStack\Core\Access\DeclarationRefusal;
+use OpenTibbStack\Core\Access\PracticeRoute;
 use OpenTibbStack\Core\Access\PublicRoute;
 use OpenTibbStack\Core\Access\RequirePermission;
 use OpenTibbStack\Core\Access\RouteDeclarations;
@@ -251,6 +252,24 @@ it('refuses each way a route declaration can be wrong', function (array $middlew
         [RequirePermission::ALIAS.':core.roles.veiw'],
         DeclarationRefusal::UnregisteredPermission,
     ],
+    // Task T10. The fourth alias is read by the same parser, so a mode nobody
+    // offers fails the check command exactly as an unknown central mode does.
+    'ots.practice with a mode nobody offers' => [
+        [PracticeRoute::ALIAS.':gust'],
+        DeclarationRefusal::UnknownPracticeMode,
+    ],
+    'ots.practice with an empty mode' => [
+        [PracticeRoute::ALIAS.':'],
+        DeclarationRefusal::UnknownPracticeMode,
+    ],
+    'ots.practice with two modes' => [
+        [PracticeRoute::ALIAS.':guest,guest'],
+        DeclarationRefusal::UnknownPracticeMode,
+    ],
+    'ots.practice beside a permission' => [
+        [PracticeRoute::ALIAS, RequirePermission::ALIAS.':core.roles.view'],
+        DeclarationRefusal::Several,
+    ],
 ]);
 
 it('accepts each legal declaration', function (array $middleware): void {
@@ -264,4 +283,18 @@ it('accepts each legal declaration', function (array $middleware): void {
     'public' => [[PublicRoute::ALIAS]],
     'central' => [['ots.central']],
     'a permission' => [[RequirePermission::ALIAS.':core.memberships.manage']],
+    // Task T10, both modes.
+    'practice' => [[PracticeRoute::ALIAS]],
+    'practice as a guest' => [[PracticeRoute::ALIAS.':'.PracticeRoute::GUEST_MODE]],
 ]);
+
+it('knows exactly four declaration aliases', function (): void {
+    // Three until task T10. The list is pinned so that a fifth is a visible diff
+    // in this file rather than a silent widening of what a route may say.
+    expect(RouteDeclarations::aliases())->toBe([
+        'ots.public',
+        'ots.central',
+        'ots.practice',
+        'ots.can',
+    ]);
+});
