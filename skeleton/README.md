@@ -2613,9 +2613,17 @@ this practice**, which puts you back on `/account` on the central host you start
 
 To see the four legs rather than the click, open the browser's network panel with "preserve
 log" on: `POST /handoff` → 303, `GET /practice/enter` → 303, `GET /handoff/issue` → 200, then
-`POST /practice/enter` → 303. To see the refusal, suspend one practice —
-`php artisan ots:set-tenant-state demo suspended --reason="trying the refusal"` — and choose
-it: the account page comes back with one sentence, naming neither the practice nor the state,
+`POST /practice/enter` → 303. To see the refusal, suspend one practice. An active practice
+goes through read-only first (decision 0008), so that is two commands, and a third puts it back
+afterwards:
+
+```sh
+php artisan ots:set-tenant-state demo read-only --reason="trying the refusal"
+php artisan ots:set-tenant-state demo suspended --reason="trying the refusal"
+php artisan ots:set-tenant-state demo active --reason="finished trying the refusal"
+```
+
+Choose it while it is suspended: the account page comes back with one sentence, naming neither the practice nor the state,
 and `demo` is still in the list, because the list carries no state. Entering `clinic-two`
 still works, which is the thing worth seeing.
 
