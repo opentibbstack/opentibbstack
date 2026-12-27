@@ -89,7 +89,7 @@ it('answers every cause of a refused handoff with the same bytes and the same st
     expect(array_unique(array_values($answers)))->toHaveCount(1);
 });
 
-it('names no practice, no subdomain, no state and no account in a refusal', function (): void {
+it('says no state and no account in a refusal, and names which entry was refused nowhere', function (): void {
     [$identity] = $this->totpSignedIn();
 
     $halted = $this->handoffPractice('halted', TenantState::Suspended);
@@ -101,13 +101,17 @@ it('names no practice, no subdomain, no state and no account in a refusal', func
     ]);
 
     $refused->assertStatus(HandoffController::REFUSAL_STATUS)
-        // The subdomain is on the page because the membership is listed, which
-        // is the list the person was looking at; nothing says which one was
-        // refused or why.
-        ->assertDontSee($halted->name)
+        // The name and the subdomain are both on the page because the membership
+        // is listed, which is the list the person was looking at (task T11);
+        // nothing says which one was refused or why.
+        ->assertSee($halted->name)
         ->assertDontSee('suspended')
         ->assertDontSee('exited')
         ->assertDontSee('example.invalid');
+
+    // And it is not a response anything downstream may re-render, because the
+    // list on it is personal data (task T11).
+    expect($refused->headers->get('Cache-Control'))->toContain(HandoffController::NO_STORE);
 });
 
 it('keeps the chosen practice on a refused issue, and forgets it on a successful one', function (): void {

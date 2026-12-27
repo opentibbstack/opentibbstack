@@ -271,11 +271,11 @@ its wiring and its tests, and PR B is the four screens. Everything below is PR A
   exist and who belongs to them. **(PR B)** the sentence is
   `That practice is not available.`, a constant beside `SignInController::REFUSAL`, rendered in place
   with status 422.
-- **(PR B) The account page lists every membership, ordered by subdomain, with no practice
-  state.** A suspended practice and one that has left are listed like any other, and choosing
+- **(PR B) The account page lists every membership, with no practice state.** A suspended practice and one that has left are listed like any other, and choosing
   one answers the one sentence. A list that marked a practice unavailable would be per-practice
   state readable from a central host, and would be a second answer per cause by another route.
-  Each entry is named by **subdomain** and never by `tenants.name` (decision 0015). The forms
+  Each entry shows the practice's name with its subdomain beside it, ordered by name and then by
+  subdomain (decision 0025, which replaced "by subdomain and never by `tenants.name`"). The forms
   post an `identity_tenant` id; the practices are eager loaded in one query.
 - **The chosen practice travels between the two central legs in the central session**, not in a URL,
   and is forgotten when the token is issued, so a reload mints nothing. A **refused** issue keeps it,
@@ -511,3 +511,5 @@ what the membership decided, which is why the bare mode checks the membership in
   back after an exchange that signed somebody else out (section 10); the neutral-page cookie
   difference accepted and recorded (section 12). `HandoffHosts::canonicalPermits()` and
   `HandoffSession::endHandoff()` removed, both dead.
+- 2026-12-27 — Task T11: the account page shows practice names (decision 0025). One bullet of
+  section 8 changed, and nothing else.

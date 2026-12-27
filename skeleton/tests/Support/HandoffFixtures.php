@@ -61,15 +61,21 @@ trait HandoffFixtures
      * the token row, the identity, the membership and the audit entry are all on
      * the landlord connection, and the session is in Redis — so a row is enough
      * for everything but the `ots.can` proof, which uses a real tenant.
+     *
+     * `$name` defaults to `Practice <subdomain>`, which is what every caller
+     * before task T11 relied on. T11 put the name on the picker, so the tests of
+     * its ordering and its escaping have to be able to name a practice something
+     * that is not derived from its subdomain.
      */
     protected function handoffPractice(
         string $subdomain = 'handoff',
         TenantState $state = TenantState::Active,
+        ?string $name = null,
     ): Tenant {
         $tenant = new Tenant;
 
         $tenant->forceFill([
-            'name' => 'Practice '.$subdomain,
+            'name' => $name ?? 'Practice '.$subdomain,
             'subdomain' => $subdomain,
             'database' => 'ots_tenant_'.$subdomain,
             'db_username' => 'ots_t_'.$subdomain,

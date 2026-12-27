@@ -46,9 +46,9 @@ it('serves the landing page to a signed-in person', function (): void {
     $this->get('http://ots.test/account')
         ->assertOk()
         ->assertSee('Signed in')
-        // No address and no account type. It says the word "practice" — it has
-        // to, to say that choosing one is not available yet — and names none,
-        // which is what decision 0015 is about.
+        // No address and no account type. This account holds no membership, so
+        // the picker (task T11) has nothing to list and names no practice; what
+        // it names when it does have one is `AccountPickerTest`'s.
         ->assertDontSee('example.invalid');
 });
 

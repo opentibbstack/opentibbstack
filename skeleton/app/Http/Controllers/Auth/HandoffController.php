@@ -58,6 +58,11 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
  * response carrying a credential, as the recovery codes and the authenticator
  * secret already follow.
  *
+ * Both refusals carry it too, from task T11 on, because a refusal re-renders the
+ * account page and that page now lists practice names. That is the same header
+ * for a different reason — personal data rather than a credential — and it is set
+ * in one place, {@see AccountPage::accountResponse()}.
+ *
  * ## Every refusal is the account page, with one sentence
  *
  * Rendered in place with 422, never redirected: a redirect would need a flashed
@@ -65,9 +70,11 @@ use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
  * different from another. The sentence is one constant for every cause — a
  * membership that is somebody else's, an account that may not sign in, a
  * suspended practice, an exited one, a central host that cannot hand off, a
- * handle that is not a handle, a stale credential version — and names no
- * practice (decision 0015), no subdomain, no state and no account (decision 0024
- * section 8).
+ * handle that is not a handle, a stale credential version — and the sentence
+ * names no practice, no subdomain, no state and no account (decision 0024
+ * section 8). The list under it is the one the person was already looking at, so
+ * from task T11 it carries their own practices' names; nothing in the response
+ * says which entry was refused, or why, and every cause renders the same bytes.
  */
 final class HandoffController extends Controller
 {
@@ -157,7 +164,8 @@ final class HandoffController extends Controller
     public const string NO_REFERRER = 'no-referrer';
 
     /**
-     * The header the one response carrying a token sends.
+     * The header the one response carrying a token sends, and the one the
+     * account page and both refusals send for carrying practice names.
      */
     public const string NO_STORE = 'no-store';
 
@@ -232,16 +240,17 @@ final class HandoffController extends Controller
     /**
      * The account page, re-rendered with the one sentence.
      *
-     * The same view the account route serves, with the same data, so the refusal
-     * is the page the person was already looking at and not a screen of its own.
+     * The same view the account route serves, with the same data and through the
+     * same {@see AccountPage::accountResponse()}, so the refusal is the page the
+     * person was already looking at and not a screen of its own — and so that it
+     * carries the same `Cache-Control: no-store` the page does, now that the list
+     * on it carries practice names (task T11).
      */
     private function refusal(Request $request): Response
     {
-        return $this->noReferrer(response()->view(
-            'auth.account',
-            $this->accountPage($request, self::REFUSAL),
-            self::REFUSAL_STATUS,
-        ));
+        return $this->noReferrer(
+            $this->accountResponse($request, self::REFUSAL, self::REFUSAL_STATUS)
+        );
     }
 
     /**

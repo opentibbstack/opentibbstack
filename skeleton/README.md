@@ -2276,9 +2276,6 @@ its actor when there was one, and `system` when the session was only ever pendin
 
 ### What is not built
 
-**Nothing to do once signed in.** `GET /account` is one sentence and a sign-out button. The tenant
-picker is task T11 and the handoff token to a practice subdomain is task T10.
-
 **No session security.** No idle timeout, no absolute timeout, no re-authentication for sensitive
 actions and no sign-out everywhere: deliverable 13, task T17. Until it ships, a session that is
 already signed in cannot be ended by anybody but the person holding it.
@@ -2512,16 +2509,46 @@ swept it, and is answered from the audit log instead.
 All four legs answer with `Referrer-Policy: no-referrer`: two of them carry a handle in a
 query string and one carries a token in a body.
 
-**`/account` lists the practices this account belongs to**, one form each, each posting that
-membership's id. Every membership is listed, ordered by subdomain, and each is named by
-**subdomain and never by practice name** (decision 0015). The list carries **no practice
-state**: a suspended practice is listed like any other and choosing it answers the one refusal
-sentence, because a page that marked it unavailable would be per-practice state readable from
-a central host. An account that is a member of nothing gets one plain sentence.
+**`/account` is the practice picker** (deliverable 4, task T11), and there is no second route
+for it: a second URL would be a second place the membership list is rendered. One form per
+membership, each posting that membership's id. Every membership is listed, and each entry
+carries the **practice's name with its subdomain as smaller secondary text beside it**, both
+inside the one button so that a screen reader reads both. A long name wraps rather than
+widening the list.
+
+The list carries **no practice state**: a suspended practice is listed like any other and
+choosing it answers the one refusal sentence, because a page that marked it unavailable would
+be per-practice state readable from a central host. **One membership still renders the list**
+— entering it automatically would make the page a redirect, and "Leave this practice" comes
+back here, so somebody who had just left the only practice they belong to would be sent
+straight back in. An account that is a member of nothing gets one plain sentence.
+
+**The order is name, then subdomain**, sorted in PHP and never in SQL: case is ignored on the
+name, and the subdomain breaks a tie, so two practices sharing a name still come out in one
+fixed order and every view of the page is the same bytes. Decision 0015 forbids an index and
+an `ORDER BY` on `tenants.name` outright, and the column is ciphertext from Phase 3 on. The
+practices are **loaded in one query** whatever the number of memberships.
+
+Showing the name is Max's decision of 2026-12-27, to be recorded as **decision 0025**: every
+signed-in person, patients included, sees the names of their own practices. It supersedes the
+"named by subdomain and never by `tenants.name`" half of one bullet in decision 0024 section 8
+and nothing else in that section. **Decision 0015 is unchanged** — `tenants.name` stays
+classified `encrypted`, and a practice name still reaches no log line, no exception message,
+no URL, no cache key, no queue payload and no audit entry; a test drives all four legs of the
+handoff and checks every header, every log line and every audit column for it. 0015's reason
+for the classification is that a solo practice is very often named after its practitioner, so
+the schema cannot tell an organisation's name from a person's; the one reader of this list is
+the account that holds the memberships.
+
+**`/account` and both refusals answer with `Cache-Control: no-store`**, because the page
+carries personal data. One method sets it, so the page and the refusals that re-render it
+cannot drift apart.
 
 **Every refusal of either central leg is the account page again, with
 `That practice is not available.` and status 422** — the same bytes for every cause, which is
-what a test asserts rather than what a comment claims.
+what a test asserts rather than what a comment claims. The sentence names no practice, no
+subdomain, no state and no account; the list under it is the one the person was already
+looking at, and nothing says which entry was refused or why.
 
 **The issue page needs no JavaScript.** `public/js/handoff.js` submits the form, and the page
 also carries an ordinary, always-visible **Continue** button rather than one inside
@@ -2607,9 +2634,11 @@ php artisan ots:add-identity-membership clinic-two 1
 ```
 
 Then, in a browser: sign in at `https://ots.test/sign-in`, enrol an authenticator app, save
-the recovery codes, and choose Continue. `/account` lists `clinic-two` and `demo`. Choosing one
-is four requests across two hosts and looks like one click; the practice page offers **Leave
-this practice**, which puts you back on `/account` on the central host you started from.
+the recovery codes, and choose Continue. `/account` lists both practices by the names the two
+`ots:create-tenant` runs prompted for, with `clinic-two` and `demo` beside them, ordered by
+name. Choosing one is four requests across two hosts and looks like one click; the practice
+page offers **Leave this practice**, which puts you back on `/account` on the central host you
+started from — which is why the picker never enters a single membership automatically.
 
 To see the four legs rather than the click, open the browser's network panel with "preserve
 log" on: `POST /handoff` → 303, `GET /practice/enter` → 303, `GET /handoff/issue` → 200, then
@@ -2748,9 +2777,9 @@ visible diff.
 Central sign-in finishes from task T14: a pending session that has passed a factor becomes a
 signed-in one when the person chooses Continue, and `GET /account` is the first route to declare the
 bare `ots.central`. Task T10 now takes it somewhere: `/account` lists the practices an account
-belongs to and the four legs put somebody inside one — see **The handoff to a practice** above. The
-tenant picker proper is task T11, so that list is a list of subdomains and nothing more, and
-`ots.can` is still proved on probe routes registered inside the tests, because no route in the
+belongs to and the four legs put somebody inside one — see **The handoff to a practice** above, where
+task T11 made that list the practice picker, by name and subdomain. `ots.can` is still proved on
+probe routes registered inside the tests, because no route in the
 application declares a permission yet. There are no admin screens (Phase 5), no Livewire hook (Phase 5), no
 procedural pages (Phase 5), no MFA or suspension check on the access path, and no field-level deny
 (Phase 4). Serving files over HTTP from the local disk is off
