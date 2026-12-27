@@ -141,11 +141,14 @@ its wiring and its tests, and PR B is the four screens. Everything below is PR A
   `Referer` of every sub-resource on the page that answers it, and in browser history. A fragment
   never reaches the server and still survives in history, and would make the handoff depend on
   JavaScript for the part that matters.
-- **(PR B) The central host answers the issue leg with an auto-submitting form**, with
-  `Cache-Control: no-store` (decision 0023 section 3's rule for any response carrying a credential),
-  `Referrer-Policy: no-referrer`, a `<noscript>` submit button, and **no inline script**: the
-  submit is in `public/js/handoff.js`. The token appears in exactly one response and is never
-  rendered again.
+- **(PR B) The central host answers the issue leg with a form that posts the token onward**,
+  with `Cache-Control: no-store` (decision 0023 section 3's rule for any response carrying a
+  credential), `Referrer-Policy: no-referrer`, and **no inline script**: the submit is in
+  `public/js/handoff.js`. The page carries an ordinary, **always-visible** Continue button
+  rather than one inside `<noscript>`, because `<noscript>` answers only the case where
+  scripting is switched off and every other way a script fails — blocked, missing, stale in a
+  cache, broken by an extension — would leave the page with no way forward. The token appears
+  in exactly one response and is never rendered again.
 - **`session.same_site` stays `lax`.** `SameSite` is evaluated on the registrable domain, so a
   central host under the tenant domain space is same-site with every practice host and a Lax cookie
   is sent on the cross-origin POST. Strict would buy nothing the handle does not already buy, and
@@ -215,8 +218,8 @@ its wiring and its tests, and PR B is the four screens. Everything below is PR A
   would not carry the practice cookie at all, so it arrives with no handle and is refused before
   anything is read.
 - **No 419 is reachable on that path, so there is nothing to tell apart.** Every refusal there is
-  `NeutralNotFound::response()`, byte for byte what an unknown host answers — with one exception: a
-  request holding a **live handle** is redirected to the central host it came from, which reveals
+  `NeutralNotFound::response()`, the status and the body bytes an unknown host answers (the headers
+  differ by the session cookies, section 12) — with one exception: a request holding a **live handle** is redirected to the central host it came from, which reveals
   nothing, because holding a live handle already proves the browser did the arrival leg on this host.
 - **The answer to a refused exchange depends only on the handle and never on the token.** A token
   that was spent, a token that expired, a token nobody issued and a value that is not a token at all
@@ -268,6 +271,12 @@ its wiring and its tests, and PR B is the four screens. Everything below is PR A
   exist and who belongs to them. **(PR B)** the sentence is
   `That practice is not available.`, a constant beside `SignInController::REFUSAL`, rendered in place
   with status 422.
+- **(PR B) The account page lists every membership, ordered by subdomain, with no practice
+  state.** A suspended practice and one that has left are listed like any other, and choosing
+  one answers the one sentence. A list that marked a practice unavailable would be per-practice
+  state readable from a central host, and would be a second answer per cause by another route.
+  Each entry is named by **subdomain** and never by `tenants.name` (decision 0015). The forms
+  post an `identity_tenant` id; the practices are eager loaded in one query.
 - **The chosen practice travels between the two central legs in the central session**, not in a URL,
   and is forgotten when the token is issued, so a reload mints nothing. A **refused** issue keeps it,
   so somebody whose practice was briefly unreachable can press the button again rather than starting
@@ -333,6 +342,62 @@ its wiring and its tests, and PR B is the four screens. Everything below is PR A
   same window: a reset that commits between the commit here and `Auth::login()` still signs somebody
   in. Closing it means holding a landlord transaction open across a session write or re-checking
   after the guard, which is re-authentication — task T17's, as it is there.
+- **(PR B) The central host is written back after an exchange that signed somebody else out.**
+  `completeFromHandoff()` ends a session already signed in as a different person, and
+  `invalidate()` takes `ots.handoff_central` with it — so the browser that has just entered
+  would hold no record of where it came from, and the sign-out control on the practice page
+  would send it to the canonical central host rather than to the one it holds a session on.
+  `TenantHandoff::enter()` therefore calls `HandoffSession::rememberCentralHost()` after a
+  successful exchange, with the host it resolved **before** the exchange and never with
+  anything that arrived on that request. It is the only write of that key outside leg 2.
+
+### 11. (PR B) Leaving a practice is a fifth method and not a fifth leg
+
+- **`HandsOffToTenant::leave(): string`.** One method added to the contract on 2026-12-27,
+  with Max's approval, while the contract is unreleased and nothing outside core implements
+  it. It ends the practice host's session, audits it, and answers the central origin to send
+  the browser back to.
+- **It is on this contract and not on `VerifiesCredentials`**, because what makes it different
+  from an ordinary sign-out is a fact only the handoff holds — which central host this browser
+  came from — and that fact has to be read before the session that holds it is ended.
+- **The order is the whole method:** resolve the central host through
+  `HandoffHosts::resolveCentralHost()`, then `SignInSession::signOut()`, then answer the
+  origin. `signOut()` invalidates the whole session store, so a sign-out that read the host
+  afterwards would always answer the canonical one, and a browser signed in on `ots.test`
+  holds no session on `auth.ots.test`.
+- **It never refuses and never answers null.** There is always a central host to go back to,
+  and whether a session existed is not a stranger's business — `signOut()`'s rule since task
+  T14.
+- **It ends one session on one host.** Somebody who has entered three practices holds four
+  sessions; ending the others needs a session index and is task T17's.
+- **`HandoffSession::endHandoff()` was removed with this.** Ending the session invalidates the
+  store, which takes every `ots.handoff_*` key with it, so a second way to forget them was a
+  second way to be wrong about which of the two had run.
+
+### 12. (PR B) A refused exchange is the neutral page, and carries the session cookies
+
+- **The application layer may not name `Tenancy\NeutralNotFound`** (decision 0014 section 4),
+  so `App\Exceptions\HandoffRefused` is thrown by the controller and `bootstrap/app.php` —
+  already on `RoutesConfigCoreInternalTest`'s reviewed list for that class — renders it through
+  the same `NeutralNotFound::response()` call the host gate makes. Status and body bytes are
+  identical by construction rather than by a copy kept in step.
+- **The headers differ by `Set-Cookie`, and that is accepted.** This refusal happens inside the
+  routed request, after `StartSession`, so the response also carries the session cookie and the
+  XSRF cookie; an unknown host is refused by the global gate before any session exists and
+  carries neither. The cookies are **not** stripped: a response that dropped them would be a
+  second code path whose only job is keeping two answers in step, and what the difference tells
+  a stranger is that a session was started here — which `GET /` (declared `ots.public`) and
+  `GET /practice/enter` already say out loud on every practice host, each by answering at all.
+  `skeleton/tests/Feature/Identity/HandoffNeutralBytesTest.php` asserts the status, the body
+  and every other header equal, and states the difference.
+- **No `Referrer-Policy` on the neutral page**, where all four legs send `no-referrer`: that
+  page carries neither a handle nor a token, and a header one host sent and another did not
+  would be the oracle the page exists to prevent.
+- **`HandoffRefused` is registered as not reported.** The exchange is an unauthenticated POST
+  exempt from the CSRF check, so anybody can produce it as fast as they can send requests, and
+  a reported exception is a log a stranger can fill. It carries no token, selector, handle,
+  identity, tenant or previous exception, and its message is a constant. Task T18 owns the
+  record of a refused attempt and the rate limit that bounds it.
 
 ## Why
 
@@ -410,6 +475,12 @@ what the membership decided, which is why the bare mode checks the membership in
 - Keep the CSRF except-list at exactly one path. A second entry needs a new decision.
 - Do not widen the token length, the alphabet, the TTL clamp or the number of legs without a new
   decision.
+- Read the central host before ending a session, never after: `signOut()` invalidates the
+  store. Write it back with `HandoffSession::rememberCentralHost()` after an exchange that
+  ended somebody else's session, from the value resolved before the exchange.
+- Answer a refused exchange with `App\Exceptions\HandoffRefused` and never by building a
+  not-found response in the application layer. Keep it unreported and keep it empty.
+- Do not put a control the handoff depends on inside `<noscript>`.
 
 ## Consequences
 
@@ -435,3 +506,8 @@ what the membership decided, which is why the bare mode checks the membership in
   the tenant subdomain" is what this file makes buildable; nothing in 0004 is reinterpreted. The
   planned Base32 encoding became hexadecimal before the first line was written (section 1), and no
   proposal was filed for the central-host limit — it is section 4 and a MASTERPLAN row.
+- 2026-12-27 — PR B: the six routes and the four pages. One contract method, `leave()`, added
+  with Max's approval while the contract is unreleased (section 11); the central host written
+  back after an exchange that signed somebody else out (section 10); the neutral-page cookie
+  difference accepted and recorded (section 12). `HandoffHosts::canonicalPermits()` and
+  `HandoffSession::endHandoff()` removed, both dead.
