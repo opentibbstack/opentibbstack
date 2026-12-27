@@ -143,14 +143,18 @@ Route::middleware('ots.central:pending')->group(function (): void {
 });
 
 /*
-| Where a signed-in person lands (Phase 2 deliverable 5, task T14).
+| Where a signed-in person lands, and the practice picker (Phase 2 deliverables
+| 4 and 5, tasks T14, T10 and T11).
 |
 | The first route to declare the bare ots.central: an identity, and no current
 | practice. The mode has existed since task T7 and asked for an identity that
-| nothing created until this task called the guard.
+| nothing created until task T14 called the guard.
 |
-| Deliberately one page. The tenant picker is deliverable 4 (task T11) and the
-| handoff token to a practice subdomain is task T10, so this names no practice.
+| One page, and the picker is this page: task T11 registers no route of its own,
+| because a second URL would be a second place the membership list is rendered.
+| Each entry names the practice and its subdomain (decided 2026-12-27, to be
+| recorded as decision 0025); the response carries Cache-Control: no-store for
+| it, and so do the two handoff refusals, which re-render the same page.
 */
 
 Route::middleware('ots.central')->group(function (): void {

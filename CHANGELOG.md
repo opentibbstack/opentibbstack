@@ -17,6 +17,47 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **The practice picker: `/account` names the practices an account belongs to** (task P2-T11).
+  Deliverable 4. Task T10 PR B gave `/account` a list of subdomains; this makes it the picker.
+  No new route — a second URL would be a second place the membership list is rendered.
+
+  **Each entry is the practice's name, with its subdomain as smaller secondary text**, both
+  inside the one button so a screen reader reads both. Names are escaped by Blade and a long
+  name wraps rather than widening the list. Only the signed-in identity's own memberships are
+  listed.
+
+  **Ordered by name, then by subdomain, in PHP and never in SQL.** Case is ignored on the name
+  and the subdomain breaks a tie, so two practices sharing a name come out in one fixed order
+  and every view of the page is the same bytes. No index and no `ORDER BY` on `tenants.name`
+  was added, and none may be (decision 0015). The practices are still loaded in one query
+  whatever the number of memberships.
+
+  **Still no practice state, and still no automatic entry.** A suspended or exited practice is
+  listed like any other and choosing it answers the one refusal sentence. A single membership
+  renders the list rather than entering it: "Leave this practice" returns to `/account`, so an
+  automatic entry would send somebody who had just left straight back in.
+
+  **`Cache-Control: no-store` on `/account` and on both handoff refusals**, because the page
+  now carries personal data. One method sets the header and builds both responses, so the page
+  and the refusals that re-render it cannot drift apart; every refusal cause is still
+  byte-identical for the same person.
+
+  **Decided by Max on 2026-12-27, to be recorded as decision 0025**: every signed-in person,
+  patients included, sees the names of their own practices. It supersedes the "named by
+  subdomain and never by `tenants.name`" half of one bullet in decision 0024 section 8, and
+  nothing else in that section. `AccountType::Patient` is still refused at the sign-in screen
+  (deliverable 2), so there is no signed-in patient session to render the page for yet, and the
+  sign-in rules were not touched; the picker reads no account type, so Phase 9 needs no change
+  here.
+
+  **Decision 0015 is unchanged.** `tenants.name` stays classified `encrypted`, with no index
+  and no `ORDER BY`, and a practice name still reaches no log line, no exception message, no
+  URL, no cache key, no queue payload and no audit entry. A test drives all four legs of the
+  handoff and checks every response header, every log line and every audit column for the name.
+  0015's reason for the classification — a solo practice is very often named after its
+  practitioner — is now stated correctly in the code: the docblocks previously gave a reason
+  0015 does not state, and said names are never shown on this page.
+
 - **The handoff screens: choosing a practice, entering it and leaving it** (task P2-T10, PR B).
   The second half of deliverable 3. PR A shipped the mechanism behind
   `OpenTibbStack\Core\Contracts\HandsOffToTenant` and registered no route; this ships the six
@@ -31,7 +72,9 @@ roles and access, in progress. Nothing released yet.
 
   **`/account` lists the practices an account belongs to**, one form each, posting a membership
   id and never a tenant id or a subdomain. Each is named by subdomain and never by practice
-  name (decision 0015), ordered by subdomain, with the practices loaded in one query. The list
+  name (decision 0015), ordered by subdomain, with the practices loaded in one query —
+  superseded by task P2-T11 above, which names the practice and orders by that name; the
+  membership id, the one query and the absent state are unchanged. The list
   carries **no practice state**: a suspended practice is listed like any other, and choosing it
   answers the one refusal sentence. An account that is a member of nothing gets one plain
   sentence.

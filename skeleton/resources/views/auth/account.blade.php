@@ -1,6 +1,6 @@
 {{--
     Where a signed-in person lands, and chooses a practice (Phase 2 deliverables
-    3 and 5, decisions 0022 and 0024, tasks T14 and T10).
+    3, 4 and 5, decisions 0022 and 0024, tasks T14, T10 and T11).
 
     The first page in OTS served behind the bare `ots.central` declaration: an
     identity, and no current practice. Reaching it means a password was accepted,
@@ -15,10 +15,25 @@
     enumerate that is not already this person's own, and the practice is never
     named by the client at all (AGENTS.md rule 17).
 
-    **Subdomains, never names** (decision 0015). The subdomain is what the person
-    types to get there and what the address bar shows a second later; the
-    practice name is personal data about the practice, and a specialist clinic's
-    name beside somebody's account is close to a diagnosis.
+    **Names, with the subdomain beside them.** Task T11, decided by Max on
+    2026-12-27 and to be recorded as decision 0025: every signed-in person,
+    patients included, sees the names of their own practices, with the subdomain
+    as smaller secondary text. Both are inside the button, so a screen reader
+    reads both. This supersedes the "named by subdomain and never by
+    `tenants.name`" half of one bullet in decision 0024 section 8 and nothing
+    else in it.
+
+    It does not change decision 0015: `tenants.name` stays classified
+    `encrypted`, with no index and no `ORDER BY`, and stays out of logs,
+    exception messages, URLs, cache keys, queue payloads and audit entries.
+    0015's reason for that classification is that a solo practice is very often
+    named after its practitioner, so the schema cannot tell an organisation's
+    name from a person's. The one reader of this list is the account that holds
+    the memberships, which is not a disclosure to anybody.
+
+    Escaped like every other value here (AGENTS.md rule 22), and a long name
+    wraps rather than widening the list: `overflow-wrap:anywhere` on the name,
+    which breaks a single unbroken run of characters that no space would break.
 
     **No practice state.** A suspended practice and one that has left the
     platform are listed like any other, and choosing one answers the one refusal
@@ -26,6 +41,11 @@
     unavailable here would be a per-practice state readable from a central page,
     and a different answer per cause is how a stranger learns which practices
     exist.
+
+    **One membership still renders the list.** Entering it automatically would
+    make this page a redirect, and "Leave this practice" comes back here — so
+    signing out of the only practice somebody belongs to would send them straight
+    back into it.
 
     It still names no address, no account type and no identity id. Unstyled,
     matching `errors/denied.blade.php` (AGENTS.md rule 31).
@@ -50,6 +70,8 @@
         li form{margin:0}
         li button{width:100%;text-align:left;padding:.625rem .75rem;border:0;background:transparent;
             color:#27272a;font:inherit;cursor:pointer}
+        li button .practice-name{display:block;overflow-wrap:anywhere}
+        li button .practice-subdomain{display:block;font-size:.8125rem;color:#52525b;overflow-wrap:anywhere}
         button{padding:.5rem 1rem;border:0;border-radius:.25rem;background:#27272a;color:#fafafa;font:inherit;
             cursor:pointer}
         form.sign-out button{background:transparent;color:#52525b;padding:0;text-decoration:underline}
@@ -64,8 +86,10 @@
             One sentence for every cause — a membership that is somebody else's,
             an account that may not sign in, a suspended practice, an exited one,
             a central host that cannot hand off, a handle that is not a handle, a
-            stale credential version. It names no practice, no subdomain, no
-            state and no account (decision 0024 section 8). Escaped like any other
+            stale credential version. The sentence names no practice, no
+            subdomain, no state and no account (decision 0024 section 8) — the
+            list under it is the list the person was already looking at, and
+            nothing says which entry was refused or why. Escaped like any other
             output (AGENTS.md rule 22).
         --}}
         <p class="refusal">{{ $refusal }}</p>
@@ -92,7 +116,16 @@
                     <form method="post" action="{{ route('ots.handoff.start') }}">
                         @csrf
                         <input type="hidden" name="{{ $field }}" value="{{ $membership['id'] }}">
-                        <button type="submit">{{ $membership['subdomain'] }}</button>
+                        {{--
+                            Both lines inside the button, so the accessible name
+                            of the control is the practice name and the
+                            subdomain, and a screen reader reads both rather
+                            than one of them and a stray label.
+                        --}}
+                        <button type="submit">
+                            <span class="practice-name">{{ $membership['name'] }}</span>
+                            <span class="practice-subdomain">{{ $membership['subdomain'] }}</span>
+                        </button>
                     </form>
                 </li>
             @endforeach

@@ -234,11 +234,13 @@ it('sends no-referrer on every leg, and no-store on the one page carrying a toke
     expect($issue->headers->get('Cache-Control'))->toContain(HandoffController::NO_STORE);
 });
 
-it('names no practice, no address and no token on any page of the flow', function (): void {
+it('names no practice, no address and no token on any page of the flow but the picker', function (): void {
     // decision 0015 and AGENTS.md rule 11. The fixture's practice is named
-    // "Practice alpha" and its subdomain is "alpha": the subdomain is on the
-    // account page by design, because it is what the person types to get there,
-    // and the name is on nothing.
+    // "Practice alpha" and its subdomain is "alpha". Task T11 put the name on the
+    // account page on purpose — it is the picker, and the one reader is the
+    // account that holds the membership — so the account response is excluded
+    // from the loop below and asserted on its own. Every other page of the flow
+    // still names no practice.
     [$identity] = $this->totpSignedIn();
 
     $tenant = $this->handoffPractice('alpha');
@@ -258,17 +260,21 @@ it('names no practice, no address and no token on any page of the flow', functio
 
     $landing = $this->get('http://alpha.ots.test/practice');
 
-    foreach ([$account, $start, $arrive, $issue, $landing] as $response) {
+    foreach ([$start, $arrive, $issue, $landing] as $response) {
         $response->assertDontSee($tenant->name)
             ->assertDontSee('example.invalid');
     }
+
+    // The picker, and only the picker: the name is there, the address is not.
+    $account->assertSee($tenant->name)
+        ->assertDontSee('example.invalid');
 
     // The practice page names no subdomain either, where the account page names
     // one on purpose.
     $landing->assertDontSee('alpha');
 });
 
-it('lists every membership by subdomain, in one order, and names no practice', function (): void {
+it('lists every membership by name and subdomain, in one order, with no state', function (): void {
     [$identity] = $this->totpSignedIn();
 
     $second = $this->handoffPractice('bravo');
@@ -289,13 +295,18 @@ it('lists every membership by subdomain, in one order, and names no practice', f
 
     $body = (string) $body;
 
-    // Ordered by subdomain, whatever order the rows were written in.
+    // Ordered, whatever order the rows were written in. The fixture names a
+    // practice "Practice <subdomain>", so name order and subdomain order agree
+    // here; `AccountPickerTest` is where they are made to disagree.
     expect(strpos($body, '>alpha<'))->toBeLessThan((int) strpos($body, '>bravo<'))
         ->and(strpos($body, '>bravo<'))->toBeLessThan((int) strpos($body, '>charlie<'));
 
     $account->assertSee('Choose a practice to work in')
-        ->assertDontSee($first->name)
-        ->assertDontSee($halted->name)
+        // Task T11: the name of every practice this account holds, including the
+        // suspended one, which is listed like any other.
+        ->assertSee($first->name)
+        ->assertSee($second->name)
+        ->assertSee($halted->name)
         // No state, in either direction.
         ->assertDontSee('suspended')
         ->assertDontSee('unavailable');

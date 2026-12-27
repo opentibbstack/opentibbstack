@@ -221,29 +221,35 @@ final class SignInController extends Controller
     }
 
     /**
-     * Where a signed-in person lands (task T14), and chooses a practice (task
-     * T10 PR B).
+     * Where a signed-in person lands (task T14), and chooses a practice (tasks
+     * T10 PR B and T11).
      *
      * The first route in OTS to declare the bare `ots.central`, which is the
      * enforcement proof as much as the page is: the mode has existed since task
      * T7 and asked for an identity that nothing created until task T14.
      *
-     * It now lists this account's memberships, one form each, posting a
-     * membership id to the first leg of the handoff ({@see HandoffController}).
-     * Each is named by **subdomain** and never by `tenants.name` (decision 0015),
-     * and the list carries no practice state: choosing a practice that cannot be
-     * entered answers the one refusal sentence, like every other cause. What the
-     * page is told is {@see AccountPage}'s, because the two refusing legs
-     * re-render this same view and a second copy of it is a second thing to keep
-     * in step.
+     * It lists this account's memberships, one form each, posting a membership
+     * id to the first leg of the handoff ({@see HandoffController}). Task T11
+     * made this the picker deliverable 4 asks for: each entry is the practice's
+     * **name**, with its subdomain as secondary text beside it, for every
+     * signed-in person — a decision Max took on 2026-12-27, to be recorded as
+     * decision 0025, superseding the "subdomain and never `tenants.name`" half of
+     * one bullet in decision 0024 section 8. Decision 0015 is unchanged, and
+     * {@see AccountPage} carries why. The list still carries no practice state:
+     * choosing a practice that cannot be entered answers the one refusal
+     * sentence, like every other cause.
      *
-     * Still no address and no account type. The tenant picker proper —
-     * deliverable 4, task T11 — is a screen with more than a list of subdomains
-     * on it.
+     * What the page is told is {@see AccountPage}'s, because the two refusing
+     * legs re-render this same view and a second copy of it is a second thing to
+     * keep in step. So is the response, for the `Cache-Control: no-store` the
+     * page carries now that the list on it is personal data.
+     *
+     * No route of its own: `/account` is the picker, and a second URL would be a
+     * second place the list is rendered. Still no address and no account type.
      */
-    public function account(Request $request): View
+    public function account(Request $request): Response
     {
-        return view('auth.account', $this->accountPage($request));
+        return $this->accountResponse($request);
     }
 
     /**
