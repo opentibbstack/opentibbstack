@@ -1796,9 +1796,9 @@ under it, and the central session is cross-practice by nature. OTS refuses to bo
 set, and an empty value (`SESSION_DOMAIN=`) is refused too: "unset" and "set to nothing" are
 different statements and only one of them asks for the default.
 
-`session.http_only` is true and `session.same_site` is `lax`; `session.secure` is unset, which is
-right for local HTTP and wrong in production — a production-only rule for it belongs with session
-security (deliverable 13, task T17).
+`session.http_only` is true. `session.same_site` must be `lax` and `session.secure` must be true
+outside `local` and `testing`; both are refused at boot from task T17 — see "Cookie flags, refused at
+boot" under "Session lifetime".
 
 ## The second factor: time-based codes
 
@@ -2356,7 +2356,11 @@ A session that cannot say which version it saw is refused. That is also what hap
 session that was pending when the migration added the column: one re-typed password inside one
 ten-minute window.
 
-**Nothing is built for sessions that are already signed in.** Task T17 reuses this column.
+**A session that is already signed in carries this number too** (task T17). It is stamped with the
+version read under the lock inside the transaction that audits the sign-in, and the session gate
+compares it on every later request against the identity row the guard loads anyway. That is what makes
+both commands reach a session that is already signed in, on every host, with no session index and no
+extra query — see "Session lifetime" below.
 
 ## Resetting an account's factors
 
@@ -2591,12 +2595,15 @@ somebody else signed in on this host ends that session first, and invalidating i
 stored host with it, so somebody who has just entered would be signed out onto the canonical
 host rather than onto the one they hold a session on.
 
-### Signing out still ends one session only
+### Signing out of a practice ends one session; signing out centrally ends them all
 
-Cookies are host-only and practice sessions sit in per-tenant Redis key spaces, so somebody
-who has entered two practices and the central host holds three independent sessions and
-signing out of one leaves two. Sign-out everywhere is task T17, and this task makes it bigger:
-T17 now has to end sessions on hosts other than the one the request arrived on.
+Cookies are host-only and practice sessions sit in per-tenant Redis key spaces, so somebody who
+has entered two practices and the central host holds three independent sessions.
+"Leave this practice" ends one of them, and that is what it says.
+
+The **central** `Sign out` ends every one of them (task T17). It raises the credential version,
+which every signed-in session of that account is stamped with, so each of the others ends on its
+next request wherever it is. See "Session lifetime" below.
 
 ### Trying the handoff by hand
 
@@ -2655,6 +2662,139 @@ php artisan ots:set-tenant-state demo active --reason="finished trying the refus
 Choose it while it is suspended: the account page comes back with one sentence, naming neither the practice nor the state,
 and `demo` is still in the list, because the list carries no state. Entering `clinic-two`
 still works, which is the thing worth seeing.
+
+## Session lifetime
+
+A signed-in session ends after a period without use, after a fixed total time however busy it has
+been, and the moment the account's credentials change or the person signs out anywhere
+(MASTERPLAN Phase 2 deliverable 13, decision 0026).
+
+One middleware decides all of it: `OpenTibbStack\Core\Identity\EnforceSessionLifetime`, alias
+`ots.session`, in the `web` group and pinned in the middleware priority list immediately after
+`ShareErrorsFromSession` and immediately before the access declarations. It is not an access
+declaration — a route carrying it still declares exactly one rule — and no route has to ask for
+it: `tests/Architecture/SessionGateCoverageTest.php` fails if any registered route but `/up` does
+not run it.
+
+### Four causes, one sentence
+
+| Cause | What happened |
+| --- | --- |
+| `idle` | No request that counted as activity for longer than the idle limit. |
+| `absolute` | More than the absolute limit since the **central** sign-in, however busy. |
+| `credential_version` | `ots:set-identity-password`, `ots:reset-identity-factors`, or the person signing out somewhere else. |
+| `unstamped` | The session cannot say when it began or what it was opened against. |
+
+All four answer the same way: the session is ended, one `identity.session_ended` entry is written
+with the cause in its context, and the browser is sent to `/session-ended`, which says "Your
+session has ended. Please sign in again." A request that expects JSON gets 401 with the same
+sentence instead. A POST gets a 303, so the browser follows it with a GET.
+
+**A session nobody comes back to writes nothing.** The causes are noticed on the next request; with
+no next request Redis simply drops the key. The log answers "this session was ended by the
+platform", never "every session that ever lapsed".
+
+**A dead session does not block a page a stranger may use.** The gate always ends and audits it, but
+a route whose declaration admits somebody with no identity — `ots.public`, `ots.central:guest`,
+`ots.central:pending`, `ots.practice:guest` — then carries on as a stranger. Without that, a stored
+practice session from yesterday would interrupt `GET /practice/enter` and the handoff would fail
+every morning.
+
+### The two settings
+
+| Variable | Default | Limits |
+| --- | --- | --- |
+| `OTS_SESSION_IDLE_MINUTES` | 60 | 5 to 120 |
+| `OTS_SESSION_ABSOLUTE_HOURS` | 12 | 1 to 24 |
+
+A value outside the limits, a value that is not a whole number, and an absolute limit shorter than
+the idle one are each **refused at boot**, naming the variable and the limits. They are not clamped:
+these decide how long an unattended clinic screen stays able to reach medical records, and a platform
+that quietly served two hours where an operator wrote ten would be a platform whose security setting
+is whatever the code felt like. (`OTS_HANDOFF_TOKEN_TTL` clamps, because a token lifetime outside its
+range costs a retry.)
+
+**The clock is per host.** An hour of work inside one practice does not keep the central session
+alive, and does not keep another practice's session alive either: each is reached by its own
+requests, and a session nobody sends a request to is a session nobody is using.
+
+**The absolute deadline is measured from the central sign-in** and travels to a practice on the
+handoff token row (`identity_handoff_token.session_started_at`). Entering a practice never extends
+it, and nothing in OTS moves it forward.
+
+### `SESSION_LIFETIME` is the store, not the session
+
+It is shipped as 1440 (one day), and it is **not** a third deadline. Measured in Laravel 13.46.0:
+`session.lifetime` is the Redis TTL (`CacheBasedSessionHandler::write()` puts with `$minutes * 60`)
+and the cookie expiry (`StartSession::addCookieToResponse()`), and both are re-armed on **every**
+request because `Store::save()` writes with no dirty check. On its own it is a sliding window and
+nothing more.
+
+What ends a session is the gate. What this value has to do is outlive the idle limit, and OTS refuses
+to boot when it does not: Redis would otherwise drop the session before the idle rule could end it,
+the end would be silent and unaudited, and a practice host would answer the neutral not-found page
+where it should be sending the person back with one sentence. One day is chosen so that somebody
+returning the next morning is told their session ended.
+
+### Cookie flags, refused at boot
+
+- `SESSION_SECURE_COOKIE` must be true outside `local` and `testing`. The cookie carries a signed-in
+  identity. The two relaxed environments are the ones with no TLS to mark it for — a secure cookie
+  on plain http never comes back, so every sign-in would appear to work and no session would survive
+  a redirect.
+- `SESSION_SAME_SITE` must be `lax`, in every environment. `strict` drops the cookie on the handoff's
+  cross-host POST and breaks entering a practice; `none` sends it on any cross-site POST, and that
+  POST is the one path in OTS exempt from the CSRF check.
+- `SESSION_ENCRYPT` stays false, deliberately. `APP_KEY` and Redis are both on the app server, so
+  encrypting the payload protects nothing against a compromised database server — no session byte is
+  there — and costs a cipher operation per request on every host. What keeps the session harmless is
+  a rule instead: **nothing personal goes in the session**. It holds an identity id, three
+  timestamps, a factor slug and a handoff tenant id.
+
+### One sign-out control
+
+The central `Sign out` ends every session the account holds, on every host and every device. There is
+no separate "sign out everywhere" button: two controls, one of which leaves three practices open, is
+a choice nobody wants to have to get right while handing a shared machine over. The button says so
+underneath it.
+
+- It raises the credential version, which also refuses a half-finished sign-in and an unspent handoff
+  token belonging to that account. That is the same statement said once more: what is revoked is the
+  account's ability to open a session with what it was opened with.
+- **A pending session raises nothing.** Somebody who knows only the password must not be able to sign
+  the owner out of everything.
+- **The asking session always ends**, even when the others could not be. If the revocation fails the
+  person is told, in one sentence, that other sessions may still be open.
+- `POST /sign-out` is the one route the gate does not answer on, by route name: somebody whose session
+  went idle and who presses "Sign out" must still end their practice sessions. CSRF still applies, and
+  the version is raised only when the asking session's stamp still matches the row.
+
+### What a test cannot prove here, and what to check by hand
+
+The suite moves an injected clock and reads configuration; five things are only observable in a real
+browser against a real Redis, and they are worth one pass before a release:
+
+1. **The real 419.** `PreventRequestForgery` returns early under the test runner, so no test can see
+   one. Check by hand that a POST with a dead session on a practice host gives the redirect and not a
+   419.
+2. **The cookie and the Redis TTL.** Sign in, leave the browser longer than the idle limit, come back,
+   and see the sentence rather than a working page; `redis-cli TTL <prefix><session id>` shows a value
+   that slides with each request.
+3. **The absolute cap over a long day.** Set `OTS_SESSION_ABSOLUTE_HOURS=1` on a staging host, stay
+   active, and be signed out on the hour.
+4. **`SESSION_SECURE_COOKIE` in production.** Unset it once on a staging host and see the boot refuse.
+5. **Cross-host behaviour.** The 303 from a practice host to the central host arrives with the central
+   session cookie intact under `SameSite=Lax`.
+
+### What is not built
+
+- **Re-authentication for a sensitive action** is the second half of deliverable 13 and is not in this
+  release. No Phase 2 screen has a sensitive action; impersonation (task T16) is the first consumer.
+- **A device list, and ending one named other session.** Both need a landlord row per session, which
+  no deliverable asks for. Decision 0026 section 3 records what is given up.
+- **A polling marker.** Nothing in Phase 2 polls. When something does, the rule is that the **route**
+  says it polls and no header ever decides it: `Request::ajax()`, `prefetch()` and `isPrecognitive()`
+  each read a header a client sets, and a session's life may not depend on a claim the client makes.
 
 ## Access: every route declares one rule
 

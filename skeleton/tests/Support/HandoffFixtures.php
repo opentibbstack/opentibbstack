@@ -209,7 +209,18 @@ trait HandoffFixtures
             return null;
         }
 
-        return app(HandoffTokens::class)->issue($fresh, $tenant, $handle, now()->getTimestamp(), 'totp');
+        // The sixth argument is task T17's: the absolute deadline's origin, which
+        // a token has to carry or the practice session it opens has no deadline to
+        // be judged against. `issue()` refuses a null, so this fixture supplies
+        // what a central session's own stamp would have.
+        return app(HandoffTokens::class)->issue(
+            $fresh,
+            $tenant,
+            $handle,
+            now()->getTimestamp(),
+            'totp',
+            now()->getTimestamp(),
+        );
     }
 
     /**

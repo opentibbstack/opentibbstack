@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use OpenTibbStack\Core\Identity\HandoffSession;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
+use OpenTibbStack\Core\Identity\SessionDeadlines;
+use OpenTibbStack\Core\Identity\SessionLifetime;
 
 /*
  * One class may call Laravel's guard (Phase 2 deliverable 5, decision 0022
@@ -90,6 +92,16 @@ const T14_GUARD_FILE = 'packages/core/src/Identity/SignInSession.php';
  * exchange writes them through.
  */
 const T10_HANDOFF_SESSION_FILE = 'packages/core/src/Identity/HandoffSession.php';
+
+/**
+ * The one class allowed to spell a session-lifetime key (task T17).
+ *
+ * A third file, beside the two above, and a third vocabulary: `ots.session_*` is
+ * what a **signed-in** session is judged by on every later request, where
+ * `ots.factor_*` says which factor opened it and `ots.handoff_*` belongs to one
+ * crossing between hosts.
+ */
+const T17_SESSION_LIFETIME_FILE = 'packages/core/src/Identity/SessionLifetime.php';
 
 /**
  * Every PHP file OTS ships, as a path relative to the repository root.
@@ -291,6 +303,62 @@ it('declares the handoff keys the scan above is looking for', function (): void 
         ->and(HandoffSession::HANDLE_KEY)->toStartWith('ots.handoff_')
         ->and(HandoffSession::HANDLE_AT_KEY)->toStartWith('ots.handoff_')
         ->and(HandoffSession::CENTRAL_KEY)->toStartWith('ots.handoff_');
+});
+
+it('spells a session-lifetime key in one class only', function () use ($t14SourceFiles, $t14Matching, $repoRoot): void {
+    // Task T17. The same rule as the pass keys and the handoff keys above, for
+    // the same reason: the three stamps are what every later request is judged
+    // by, and a file that wrote one from somewhere else would be a second place a
+    // deadline can be moved.
+    //
+    // The lookahead takes out the two **configuration** keys under the same
+    // prefix, `ots.session_idle_minutes` and `ots.session_absolute_hours`, which
+    // `Identity\SessionDeadlines` names and which are not session keys — the
+    // technique `ots.handoff_token_ttl` already uses, and for the reason given
+    // there: excluding them by their exact spelling means a session key added to
+    // `SessionDeadlines` would still fail this.
+    $named = $t14Matching(
+        $t14SourceFiles($repoRoot),
+        '/([\'"])ots\.session_(?!idle_minutes|absolute_hours)/',
+        $repoRoot,
+    );
+
+    expect($named)->toBe([T17_SESSION_LIFETIME_FILE]);
+});
+
+it('spells the session configuration keys in one class only', function () use ($t14SourceFiles, $t14Matching, $repoRoot): void {
+    // The other half of the lookahead above: the two strings it lets through are
+    // read in one place, so excluding them from the session-key scan cannot be a
+    // way to spell a key somewhere it should not be.
+    $named = $t14Matching(
+        $t14SourceFiles($repoRoot),
+        '/([\'"])ots\.session_(?:idle_minutes|absolute_hours)/',
+        $repoRoot,
+    );
+
+    expect($named)->toBe(['packages/core/src/Identity/SessionDeadlines.php']);
+});
+
+it('declares the session keys the scan above is looking for', function (): void {
+    // The probe for that scan.
+    expect(SessionLifetime::STARTED_AT_KEY)->toStartWith('ots.session_')
+        ->and(SessionLifetime::SEEN_AT_KEY)->toStartWith('ots.session_')
+        ->and(SessionLifetime::VERSION_KEY)->toStartWith('ots.session_')
+        // And the probe for the lookahead: the two excluded spellings really are
+        // the configuration keys, so the exclusion cannot quietly cover a session
+        // key somebody names the same way.
+        ->and(SessionDeadlines::IDLE_CONFIG_KEY)->toBe('ots.session_idle_minutes')
+        ->and(SessionDeadlines::ABSOLUTE_CONFIG_KEY)->toBe('ots.session_absolute_hours');
+});
+
+it('ends a session in the one class that is allowed to call the guard', function () use ($t14Matching, $repoRoot): void {
+    // Task T17 adds two more ways out — a session the platform ends, and every
+    // session of an account at once — and both are in the same file. The scans
+    // above would already fail if either were anywhere else; this names them, so
+    // that the one-file allow-list is not passing because nothing matched.
+    expect($t14Matching([T14_GUARD_FILE], '/function endSession\s*\(/', $repoRoot))->toBe([T14_GUARD_FILE])
+        ->and($t14Matching([T14_GUARD_FILE], '/function signOutEverywhere\s*\(/', $repoRoot))
+        ->toBe([T14_GUARD_FILE]);
 });
 
 it('calls the guard in the one class that is allowed to, for the handoff too', function () use ($t14Matching, $repoRoot): void {

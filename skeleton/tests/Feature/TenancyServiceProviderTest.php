@@ -54,6 +54,17 @@ function tenancyConfig(array $overrides = []): Repository
                 'ots_locks' => ['driver' => 'redis', 'connection' => 'default', 'prefix' => ''],
             ],
         ],
+        // The session guards of task T17. `same_site` is required in every
+        // environment, because `none` makes the handoff's one CSRF-exempt POST
+        // forgeable cross-site and a rule that only applied in production would be
+        // a rule nobody meets until deployment day; `secure` is relaxed in
+        // testing, like every driver requirement above, and `lifetime` is here
+        // because the gate's idle limit may not outlive the store
+        // (SessionConfigRules).
+        'session' => [
+            'same_site' => 'lax',
+            'lifetime' => 1440,
+        ],
         'ots' => [
             'central_domain' => 'ots.test',
         ],

@@ -75,6 +75,7 @@
         button{padding:.5rem 1rem;border:0;border-radius:.25rem;background:#27272a;color:#fafafa;font:inherit;
             cursor:pointer}
         form.sign-out button{background:transparent;color:#52525b;padding:0;text-decoration:underline}
+        p.sign-out-note{margin:.5rem 0 0;font-size:.8125rem;color:#52525b}
     </style>
 </head>
 <body>
@@ -132,9 +133,21 @@
         </ul>
     @endif
 
+    {{--
+        One sign-out control, and it ends every session the account holds (Phase
+        2 deliverable 13, decision 0026 section 11, task T17). There is no
+        separate "sign out everywhere" button: two controls, one of which leaves
+        three practices open, is a choice nobody wants to have to get right while
+        handing a shared machine over.
+
+        The sentence under the button is the whole of the warning. It names no
+        practice and no device count — it is a statement about what the button
+        does, not a report on where somebody is signed in.
+    --}}
     <form class="sign-out" method="post" action="{{ route('ots.sign-out') }}">
         @csrf
         <button type="submit">Sign out</button>
+        <p class="sign-out-note">This signs you out of every practice, on every device.</p>
     </form>
 </main>
 </body>

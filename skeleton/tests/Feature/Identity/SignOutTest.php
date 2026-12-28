@@ -73,15 +73,21 @@ it('signs a signed-in person out and audits it under the account', function (): 
 
     $entries = AuditEntry::query()->where('id', '>', $baseline)->orderBy('id')->get()->all();
 
-    expect($entries)->toHaveCount(1)
-        ->and($entries[0]->action)->toBe(SignInSession::AUDIT_ACTION_SIGNED_OUT)
-        ->and($entries[0]->subject_id)->toBe((string) $identity->id)
-        ->and($entries[0]->tenant_id)->toBeNull()
+    // Two entries from task T17, and they are two facts rather than one said
+    // twice: the account's sessions were revoked everywhere, and then this
+    // session ended. The revocation is asserted in full in
+    // `SignOutEverywhereTest`; what matters here is that the sign-out entry this
+    // test has always been about is unchanged and still carries the account.
+    expect($entries)->toHaveCount(2)
+        ->and($entries[0]->action)->toBe(SignInSession::AUDIT_ACTION_SESSIONS_REVOKED)
+        ->and($entries[1]->action)->toBe(SignInSession::AUDIT_ACTION_SIGNED_OUT)
+        ->and($entries[1]->subject_id)->toBe((string) $identity->id)
+        ->and($entries[1]->tenant_id)->toBeNull()
         // Signed in, so the account is the actor — and the id was captured
         // before the guard was cleared, which is the only reason it can be.
-        ->and($entries[0]->actor_type)->toBe(ActorType::User)
-        ->and($entries[0]->actor_id)->toBe((int) $identity->id)
-        ->and($entries[0]->actor_label)->toBe(Actor::USER_LABEL_PREFIX.$identity->id);
+        ->and($entries[1]->actor_type)->toBe(ActorType::User)
+        ->and($entries[1]->actor_id)->toBe((int) $identity->id)
+        ->and($entries[1]->actor_label)->toBe(Actor::USER_LABEL_PREFIX.$identity->id);
 
     expect($this->app->make('auth')->guard()->check())->toBeFalse();
 });

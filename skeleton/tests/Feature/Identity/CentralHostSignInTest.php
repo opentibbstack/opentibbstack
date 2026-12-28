@@ -7,6 +7,7 @@ use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Identity\CreateIdentity;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use Tests\Support\RollsBackLandlordRows;
+use Tests\Support\StampsSessions;
 
 /*
  * The sign-in screen is a central surface, and only a central one (Phase 2
@@ -39,7 +40,7 @@ use Tests\Support\RollsBackLandlordRows;
  * MiddlewareOrderTest, which reads the priority list rather than a response.
  */
 
-uses(RollsBackLandlordRows::class);
+uses(RollsBackLandlordRows::class, StampsSessions::class);
 
 /**
  * One practice, as a landlord row. No database behind it: nothing in this file
@@ -122,5 +123,10 @@ it('refuses the sign-in route on a practice host for a signed-in person too', fu
 
     $identity = app(CreateIdentity::class)->create('host@example.invalid', AccountType::PracticeUser);
 
-    $this->actingAs($identity)->get('http://signinhost.ots.test/sign-in')->assertNotFound();
+    // Stamped, so that what refuses is the host rule and not task T17's session
+    // gate — the answer is the same either way, and a test that could not tell
+    // them apart would stop proving the thing it is named after.
+    $this->signedInWithStamps($identity)
+        ->get('http://signinhost.ots.test/sign-in')
+        ->assertNotFound();
 });

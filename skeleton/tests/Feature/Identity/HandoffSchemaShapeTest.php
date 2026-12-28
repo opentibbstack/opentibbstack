@@ -53,6 +53,11 @@ it('builds every column a token needs, and no others', function (): void {
         'browser_handle' => 'char',
         'credential_version' => 'bigint',
         'factor_at' => 'timestamp',
+        // The absolute deadline's origin (task T17): when the central sign-in
+        // this token comes from happened. Added by its own migration, after
+        // factor_at, so the three values a token carries across hosts sit
+        // together.
+        'session_started_at' => 'timestamp',
         'factor_method' => 'varchar',
         'expires_at' => 'timestamp',
         'used_at' => 'timestamp',
@@ -137,6 +142,11 @@ it('makes every column a row starts without nullable, and the rest not', functio
         'browser_handle' => false,
         'credential_version' => false,
         'factor_at' => true,
+        // Nullable only for rows written before the column existed, which the
+        // exchange refuses before spending them. `HandoffTokens::issue()` will
+        // not mint a token without the value, so nothing this release writes
+        // holds null.
+        'session_started_at' => true,
         'factor_method' => true,
         'expires_at' => false,
         'used_at' => true,

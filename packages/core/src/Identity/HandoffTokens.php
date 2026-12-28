@@ -141,6 +141,11 @@ final readonly class HandoffTokens
      *                              task T17.
      * @param  string|null  $factorMethod  Which kind of factor passed, never
      *                                     which credential.
+     * @param  int|null  $sessionStartedAt  When the **central** sign-in this
+     *                                      handoff comes from happened, from the
+     *                                      central session's own stamp
+     *                                      ({@see SessionLifetime}). Null is
+     *                                      refused: see the body.
      * @return string|null The token, to be rendered in exactly one response, or
      *                     null for every refusal.
      */
@@ -150,11 +155,23 @@ final readonly class HandoffTokens
         #[SensitiveParameter] string $browserHandle,
         ?int $factorAt,
         ?string $factorMethod,
+        ?int $sessionStartedAt,
     ): ?string {
         $identityId = $identity->getKey();
         $tenantId = $tenant->getKey();
 
         if (! is_int($identityId) || ! is_int($tenantId)) {
+            return null;
+        }
+
+        // The absolute deadline's origin (task T17, decision 0026 section 3). A
+        // token has to carry it, or the practice session it opens would have no
+        // deadline to be judged against and would be ended on its first request.
+        // Unreachable from the screens — a central session with no stamp is ended
+        // by `Identity\EnforceSessionLifetime` before it can reach the issue leg —
+        // and refused here rather than trusted, in the direction every other
+        // missing stamp is refused in.
+        if ($sessionStartedAt === null) {
             return null;
         }
 
@@ -176,6 +193,7 @@ final readonly class HandoffTokens
                 $browserHandle,
                 $factorAt,
                 $factorMethod,
+                $sessionStartedAt,
                 $at,
             ): bool {
                 // The identity row first, under FOR UPDATE, and the number the
@@ -201,6 +219,7 @@ final readonly class HandoffTokens
                     'credential_version' => $version,
                     'factor_at' => $factorAt === null ? null : self::stamp($factorAt),
                     'factor_method' => $factorMethod,
+                    'session_started_at' => self::stamp($sessionStartedAt),
                     'expires_at' => self::stamp($at + $this->lifetime->seconds()),
                     'used_at' => null,
                     'created_at' => self::stamp($at),

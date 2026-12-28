@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Models\Tenant\Role;
 use OpenTibbStack\Core\Tenancy\CreateTenant;
 use Tests\Support\CleansLandlordRows;
 use Tests\Support\CreatesTenantsForReal;
+use Tests\Support\StampsSessions;
 use Tests\Support\TenantRoleRowsInTests;
 
 /*
@@ -34,12 +35,22 @@ use Tests\Support\TenantRoleRowsInTests;
  * decision 0004 splits identity from access and the resolver has to cross that
  * split in the right order.
  *
- * Nothing can sign in until task T9, so every request here authenticates with
- * actingAs. What is proved is the gate, not the sign-in: the real refusals at the
- * login screen and the handoff exchange stay owed by that task.
+ * Nothing can sign in until task T9, so every request here authenticates without
+ * going through the sign-in flow. What is proved is the gate, not the sign-in:
+ * the real refusals at the login screen and the handoff exchange belong to that
+ * task and are proved there.
+ *
+ * From task T17 that is `signedInWithStamps()` rather than a bare `actingAs()`.
+ * A signed-in session now carries three stamps, and
+ * `Identity\EnforceSessionLifetime` ends one that has none — so a bare
+ * `actingAs()` would be a session the platform refuses, and every assertion below
+ * would be about the session gate instead of about the permission gate. The gate
+ * is not switched off for these tests and an unstamped session is not excused
+ * under the runner: the fixture does what a sign-in does
+ * (`Tests\Support\StampsSessions`).
  */
 
-uses(CleansLandlordRows::class, CreatesTenantsForReal::class);
+uses(CleansLandlordRows::class, CreatesTenantsForReal::class, StampsSessions::class);
 
 beforeEach(function (): void {
     $this->prepareRealTenantCreation();
@@ -264,7 +275,7 @@ it('answers an ability check from the tenant\'s own rows', function (): void {
         // ability list, which core defines nothing in, so it denies.
         ->and(Gate::forUser($identity)->allows('core.audit.view'))->toBeFalse();
 
-    $this->actingAs($identity);
+    $this->signedInWithStamps($identity);
 
     expect(Gate::allows('core.memberships.view'))->toBeTrue()
         ->and(Gate::allows('core.roles.manage'))->toBeFalse();
@@ -290,7 +301,7 @@ it('serves a route whose permission the signed-in person holds', function (): vo
     p2t7Membership($identity, $tenant);
     TenantRoleRowsInTests::assign(p2t7Role(BuiltInRoles::DOCTOR), (int) $identity->getKey());
 
-    $this->actingAs($identity)
+    $this->signedInWithStamps($identity)
         ->get('http://'.$tenant->subdomain.'.ots.test/t7/memberships')
         ->assertOk()
         ->assertSee('memberships');
@@ -308,7 +319,7 @@ it('refuses with 403 when the signed-in person lacks the permission', function (
     // The one access refusal that is not the neutral page: this requester is
     // signed in and belongs to this practice. The body names no permission and
     // no role.
-    $response = $this->actingAs($identity)
+    $response = $this->signedInWithStamps($identity)
         ->get('http://'.$tenant->subdomain.'.ots.test/t7/roles');
 
     $response->assertForbidden()
@@ -329,7 +340,7 @@ it('refuses with 403 as JSON under the api prefix', function (): void {
     Route::middleware(RequirePermission::ALIAS.':core.roles.manage')
         ->get('/api/t7/roles', static fn (): array => ['roles' => true]);
 
-    $this->actingAs($identity)
+    $this->signedInWithStamps($identity)
         ->getJson('http://'.$tenant->subdomain.'.ots.test/api/t7/roles')
         ->assertForbidden()
         ->assertExactJson(['message' => 'You do not have access to this page.']);
@@ -350,6 +361,11 @@ it('refuses with the neutral page when nobody is signed in', function (): void {
 it('refuses with the neutral page when no practice is current, reading nothing', function (): void {
     $identity = p2t7Identity();
 
+    // Signed in **before** the listener, because the fixture reads the identity
+    // row to stamp the session with the credential version it holds, and that read
+    // is not what this test counts. What it counts is the requests's own queries.
+    $this->signedInWithStamps($identity);
+
     $queries = 0;
 
     DB::listen(static function () use (&$queries): void {
@@ -359,8 +375,10 @@ it('refuses with the neutral page when no practice is current, reading nothing',
     // The central host holds no tenant. A tenant permission has no meaning
     // there, and the refusal comes before the question: nothing is read on any
     // connection, so no tenant model falls back to whatever connection happens
-    // to be configured.
-    $this->actingAs($identity)->get('http://ots.test/t7/memberships')->assertNotFound();
+    // to be configured. The session gate reads no row either: `actingAs()`
+    // memoises the account, so `$request->user()` answers from memory — which is
+    // what a real request gets too, from the one lookup the guard makes.
+    $this->get('http://ots.test/t7/memberships')->assertNotFound();
 
     expect(p2t7GateReached())->toBeFalse()
         ->and($queries)->toBe(0);
@@ -369,7 +387,7 @@ it('refuses with the neutral page when no practice is current, reading nothing',
 it('serves a central route to a signed-in person on the central host', function (): void {
     $identity = p2t7Identity();
 
-    $this->actingAs($identity)->get('http://ots.test/t7/picker')->assertOk()->assertSee('picker');
+    $this->signedInWithStamps($identity)->get('http://ots.test/t7/picker')->assertOk()->assertSee('picker');
 
     expect(p2t7GateReached())->toBeTrue();
 });
@@ -383,7 +401,7 @@ it('refuses a central route reached inside a practice', function (): void {
     // The mirror of RequireTenant: a central screen on a practice's own address
     // is refused. The tenant picker lists every practice a person belongs to, and
     // it does not answer from behind one practice's hostname.
-    $this->actingAs($identity)
+    $this->signedInWithStamps($identity)
         ->get('http://'.$tenant->subdomain.'.ots.test/t7/picker')
         ->assertNotFound();
 
@@ -433,11 +451,11 @@ it('gives one person different access in two practices', function (): void {
 
     // And over a request, which is the way a screen will ask: the same person,
     // signed in, is refused in B what A lets them do.
-    $this->actingAs($identity)
+    $this->signedInWithStamps($identity)
         ->get('http://'.$tenantA->subdomain.'.ots.test/t7/roles')
         ->assertOk();
 
-    $this->actingAs($identity)
+    $this->signedInWithStamps($identity)
         ->get('http://'.$tenantB->subdomain.'.ots.test/t7/roles')
         ->assertForbidden();
 });

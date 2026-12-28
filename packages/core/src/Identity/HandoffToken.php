@@ -10,6 +10,7 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Identity;
 
+use DateTimeInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Spatie\Multitenancy\Models\Concerns\UsesLandlordConnection;
@@ -126,10 +127,36 @@ final class HandoffToken extends Model
     /**
      * @return array<string, string>
      */
+    /**
+     * When the central sign-in this token comes from happened, as a Unix
+     * timestamp, or null when the row cannot say (task T17).
+     *
+     * A method rather than a read of the attribute, for two reasons. The cast
+     * below is what turns the stored value into a date, and a caller that reached
+     * for the attribute would be trusting a cast to have been declared; and null
+     * is a real state — a row written by a release before the column existed
+     * holds one — which every caller answers as a refusal rather than as "no
+     * time".
+     *
+     * Read through `getAttribute()` so the cast runs and the value arrives as
+     * whatever the cast made it, which is the one place a type is decided.
+     */
+    public function sessionStartedAtTimestamp(): ?int
+    {
+        $value = $this->getAttribute('session_started_at');
+
+        return $value instanceof DateTimeInterface ? $value->getTimestamp() : null;
+    }
+
     protected function casts(): array
     {
         return [
             'factor_at' => 'datetime',
+            // When the central sign-in this token comes from happened (task
+            // T17). Cast like `factor_at`, which it sits beside and is
+            // deliberately not: a re-authentication will move the factor time,
+            // and nothing may ever move this one.
+            'session_started_at' => 'datetime',
             'expires_at' => 'datetime',
             'used_at' => 'datetime',
         ];

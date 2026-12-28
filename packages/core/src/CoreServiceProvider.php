@@ -73,6 +73,7 @@ use OpenTibbStack\Core\Database\StatementRule;
 use OpenTibbStack\Core\Encryption\Totp;
 use OpenTibbStack\Core\Identity\CredentialVersion;
 use OpenTibbStack\Core\Identity\DummyCredential;
+use OpenTibbStack\Core\Identity\EnforceSessionLifetime;
 use OpenTibbStack\Core\Identity\GeneratesTotpCodes;
 use OpenTibbStack\Core\Identity\HandoffAdmission;
 use OpenTibbStack\Core\Identity\HandoffLifetime;
@@ -87,6 +88,9 @@ use OpenTibbStack\Core\Identity\RequirePasskeys;
 use OpenTibbStack\Core\Identity\ResetIdentityFactors;
 use OpenTibbStack\Core\Identity\SecondFactorEnrolment;
 use OpenTibbStack\Core\Identity\SecondFactorLanding;
+use OpenTibbStack\Core\Identity\SessionDeadlines;
+use OpenTibbStack\Core\Identity\SessionEnded;
+use OpenTibbStack\Core\Identity\SessionLifetime;
 use OpenTibbStack\Core\Identity\SetIdentityPassword;
 use OpenTibbStack\Core\Identity\SignableIdentity;
 use OpenTibbStack\Core\Identity\SignInSession;
@@ -338,6 +342,23 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(DatabaseManager::class),
             ),
         );
+        // The three stamps a signed-in session carries, and the two deadlines
+        // they are judged against (task T17). The session arrives as a factory
+        // for PendingSecondFactor's reason: this is a singleton and the session
+        // is per request.
+        $this->app->singleton(
+            SessionLifetime::class,
+            static fn (Application $app): SessionLifetime => new SessionLifetime(
+                static fn (): Session => $app->make(Session::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
+        $this->app->singleton(
+            SessionDeadlines::class,
+            static fn (Application $app): SessionDeadlines => new SessionDeadlines(
+                $app->make(ConfigRepository::class),
+            ),
+        );
 
         $this->app->singleton(MaySignIn::class);
 
@@ -579,6 +600,7 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(RecoveryCodes::class),
                 $app->make(HandoffAdmission::class),
                 $app->make(HandoffTokens::class),
+                $app->make(SessionLifetime::class),
             ),
         );
 
@@ -678,6 +700,7 @@ final class CoreServiceProvider extends ServiceProvider
                 CentralDomain::fromConfigValue(
                     $app->make(ConfigRepository::class)->get(CentralDomain::CONFIG_KEY),
                 ),
+                $app->make(SessionLifetime::class),
                 static fn (): IsTenant => $app->make(IsTenant::class),
             ),
         );
@@ -688,6 +711,55 @@ final class CoreServiceProvider extends ServiceProvider
         $this->app->singleton(
             HandsOffToTenant::class,
             static fn (Application $app): HandsOffToTenant => $app->make(TenantHandoff::class),
+        );
+
+        $this->registerSessionGate();
+    }
+
+    /**
+     * The gate that decides a session's life, and the page it sends a browser to
+     * (Phase 2 deliverable 13, decision 0026 sections 4 and 5, task T17).
+     *
+     * Registered here rather than beside the access declarations in
+     * {@see registerAccess()} because it is not one: `Access\RouteDeclarations`
+     * counts four aliases and this is not among them, so a route carrying it
+     * still declares exactly one access rule. What it is, is the last part of
+     * signing in — which is why it sits with the handoff and the sign-in session.
+     */
+    private function registerSessionGate(): void
+    {
+        $this->app->singleton(
+            SessionEnded::class,
+            static fn (Application $app): SessionEnded => new SessionEnded(
+                static function () use ($app): ?string {
+                    try {
+                        return $app->make(UrlGenerator::class)
+                            ->route(SessionEnded::ROUTE, [], absolute: false);
+                    } catch (RouteNotFoundException) {
+                        // An application may have replaced the page. A missing
+                        // route falls back to the neutral page rather than
+                        // throwing out of middleware — `Access\CentralRoute`'s
+                        // rule for the sign-in redirect.
+                        return null;
+                    }
+                },
+                $app->make(NeutralNotFound::class),
+            ),
+        );
+
+        $this->app->singleton(
+            EnforceSessionLifetime::class,
+            static fn (Application $app): EnforceSessionLifetime => new EnforceSessionLifetime(
+                $app->make(SessionLifetime::class),
+                $app->make(SessionDeadlines::class),
+                $app->make(SignInSession::class),
+                $app->make(HandoffSession::class),
+                $app->make(HandoffHosts::class),
+                $app->make(SessionEnded::class),
+                $app->make(NeutralNotFound::class),
+                static fn (): IsTenant => $app->make(IsTenant::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
         );
     }
 

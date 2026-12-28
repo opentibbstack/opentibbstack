@@ -181,6 +181,14 @@ final class VerifyCredentials implements VerifiesCredentials
     }
 
     /**
+     * {@inheritDoc}
+     */
+    public function signOutEverywhere(): bool
+    {
+        return $this->session->signOutEverywhere();
+    }
+
+    /**
      * The identity that holds this address, or null.
      *
      * The address is folded by the one normalisation (decision 0017) and a

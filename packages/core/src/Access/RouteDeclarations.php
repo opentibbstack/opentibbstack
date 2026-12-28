@@ -231,6 +231,55 @@ final class RouteDeclarations
      * Only meaningful for a route {@see refusalFor()} accepts; a caller that has
      * not asked that first is asking about a route that is already refused.
      */
+    /**
+     * Whether this route's declaration admits a request with no identity (Phase
+     * 2 deliverable 13, decision 0026 section 5, task T17).
+     *
+     * Four declarations do: `ots.public`, which enforces nothing;
+     * `ots.central:guest`, which is the sign-in screen; `ots.central:pending`,
+     * which is a session that has passed a password and nothing further; and
+     * `ots.practice:guest`, which is the handoff exchange arriving on a practice
+     * host with nobody signed in yet.
+     *
+     * `Identity\EnforceSessionLifetime` reads this to decide what happens after
+     * it has ended a dead session: a route in that list carries on as a stranger,
+     * and any other route is answered with `Identity\SessionEnded`. It is
+     * read from the declaration and never from a list of paths, so a route added
+     * later is covered by the rule rather than by somebody remembering it.
+     *
+     * Fail closed: a route with no declaration, with two, or with a mode this
+     * code does not know admits nobody. Such a route never reaches middleware at
+     * all — `Access\RefuseUndeclaredRoutes` answers it on `RouteMatched`, before
+     * the pipeline — and if one were registered after the check command last ran,
+     * "needs an identity" is the reading that cannot be used to reach a handler.
+     */
+    public static function admitsWithoutIdentity(Route $route): bool
+    {
+        $declarations = self::declarationsOn($route);
+
+        if (count($declarations) !== 1) {
+            return false;
+        }
+
+        $alias = $declarations[0]['alias'];
+        $arguments = $declarations[0]['arguments'];
+
+        if ($alias === PublicRoute::ALIAS) {
+            return $arguments === [];
+        }
+
+        if ($alias === CentralRoute::ALIAS) {
+            return $arguments === [CentralRoute::GUEST_MODE]
+                || $arguments === [CentralRoute::PENDING_MODE];
+        }
+
+        if ($alias === PracticeRoute::ALIAS) {
+            return $arguments === [PracticeRoute::GUEST_MODE];
+        }
+
+        return false;
+    }
+
     public function permissionFor(Route $route): ?string
     {
         $declarations = self::declarationsOn($route);

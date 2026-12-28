@@ -7,6 +7,7 @@ use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use Tests\Support\RollsBackLandlordRows;
+use Tests\Support\StampsSessions;
 use Tests\Support\TotpFixtures;
 
 /*
@@ -31,7 +32,7 @@ use Tests\Support\TotpFixtures;
  * response.
  */
 
-uses(RollsBackLandlordRows::class, TotpFixtures::class);
+uses(RollsBackLandlordRows::class, TotpFixtures::class, StampsSessions::class);
 
 /**
  * Every second-factor route, as a method and a path.
@@ -92,14 +93,18 @@ it('sends a signed-in session with no pending state to the sign-in screen', func
     string $method,
     string $path,
 ): void {
-    // `actingAs` is the only way to be signed in during tasks T9 and T12, which is
-    // the point of both: the flow itself stops short of the guard. The mode is
-    // deliberately not "pending **or** signed in" — a route that admitted both
-    // would be a route whose rule changed meaning the day something signs people
-    // in.
+    // Signing in without the flow is the only way to be signed in during tasks T9
+    // and T12, which is the point of both: the flow itself stops short of the
+    // guard. The mode is deliberately not "pending **or** signed in" — a route
+    // that admitted both would be a route whose rule changed meaning the day
+    // something signs people in.
+    //
+    // The stamps are task T17's: a signed-in session without them is one the
+    // session gate ends, and this test is about `ots.central:pending` refusing a
+    // session that is signed in rather than about the gate.
     $identity = $this->totpIdentity();
 
-    $this->actingAs($identity)->call($method, 'http://ots.test'.$path)->assertRedirect('/sign-in');
+    $this->signedInWithStamps($identity)->call($method, 'http://ots.test'.$path)->assertRedirect('/sign-in');
 })->with(t12Routes());
 
 it('answers every second-factor route with the neutral page on a practice host', function (

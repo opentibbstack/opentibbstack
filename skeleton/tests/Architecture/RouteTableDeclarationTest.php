@@ -95,6 +95,12 @@ it('is the route table this release ships', function (): void {
         'GET|HEAD /sign-in => ots.central:guest',
         'POST /sign-in => ots.central:guest',
         'POST /sign-out => ots.central:guest',
+        // Where a browser lands when the session gate has ended its session
+        // (task T17). ots.central:guest, because a browser arriving here has no
+        // session at all by then — and so that a practice host answers it with
+        // the neutral page like every other central path, which is why a practice
+        // host redirects to the central origin rather than to a path of its own.
+        'GET|HEAD /session-ended => ots.central:guest',
         // The second factor (task T12). ots.central:pending is the central host
         // rule admitting a session that holds a verified password and nothing
         // further; guest would serve these to every stranger who can reach the

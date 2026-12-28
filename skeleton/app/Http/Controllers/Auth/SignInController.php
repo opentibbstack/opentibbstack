@@ -83,16 +83,54 @@ final class SignInController extends Controller
     public const int REFUSAL_STATUS = SymfonyResponse::HTTP_UNPROCESSABLE_ENTITY;
 
     /**
+     * What a person is told when their sign-out ended this session but could not
+     * end the others (Phase 2 deliverable 13, decision 0026 section 11, task
+     * T17).
+     *
+     * One sentence, and it never says why: the cause is a landlord database that
+     * could not be written, which belongs in the operator's log and not in front
+     * of somebody who is trying to sign out.
+     */
+    public const string SIGN_OUT_INCOMPLETE = 'You are signed out here. Other sessions may still be open.';
+
+    /**
+     * The session key that sentence survives the redirect under.
+     *
+     * Flashed by the redirect rather than before it, because signing out throws
+     * the session away and starts a new one: anything put there first would go
+     * with it.
+     */
+    public const string SIGN_OUT_INCOMPLETE_KEY = 'ots.sign_out_incomplete';
+
+    /**
      * The sign-in form.
      *
      * Rendered for everybody who reaches it, including somebody who already
      * holds a session: "you are already signed in" is a statement about an
      * account that the person at the keyboard may not be, and sending them
      * somewhere else would be a redirect this screen has no destination for.
+     *
+     * It carries one sentence when a sign-out ended this session and could not
+     * end the others (task T17): the person has to know that a device somewhere
+     * may still be holding their account.
      */
-    public function show(): View
+    public function show(Request $request): View
     {
-        return view('auth.sign-in');
+        $incomplete = $request->session()->get(self::SIGN_OUT_INCOMPLETE_KEY) === true;
+
+        return view('auth.sign-in', $incomplete ? ['refusal' => self::SIGN_OUT_INCOMPLETE] : []);
+    }
+
+    /**
+     * The page a browser lands on when the session gate has ended its session
+     * (Phase 2 deliverable 13, decision 0026 section 4, task T17).
+     *
+     * Static. It takes nothing from the request — no cause, no practice and no
+     * next step — because the gate redirects here with nothing attached.
+     */
+    public function sessionEnded(): View
+    {
+        return view('auth.session-ended');
     }
 
     /**
@@ -287,18 +325,39 @@ final class SignInController extends Controller
     }
 
     /**
-     * Sign out.
+     * Sign out — of every practice, on every device (Phase 2 deliverable 13,
+     * decision 0026 section 11, task T17).
      *
      * POST, never GET: a GET sign-out can be triggered from an `<img>` tag on
      * any page on the internet. It answers the same way whether or not anything
      * was signed in, because whether a session existed is not something to
      * report back.
+     *
+     * There is one sign-out control and this is it. Somebody with one account,
+     * pressing one button, meant the three practices they had open and the laptop
+     * they left signed in at home — so this ends every session the account holds
+     * rather than only the one in front of them. The button says so, under it, on
+     * `/account`.
+     *
+     * This route is the one the session gate does not answer on
+     * (`EnforceSessionLifetime::SIGN_OUT_ROUTE`): somebody whose central session
+     * went idle and who presses "Sign out" must still end their practice
+     * sessions, and the gate would otherwise have thrown the session away before
+     * this method could reach it. CSRF still applies, and core raises the
+     * credential version only for a session that is signed in and whose stamp
+     * still matches the row.
      */
     public function destroy(VerifiesCredentials $credentials): RedirectResponse
     {
-        $credentials->signOut();
+        if ($credentials->signOutEverywhere()) {
+            return redirect()->route('ots.sign-in');
+        }
 
-        return redirect()->route('ots.sign-in');
+        // This session is ended either way. What could not be done is ending the
+        // others, and the person has to know that a device somewhere may still be
+        // holding their account. The flash is written by the redirect, after the
+        // old session has gone.
+        return redirect()->route('ots.sign-in')->with(self::SIGN_OUT_INCOMPLETE_KEY, true);
     }
 
     /**
