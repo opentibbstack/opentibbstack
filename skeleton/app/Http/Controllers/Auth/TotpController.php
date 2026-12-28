@@ -213,7 +213,12 @@ final class TotpController extends Controller
     /**
      * The enrolment page, with the secret and the no-store header.
      *
-     * @param  array{secret: string, uri: string}  $enrolment
+     * The QR image travels with them and is covered by the same header: it is
+     * the provisioning URI, so it is the secret (task T12a). It is null when
+     * core could not make one, which the template renders as the key and the URI
+     * alone.
+     *
+     * @param  array{secret: string, uri: string, qr: array{size: int, path: string}|null}  $enrolment
      */
     private function enrolmentPage(array $enrolment, ?string $refusal, int $status, bool $passkey = false): Response
     {
@@ -227,6 +232,7 @@ final class TotpController extends Controller
                 // authenticator app is given.
                 'grouped' => implode(' ', str_split($enrolment['secret'], 4)),
                 'uri' => $enrolment['uri'],
+                'qr' => $enrolment['qr'],
                 'refusal' => $refusal,
             ], $status)
             ->header('Cache-Control', self::NO_STORE);

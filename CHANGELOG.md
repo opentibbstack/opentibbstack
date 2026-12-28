@@ -17,6 +17,49 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **A QR code on the authenticator setup page** (task P2-T12a). The follow-up decision 0020
+  section 2 left to a separate approval under `AGENTS.md` rule 4: an image needs a library.
+  `bacon/bacon-qr-code` ^3.1 (v3.1.1, BSD-2-Clause) and its one dependency `dasprid/enum`
+  (1.0.7, BSD-2-Clause) were approved on 2026-12-28.
+
+  **One class may name the library**, `Identity\EnrolmentQrCode`, pinned by
+  `tests/Architecture/QrLibraryBoundaryTest.php` in the shape `PasskeyLibraryBoundaryTest` set for
+  WebAuthn — with a probe, so the scan cannot pass by reading nothing. It uses the package's
+  **encoder only**, at error correction level `M`, and the same test bans its renderers, writers and
+  image back ends: those reach for `ext-gd`, `ext-imagick` and a font loader, and the SVG one emits
+  markup this repository has not read.
+
+  **Data crosses the boundary, not markup.** `Contracts\VerifiesSecondFactor::beginEnrolment()` now
+  answers `array{secret, uri, qr}` — a contract change, approved because the contract is unreleased.
+  `qr` is `array{size: int, path: string}`: the `viewBox` extent in module units, including a
+  four-module quiet zone on every side, and SVG path data holding nothing but digits, spaces, minus
+  signs and the letters `M`, `h`, `v` and `z`, one rectangle per run of touching dark modules in a
+  row. The template renders both with ordinary escaped output — no raw Blade output, no data URI, no
+  script, no request to another address — as inline SVG with black modules on a white ground
+  whatever the browser's colour scheme, `role="img"`, an `aria-label`, 280 CSS pixels wide and never
+  wider than the screen.
+
+  **`qr` is a credential on the same terms as the secret**, because it is the provisioning URI: a
+  photograph of it enrols an app. It is never logged and never put in a message, and it travels on
+  the same `Cache-Control: no-store` response. The image is built **after** the transaction that
+  shows the secret has committed, so encoding never sits inside a lock on an identity row.
+
+  **An image that cannot be made is an absent image.** Any failure answers null, the page reads
+  exactly as it did before this task, and the enrolment still finishes from the setup key. What is
+  reported is the **class** of what went wrong and nothing else: the package's exception messages
+  quote the content they failed on, which here is the URI and therefore the secret (rule 11).
+
+  **Pest cannot scan the image.** What the suite proves is that the path draws the encoder's matrix
+  module for module, that it holds only the allowed characters, that the same URI gives the same
+  picture and a different secret a different one, that the page carries it on the first load and
+  after a refused code with the key, the link and `no-store` intact and no external address on it,
+  that an encoder failure leaves a working page with neither the secret nor the URI in the log, and
+  that the code page, the sign-in screens and the account page never carry it. That a phone reads it
+  and enrols the right account is checked by hand.
+
+  The URI itself is unchanged, label `identity:<id>` and all, as are the secret, the enrolment rules
+  and `Cache-Control: no-store`. No migration, no new route, no new permission.
+
 - **Confirming it is you, before a sensitive action** (task P2-T17, PR B). The second half of
   deliverable 13, and the central host only. Decision 0026 section 13.
 

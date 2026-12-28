@@ -1843,17 +1843,50 @@ the platform. Phase 3 deliverable 11 re-wraps the column onto the platform key.
 that is not an exception to `AGENTS.md` rule 14: a time-based code encrypts nothing, decrypts
 nothing and touches no key hierarchy. It is checked against RFC 6238 Appendix B's own test vectors.
 
-### There is no QR image
+### The QR image
 
-The setup key is shown as text, grouped in fours, beside the `otpauth://` provisioning URI. A QR
-code needs an image library, which is a new dependency under `AGENTS.md` rule 4 for a convenience no
-deliverable asks for, and manual entry works in every authenticator app.
+The setup page shows the provisioning URI three ways: as a QR image, as the setup key in text
+grouped in fours, and as the `otpauth://` URI itself. Decision 0020 section 2 left the image to a
+separate approval under `AGENTS.md` rule 4, because it needs a library;
+[`bacon/bacon-qr-code`](https://github.com/Bacon/BaconQrCode) ^3.1 (BSD-2-Clause) was approved on
+2026-12-28 and task T12a is what draws with it.
+
+**One class may name it.** `OpenTibbStack\Core\Identity\EnrolmentQrCode`, pinned by
+`tests/Architecture/QrLibraryBoundaryTest.php` in the shape the WebAuthn boundary set. It uses the
+package's **encoder only** — the part that is the QR specification — at error correction level `M`,
+and none of its renderers, writers or image back ends, which are banned by the same test: those
+reach for `ext-gd`, `ext-imagick` and a font loader, and the SVG one emits markup this repository
+has not read.
+
+**What crosses the boundary is data, not markup.** `beginEnrolment()` returns
+`array{secret, uri, qr}`, where `qr` is `array{size: int, path: string}`: `size` is the matrix width
+plus a four-module quiet zone on every side, which is the SVG `viewBox` extent in module units, and
+`path` is path data holding nothing but digits, spaces, minus signs and the letters `M`, `h`, `v`
+and `z` — one rectangle per run of touching dark modules in a row rather than one per module. The
+Blade template renders both with ordinary escaped output: there is no raw Blade output on the page,
+no data URI, no script and no request to another address. The image is drawn **after** the
+transaction that shows the secret has committed, so encoding never sits inside a lock on an identity
+row.
+
+**`qr` is a credential, on the same terms as the secret.** It is the provisioning URI, so a
+photograph of it enrols an authenticator app. It is never logged and never put in a message, and
+every response carrying the setup key, the URI or the image sends `Cache-Control: no-store`.
+
+**An image that cannot be made is an absent image.** `EnrolmentQrCode` never throws: any failure
+answers null, the page then reads exactly as it did before this task — "Add this account to an
+authenticator app" over the setup key and the URI — and the enrolment still finishes. What is
+reported is the **class** of what went wrong and nothing else, because the package's own exception
+messages quote the content they failed on, which here is the URI and therefore the secret
+(`AGENTS.md` rule 11).
+
+**Pest cannot scan the image.** The suite proves that the path draws the encoder's matrix module for
+module, that it holds only the allowed characters, that the same URI gives the same picture and a
+different secret a different one, and that no other page in the flow carries one. That a phone reads
+it and enrols the right account is checked by hand, with a phone and a real authenticator app.
 
 The URI's label is `identity:<id>` and never an email address. Rule 11 bans personal data in URLs,
-and a provisioning URI is a URL even when it is only ever shown as text. The cost is a less readable
+and a provisioning URI is a URL — now also one encoded into a picture. The cost is a less readable
 entry in the person's app.
-
-Every response carrying the setup key or the URI sends `Cache-Control: no-store`.
 
 ### A code is used once
 

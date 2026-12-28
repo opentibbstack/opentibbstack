@@ -2,11 +2,20 @@
     Enrolling a time-based second factor (Phase 2 deliverable 5, decision 0020,
     task T12).
 
-    The secret is shown as text and as an otpauth:// URI, and there is no QR
-    image: a QR code needs an image library, which is a new dependency under
-    AGENTS.md rule 4 for a convenience no deliverable asks for, and manual entry
-    works in every authenticator app. If one is wanted later it arrives with its
-    own approval.
+    The secret is shown three ways: as a QR image, as text, and as the otpauth://
+    URI (task T12a). The image arrived with its own approval, which is what
+    decision 0020 section 2 asked for.
+
+    The image is inline SVG drawn from data core hands over — a viewBox extent in
+    module units and a path string of digits, spaces, minus signs and the letters
+    M, h, v and z — and it is rendered with ordinary escaped output like every
+    other value on this page (AGENTS.md rule 22). There is no raw Blade output
+    here, no data URI, no script and no request to another address (rule 31).
+
+    The image is the provisioning URI, so it is the secret: a photograph of it
+    enrols an app. It carries the same no-store header and the same silence in
+    logs as the key beside it. When core could not make one, $qr is null and this
+    page is exactly what it was before this task.
 
     The label inside the URI is `identity:<id>` and never an email address
     (decision 0020 section 4): rule 11 bans personal data in URLs, and this is a
@@ -43,6 +52,14 @@
         button{padding:.5rem 1rem;border:0;border-radius:.25rem;background:#27272a;color:#fafafa;font:inherit;
             cursor:pointer}
         p.refusal{margin:0 0 1rem;padding:.5rem .75rem;border:1px solid #a1a1aa;border-radius:.25rem;color:#27272a}
+        /* 280px, never wider than the screen it is on: at 240px a module is about
+           four pixels, and a test scanner missed half the codes at 100% zoom. The fills are
+           written on the elements rather than inherited, so the code stays black
+           on white whatever colour scheme the browser is in: a scanner needs
+           dark modules on a light ground and an inverted QR code does not
+           read. */
+        svg.qr{display:block;box-sizing:border-box;width:280px;max-width:100%;height:auto;margin:0 0 1rem;
+            border:1px solid #a1a1aa;border-radius:.25rem}
         form.sign-out{margin-top:2rem}
         form.sign-out button{background:transparent;color:#52525b;padding:0;text-decoration:underline}
         p.other{margin-top:1.5rem}
@@ -59,9 +76,35 @@
     @endif
 
     <p>
-        Add this account to an authenticator app, then type the six-digit code it shows to finish.
+        @if (($qr ?? null) !== null)
+            Scan this code with your authenticator app, then type the six-digit code it shows.
+        @else
+            Add this account to an authenticator app, then type the six-digit code it shows to finish.
+        @endif
         This setup key is shown once and is not shown again after you finish.
     </p>
+
+    @if (($qr ?? null) !== null)
+        {{--
+            Escaped output like everything else on this page (AGENTS.md rule 22):
+            the size is an integer and the path holds only digits, spaces, minus
+            signs and the letters M, h, v and z, so escaping changes neither of
+            them and the template does not have to trust that.
+
+            role="img" with a label, because the picture is the content: without
+            it a screen reader meets an unnamed graphic, and with a description
+            of the modules it would meet nonsense. Somebody who cannot use the
+            image has the setup key below, which is the same credential.
+        --}}
+        <svg class="qr" xmlns="http://www.w3.org/2000/svg"
+             viewBox="0 0 {{ $qr['size'] }} {{ $qr['size'] }}"
+             role="img" aria-label="QR code for your authenticator app">
+            <rect width="{{ $qr['size'] }}" height="{{ $qr['size'] }}" fill="#ffffff"></rect>
+            <path d="{{ $qr['path'] }}" fill="#000000"></path>
+        </svg>
+
+        <h2>Cannot scan it?</h2>
+    @endif
 
     <h2>Setup key</h2>
     <code>{{ $grouped }}</code>
