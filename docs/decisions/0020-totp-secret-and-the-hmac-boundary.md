@@ -54,8 +54,9 @@ every enrolled secret.
 - **No cipher, no key derivation and no random-number generator is written by OTS.**
   `hash_hmac`, `hash_equals` and `random_bytes` come from PHP.
 - **Creating `packages/core/src/Encryption/` in Phase 2 is not building ahead
-  (AGENTS.md rule 1).** The directory holds exactly one class, which Phase 3
-  deliverable 2's encryption service sits beside rather than replaces.
+  (AGENTS.md rule 1).** The directory held exactly one class when this was
+  written, which Phase 3 deliverable 2's encryption service sits beside rather than
+  replaces. Decision 0027 section 7 adds a second, `AddressPseudonym`.
 - **No TOTP package is added.** `spomky-labs/otphp` and `pragmarx/google2fa` were
   considered and rejected: the algorithm is about 25 lines against a published RFC
   with published test vectors, and a product handling patient data does not take a
@@ -151,3 +152,5 @@ Approved 2026-12-28, as the separate approval section 2 asked for.
   Overwatch (rule 14 wording, `random_bytes`, no-store, URI label).
 - 2026-12-28 — Section 5 added by task T12a, with Max's approval of the QR image and its
   library. Three sentences elsewhere updated to match.
+- 2026-12-28 — Section 2 notes the second class in `Encryption/`, accepted with proposal 0007
+  and recorded in decision 0027 section 7.
