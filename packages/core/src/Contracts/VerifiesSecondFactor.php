@@ -76,24 +76,32 @@ interface VerifiesSecondFactor
      * credential change and is not a Phase 2 operation; the caller sends the
      * person to the code screen instead.
      *
-     * The returned `secret` and `uri` are **credentials**. Render them and
-     * nothing else: never log them, never put them in an exception message, a
-     * cache key or a queue payload (AGENTS.md rule 11), and send
-     * `Cache-Control: no-store` on any response that carries them (decision
-     * 0020).
+     * The returned `secret`, `uri` and `qr` are **credentials**, all three on
+     * the same terms: the QR image is the URI, which carries the secret, so a
+     * photograph of it enrols an authenticator app exactly as the typed key
+     * does. Render them and nothing else: never log them, never put them in an
+     * exception message, a cache key or a queue payload (AGENTS.md rule 11), and
+     * send `Cache-Control: no-store` on any response that carries any of them
+     * (decision 0020).
      *
-     * @return array{secret: string, uri: string}|null The Base32 secret with no
-     *                                                 padding, and the
-     *                                                 `otpauth://` provisioning
-     *                                                 URI. A plain array shape
-     *                                                 rather than a published
-     *                                                 value class: two strings
-     *                                                 that are only ever
-     *                                                 rendered need no
-     *                                                 behaviour, and a new
-     *                                                 published class is a new
-     *                                                 frozen surface
-     *                                                 (decision 0014).
+     * `qr` is null when the image could not be made, for any reason. That is not
+     * an error the caller handles: the screen then shows the key and the URI as
+     * text, which is how enrolment worked before task T12a, and every
+     * authenticator app accepts a typed key.
+     *
+     * ## What the three values are
+     *
+     * `secret` is the Base32 secret with no padding. `uri` is the `otpauth://`
+     * provisioning URI. `qr` is the image **as data**: `size` is the SVG
+     * `viewBox` extent in module units, including a four-module quiet zone on
+     * every side, and `path` is SVG path data. Data and not markup, so that the
+     * template renders it with ordinary escaped output (AGENTS.md rule 22).
+     *
+     * A plain array shape rather than a published value class: values that are
+     * only ever rendered need no behaviour, and a new published class is a new
+     * frozen surface (decision 0014).
+     *
+     * @return array{secret: string, uri: string, qr: array{size: int, path: string}|null}|null
      */
     public function beginEnrolment(): ?array;
 

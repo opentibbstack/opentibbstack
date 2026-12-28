@@ -75,6 +75,7 @@ use OpenTibbStack\Core\Encryption\Totp;
 use OpenTibbStack\Core\Identity\CredentialVersion;
 use OpenTibbStack\Core\Identity\DummyCredential;
 use OpenTibbStack\Core\Identity\EnforceSessionLifetime;
+use OpenTibbStack\Core\Identity\EnrolmentQrCode;
 use OpenTibbStack\Core\Identity\GeneratesTotpCodes;
 use OpenTibbStack\Core\Identity\HandoffAdmission;
 use OpenTibbStack\Core\Identity\HandoffLifetime;
@@ -455,6 +456,7 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(WritesAudit::class),
                 $app->make(DatabaseManager::class),
                 $app->make(GeneratesTotpCodes::class),
+                $app->make(EnrolmentQrCode::class),
                 $app->make(TotpAttempt::class),
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),

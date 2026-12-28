@@ -95,6 +95,14 @@ use Throwable;
  * stays `system`, because nobody is signed in — an authenticated actor arrives
  * with task T14, which is the task that authenticates somebody.
  *
+ * ## The QR image (task T12a)
+ *
+ * {@see beginEnrolment()} returns a third value, `qr`, which is the provisioning
+ * URI as a module matrix turned into SVG path data by {@see EnrolmentQrCode} —
+ * data rather than markup, built after the transaction has committed, and null
+ * whenever it cannot be made. It is a credential on the same terms as the
+ * secret.
+ *
  * ## Nobody is signed in
  *
  * No `Auth::login()`. An accepted code marks the session
@@ -180,6 +188,7 @@ final class VerifyTotp implements VerifiesSecondFactor
         private readonly WritesAudit $audit,
         private readonly DatabaseManager $databaseManager,
         private readonly GeneratesTotpCodes $codes,
+        private readonly EnrolmentQrCode $qrCode,
         private readonly TotpAttempt $attempts,
         private readonly PendingSecondFactor $pending,
         private readonly SecondFactorEnrolment $enrolment,
@@ -202,7 +211,14 @@ final class VerifyTotp implements VerifiesSecondFactor
     /**
      * {@inheritDoc}
      *
-     * @return array{secret: string, uri: string}|null
+     * The URI is built, and the QR image drawn from it, **after** the
+     * transaction {@see secretToShow()} holds has committed. Neither reads or
+     * writes anything: encoding a few hundred modules is pure computation that
+     * must not sit inside a transaction holding a lock on an identity row, where
+     * it would widen the window every other request on that account waits
+     * through (task T12a).
+     *
+     * @return array{secret: string, uri: string, qr: array{size: int, path: string}|null}|null
      *
      * @throws SignInUnavailable when the row could not be created, in which case
      *                           nothing was stored.
@@ -221,13 +237,18 @@ final class VerifyTotp implements VerifiesSecondFactor
             return null;
         }
 
+        $uri = $this->codes->provisioningUri(
+            $secret,
+            self::LABEL_PREFIX.$identityId,
+            ($this->issuer)(),
+        );
+
         return [
             'secret' => $secret,
-            'uri' => $this->codes->provisioningUri(
-                $secret,
-                self::LABEL_PREFIX.$identityId,
-                ($this->issuer)(),
-            ),
+            'uri' => $uri,
+            // Null when the image cannot be made, which the screen renders as
+            // the key and the URI alone. It never throws; see EnrolmentQrCode.
+            'qr' => $this->qrCode->forUri($uri),
         ];
     }
 
