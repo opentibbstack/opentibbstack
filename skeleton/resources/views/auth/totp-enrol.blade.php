@@ -52,12 +52,13 @@
         button{padding:.5rem 1rem;border:0;border-radius:.25rem;background:#27272a;color:#fafafa;font:inherit;
             cursor:pointer}
         p.refusal{margin:0 0 1rem;padding:.5rem .75rem;border:1px solid #a1a1aa;border-radius:.25rem;color:#27272a}
-        /* 240px of modules, never wider than the screen it is on. The fills are
+        /* 280px, never wider than the screen it is on: at 240px a module is about
+           four pixels, and a test scanner missed half the codes at 100% zoom. The fills are
            written on the elements rather than inherited, so the code stays black
            on white whatever colour scheme the browser is in: a scanner needs
            dark modules on a light ground and an inverted QR code does not
            read. */
-        svg.qr{display:block;box-sizing:border-box;width:240px;max-width:100%;height:auto;margin:0 0 1rem;
+        svg.qr{display:block;box-sizing:border-box;width:280px;max-width:100%;height:auto;margin:0 0 1rem;
             border:1px solid #a1a1aa;border-radius:.25rem}
         form.sign-out{margin-top:2rem}
         form.sign-out button{background:transparent;color:#52525b;padding:0;text-decoration:underline}

@@ -36,7 +36,7 @@ roles and access, in progress. Nothing released yet.
   signs and the letters `M`, `h`, `v` and `z`, one rectangle per run of touching dark modules in a
   row. The template renders both with ordinary escaped output — no raw Blade output, no data URI, no
   script, no request to another address — as inline SVG with black modules on a white ground
-  whatever the browser's colour scheme, `role="img"`, an `aria-label`, 240 CSS pixels wide and never
+  whatever the browser's colour scheme, `role="img"`, an `aria-label`, 280 CSS pixels wide and never
   wider than the screen.
 
   **`qr` is a credential on the same terms as the secret**, because it is the provisioning URI: a

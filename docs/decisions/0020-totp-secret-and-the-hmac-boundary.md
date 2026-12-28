@@ -59,8 +59,9 @@ every enrolled secret.
 - **No TOTP package is added.** `spomky-labs/otphp` and `pragmarx/google2fa` were
   considered and rejected: the algorithm is about 25 lines against a published RFC
   with published test vectors, and a product handling patient data does not take a
-  supply-chain dependency for one function. If a QR image is wanted later, the
-  library for it is a separate approval under AGENTS.md rule 4.
+  supply-chain dependency for one function. A QR image is a separate approval under
+  AGENTS.md rule 4; it was given on 2026-12-28 and is recorded in section 5. The
+  algorithm itself is still OTS's own.
 
 ### 3. Parameters are fixed by interoperability, not by preference
 
@@ -74,9 +75,44 @@ recommendation; a wider one multiplies the guessing surface for no usability gai
 ### 4. The provisioning URI never carries the email address
 
 The `otpauth://` label is `identity:<id>`. AGENTS.md rule 11 bans personal data in
-URLs, and the provisioning URI is a URL even when it is only shown as text. The cost
-is a less readable entry in the person's authenticator app; a later task may revisit
-it together with a QR image.
+URLs, and the provisioning URI is a URL even when it is only shown as text. The cost is
+a less readable entry in the person's authenticator app. The QR image of section 5
+carries the same label and does not change it: an image of a URL is still a URL.
+
+### 5. The QR image, and the library that draws it
+
+Approved 2026-12-28, as the separate approval section 2 asked for.
+
+- **The library is `bacon/bacon-qr-code` ^3.1** (BSD-2-Clause), with its one dependency
+  `dasprid/enum` (BSD-2-Clause). It is required by `opentibbstack/core`.
+- **Exactly one class may name `BaconQrCode\…`**, and it is
+  `OpenTibbStack\Core\Identity\EnrolmentQrCode`. `skeleton/tests/Architecture/QrLibraryBoundaryTest.php`
+  enforces that, with a probe, in the shape decision 0021 section 2 set for the WebAuthn library.
+- **The encoder only.** The package's renderers, writers and image back ends are never used and are
+  banned everywhere by the same test: they reach for `ext-gd`, `ext-imagick` and a font loader, and
+  the SVG back end emits markup OTS has not read. Switching any of them on needs a new decision.
+- **Error correction level `M`, and a four-module quiet zone.** Fixed here, as constants and not
+  configuration, for section 3's reason: `M` is what authenticator apps are fed by every other
+  issuer, and four modules is the quiet zone ISO/IEC 18004 requires.
+- **Data crosses the boundary, not markup.** `Contracts\VerifiesSecondFactor::beginEnrolment()`
+  returns `array{secret, uri, qr}`, where `qr` is `array{size: int, path: string}` or null: `size`
+  is the SVG `viewBox` extent in module units including the quiet zone, and `path` is path data
+  holding nothing but digits, spaces, minus signs and the letters `M`, `h`, `v` and `z`. The
+  template renders both with ordinary escaped output. No raw Blade output, no data URI, no script
+  and no request to another address (AGENTS.md rules 22 and 31).
+- **The image is a credential, on the same terms as the secret.** It is the provisioning URI, so a
+  photograph of it enrols an authenticator app. Never logged, never in a message, a cache key or a
+  queue payload, and `Cache-Control: no-store` on every response carrying it.
+- **It is built outside the database transaction** that shows the secret, so encoding never sits
+  inside a lock on an identity row.
+- **An image that cannot be made is an absent image.** `EnrolmentQrCode` never throws: any failure
+  answers null and the page works as it did before, from the setup key. What is reported is the
+  **class** of what went wrong and nothing else — a library's exception message may quote the content
+  it failed on, which here is the URI and therefore the secret (AGENTS.md rule 11).
+- **Nothing else changes.** The URI, its `identity:<id>` label, the secret, the parameters in
+  section 3 and the enrolment rules are untouched. No migration, no new route, no new permission.
+- **No test scans the image.** The suite proves the path draws the encoder's matrix, module for
+  module. That a camera reads it is checked by hand.
 
 ## Rules for coders
 
@@ -91,8 +127,8 @@ it together with a QR image.
 - Refuse a replayed step in the database, with a conditional `UPDATE` whose affected
   row count is checked. A `SELECT` then `UPDATE` lets two concurrent attempts share
   one code.
-- Send `Cache-Control: no-store` on every page that shows the secret or the
-  provisioning URI.
+- Send `Cache-Control: no-store` on every page that shows the secret, the provisioning URI or
+  the QR image of it.
 - Do not add a second account-type check for the second factor. `VerifyCredentials`
   decides who may sign in, in one place (decision 0004).
 - Do not widen the accepted step window, the digit count or the algorithm without a
@@ -113,3 +149,5 @@ it together with a QR image.
 
 - 2026-12-25 — Raised and drafted by Phase 2 task T12; reviewed and adjusted by
   Overwatch (rule 14 wording, `random_bytes`, no-store, URI label).
+- 2026-12-28 — Section 5 added by task T12a, with Max's approval of the QR image and its
+  library. Three sentences elsewhere updated to match.
