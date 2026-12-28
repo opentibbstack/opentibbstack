@@ -93,6 +93,12 @@
              Laravel sets the session's connection on the store they share. -->
         <env name="SESSION_DRIVER" value="redis"/>
         <env name="SESSION_CONNECTION" value="cache"/>
+        <!-- The session limits (Phase 2 task T17), pinned so that a value a
+             developer sets in .env while trying a timeout by hand cannot reach
+             the suite. These are the shipped defaults. -->
+        <env name="SESSION_LIFETIME" value="1440" force="true"/>
+        <env name="OTS_SESSION_IDLE_MINUTES" value="60" force="true"/>
+        <env name="OTS_SESSION_ABSOLUTE_HOURS" value="12" force="true"/>
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>

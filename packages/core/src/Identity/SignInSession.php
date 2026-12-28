@@ -400,7 +400,7 @@ final class SignInSession implements CompletesSignIn
         }
 
         // The absolute deadline's origin, which the token carried from the
-        // central sign-in (task T17, decision 0026 section 3). Asked **before**
+        // central sign-in (task T17, decision 0026 section 7). Asked **before**
         // the transaction, so a token that cannot say when its session began is
         // refused rather than spent: signing somebody in and ending them on their
         // next request would spend a single-use token for a session that never
@@ -565,29 +565,49 @@ final class SignInSession implements CompletesSignIn
      * session cannot prove which release it belongs to. Both end locally, and the
      * gate ends every sibling of theirs on its own next request in any case.
      *
+     * ## "Cannot tell" is not "nobody"
+     *
+     * The guard resolves the account through the user provider, which is a query
+     * on the landlord database, so an unreachable landlord throws out of it rather
+     * than answering null. {@see signedInIdentityId()} turns that into a null for
+     * its other callers, which is right for them — an audited write and a
+     * sign-out must not become a 500 because a lookup failed — and wrong here: a
+     * null read as "nobody was signed in" would answer **true** and tell somebody
+     * every session of theirs had been ended when none had. So this method
+     * resolves the account itself, through {@see resolveSignedInIdentity()}, which
+     * keeps the three cases apart.
+     *
      * ## The asking session always ends
      *
-     * Whatever happens to the transaction. A sign-out that left the asking session
-     * standing because the landlord database was unreachable would be task T14's
-     * one forbidden outcome — "refusing to sign somebody out because the audit log
-     * is unreachable would leave a verified session open" — so the local end is in
-     * a `finally`.
+     * Whatever happens to the transaction, and whatever the lookup answered. A
+     * sign-out that left the asking session standing because the landlord
+     * database was unreachable would be task T14's one forbidden outcome —
+     * "refusing to sign somebody out because the audit log is unreachable would
+     * leave a verified session open" — so the local end is in a `finally`.
      *
-     * @return bool True when there was nothing to revoke, or when it was revoked.
-     *              False only when somebody **was** signed in and their other
-     *              sessions could not be ended, which is what the screen turns
-     *              into one sentence: other sessions may still be open.
+     * @return bool True when there was nothing to revoke — nobody signed in, or a
+     *              session that was only ever pending — or when it was revoked.
+     *              False when somebody **was** signed in and their other sessions
+     *              could not be ended, and when it could not be read whether
+     *              anybody was. Both are what the screen turns into one sentence:
+     *              other sessions may still be open.
      */
     public function signOutEverywhere(): bool
     {
-        $signedInId = $this->signedInIdentityId();
+        $signedIn = $this->resolveSignedInIdentity();
 
         try {
-            if ($signedInId === null) {
+            if ($signedIn === false) {
+                // The account could not be read. Reported by the resolver above,
+                // and answered as a failure rather than as "nobody".
+                return false;
+            }
+
+            if ($signedIn === null) {
                 return true;
             }
 
-            return $this->revokeEverySession($signedInId);
+            return $this->revokeEverySession($signedIn);
         } finally {
             $this->signOut();
         }
@@ -616,6 +636,42 @@ final class SignInSession implements CompletesSignIn
             report($exception);
 
             return null;
+        }
+
+        return is_int($id) ? $id : null;
+    }
+
+    /**
+     * The signed-in identity's id, telling a failed lookup from an empty one
+     * (task T17).
+     *
+     * {@see signedInIdentityId()} deliberately answers null for both, because its
+     * callers — an audited write and a sign-out — must not turn an unreachable
+     * landlord into a 500, and for them the two cases lead to the same place.
+     * {@see signOutEverywhere()} is the one caller for which they do not: it has
+     * to tell somebody whether their other sessions were ended, and "I could not
+     * look" is not "there were none".
+     *
+     * The exception is reported here and not re-thrown, in the shape the rest of
+     * this class reports a database failure: a `QueryException` as its diagnosis,
+     * because the message carries the database host, port and name whatever the
+     * masking option says, and anything else as itself.
+     *
+     * @return int|false|null The id; null when nobody is signed in; false when the
+     *                        lookup failed.
+     */
+    private function resolveSignedInIdentity(): int|false|null
+    {
+        try {
+            $id = Auth::id();
+        } catch (QueryException $exception) {
+            report(DriverDiagnosis::of($exception));
+
+            return false;
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return false;
         }
 
         return is_int($id) ? $id : null;

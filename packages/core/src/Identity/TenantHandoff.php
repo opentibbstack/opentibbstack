@@ -210,7 +210,7 @@ final readonly class TenantHandoff implements HandsOffToTenant
             $this->pending->factorPassedAt(),
             $this->pending->factorMethod(),
             // The absolute deadline travels with the token, so that entering a
-            // practice never extends it (task T17, decision 0026 section 3).
+            // practice never extends it (task T17, decision 0026 section 7).
             $this->lifetime->startedAt(),
         );
 

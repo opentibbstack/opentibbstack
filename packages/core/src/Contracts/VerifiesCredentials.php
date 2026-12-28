@@ -100,9 +100,11 @@ interface VerifiesCredentials
      * unreachable is the one outcome a sign-out must not have.
      *
      * @return bool True when there was nothing to revoke, or when it was revoked.
-     *              False only when somebody was signed in and their other sessions
-     *              could not be ended — the caller says so in one sentence and
-     *              never why.
+     *              False when somebody was signed in and their other sessions
+     *              could not be ended, and when it could not be read whether
+     *              anybody was — "cannot tell" is never answered as "nobody", or
+     *              somebody would be told that sessions had been ended which had
+     *              not. The caller says so in one sentence and never why.
      */
     public function signOutEverywhere(): bool;
 }

@@ -3,13 +3,17 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Auth\SignInController;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
+use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Enums\ActorType;
 use OpenTibbStack\Core\Identity\SignInSession;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
+use OpenTibbStack\Core\Models\Landlord\Identity;
 use Tests\Support\RecoveryFixtures;
 use Tests\Support\RollsBackLandlordRows;
 use Tests\Support\StampsSessions;
@@ -36,6 +40,28 @@ use Tests\Support\TotpFixtures;
  */
 
 uses(RollsBackLandlordRows::class, TotpFixtures::class, RecoveryFixtures::class, StampsSessions::class);
+
+/**
+ * An identity model whose every query fails the way an unreachable landlord
+ * fails.
+ *
+ * `SignOutTest` and `SessionLifetimeGateTest` each declare one of their own for
+ * the same purpose, and none of the three is shared: a class declared at the top
+ * of one Pest file is only loaded when that file is, and a test that depended on
+ * another file having been loaded first would pass or fail by run order.
+ */
+final class T17SignOutUnreachableIdentity extends Identity
+{
+    public function newQuery(): Builder
+    {
+        throw new QueryException(
+            LandlordMigrations::CONNECTION,
+            'select * from identities where id = ? limit 1',
+            [1],
+            new PDOException('SQLSTATE[HY000] [2002] No connection could be made'),
+        );
+    }
+}
 
 it('raises the credential version, and audits it before this session ends', function (): void {
     [$identity] = $this->totpSignedIn();
@@ -217,6 +243,46 @@ it('ends this session and says so when the others could not be ended', function 
     $this->get('http://ots.test/sign-in')
         ->assertOk()
         ->assertSee(SignInController::SIGN_OUT_INCOMPLETE);
+});
+
+it('says so when the account cannot be resolved at all', function (): void {
+    // "Cannot tell" must not be read as "nobody is signed in". The guard resolves
+    // the account through the user provider, which is a query: an unreachable
+    // landlord throws out of it. Answering true there would end this session and
+    // tell the person every other one had gone with it, which is the one thing a
+    // sign-out must not claim falsely.
+    [$identity] = $this->totpSignedIn();
+
+    $before = $this->credentialVersion((int) $identity->id);
+
+    // The guard holds the account in memory from the request that signed it in,
+    // so the guards are forgotten first: a fresh one has to resolve the account
+    // from the session, through the user provider, which is where the query is.
+    config(['auth.providers.users.model' => T17SignOutUnreachableIdentity::class]);
+
+    $this->app->make('auth')->forgetGuards();
+
+    $this->post('http://ots.test/sign-out')->assertRedirect('/sign-in');
+
+    config(['auth.providers.users.model' => Identity::class]);
+
+    $this->app->make('auth')->forgetGuards();
+
+    // The sentence first, because it is flashed and a flash survives exactly one
+    // request: any assertion that made a request of its own before this one would
+    // have spent it, and the test would fail for a reason that has nothing to do
+    // with the behaviour under test. Nothing of the driver's message is in it.
+    $this->get('http://ots.test/sign-in')
+        ->assertOk()
+        ->assertSee(SignInController::SIGN_OUT_INCOMPLETE)
+        ->assertDontSee('SQLSTATE', escape: false)
+        ->assertDontSee('2002', escape: false);
+
+    // Nothing was revoked, because nothing could be read.
+    expect($this->credentialVersion((int) $identity->id))->toBe($before);
+
+    // This session is gone regardless.
+    $this->get('http://ots.test/account')->assertRedirect('/sign-in');
 });
 
 it('says nothing extra when the sign-out worked', function (): void {

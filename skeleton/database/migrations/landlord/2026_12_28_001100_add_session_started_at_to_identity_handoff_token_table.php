@@ -9,7 +9,7 @@ use OpenTibbStack\Core\Identity\HandoffToken;
 
 /**
  * Landlord migration: the absolute deadline's origin travels with a handoff
- * token (Phase 2 deliverable 13, decision 0026 section 3, task T17).
+ * token (Phase 2 deliverable 13, decision 0026 section 7, task T17).
  *
  * A signed-in session may live only so long however busy it is, and that limit is
  * measured from the **central** sign-in. A practice host has no idea when that

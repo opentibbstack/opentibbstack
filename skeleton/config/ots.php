@@ -197,7 +197,7 @@ return [
      * the central session alive, and does not keep another practice's session
      * alive either; each is reached by its own requests, and a session nobody
      * sends a request to is a session nobody is using. Max accepted that on
-     * 2026-12-28.
+     * 2026-12-27.
      *
      * It must not exceed `session.lifetime`, which is the Redis TTL and the
      * cookie expiry: boot refuses when it does, because the store would drop the

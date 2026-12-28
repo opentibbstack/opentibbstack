@@ -29,6 +29,7 @@ These files record what Max agreed on 15 November 2026. They are read-only for A
 | [0023](0023-recovery-codes-and-the-operator-reset.md) | Recovery codes, the credential version, and the operator reset |
 | [0024](0024-the-handoff-token.md) | The handoff token from the central host to a practice |
 | [0025](0025-practice-names-in-the-picker.md) | Practice names in the practice picker |
+| [0026](0026-session-lifetime-and-sign-out-everywhere.md) | Session lifetime, the credential stamp and sign-out everywhere |
 
 ## Template for a new decision or proposal
 

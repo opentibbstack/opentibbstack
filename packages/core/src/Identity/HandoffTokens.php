@@ -164,7 +164,7 @@ final readonly class HandoffTokens
             return null;
         }
 
-        // The absolute deadline's origin (task T17, decision 0026 section 3). A
+        // The absolute deadline's origin (task T17, decision 0026 section 7). A
         // token has to carry it, or the practice session it opens would have no
         // deadline to be judged against and would be ended on its first request.
         // Unreachable from the screens — a central session with no stamp is ended
