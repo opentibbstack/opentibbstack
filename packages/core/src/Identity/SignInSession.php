@@ -156,6 +156,20 @@ use Throwable;
  * `ots:reset-identity-factors` retroactive: neither command changes, and both
  * already raise the column the stamp is compared against.
  *
+ * ## The pass a sensitive action asks for (task T17 PR B)
+ *
+ * A central sign-in also records a {@see RecentFactor} pass, with the time the
+ * factor was **checked** and not the time of the Continue press, and only for a
+ * strong factor — a recovery code records nothing. That is the one source
+ * `Identity\RequireRecentFactor` reads, so `ots.factor_at` and
+ * `ots.factor_method` keep their single meaning, which is *which factor opened
+ * this session* and is what the Phase 4 dashboard reads.
+ *
+ * {@see completeFromHandoff()} deliberately records none: it signs somebody in on
+ * a **practice** host, and the gate is reachable only on a central host in this
+ * release (decision 0026 section 13). Writing one there would be building the
+ * journey Phase 5 owns.
+ *
  * ## Sign-out ends the session before it touches the guard
  *
  * `SessionGuard::logout()` calls `user()` first, which resolves the account
@@ -245,6 +259,7 @@ final class SignInSession implements CompletesSignIn
         private readonly HandoffAdmission $admission,
         private readonly HandoffTokens $tokens,
         private readonly SessionLifetime $lifetime,
+        private readonly RecentFactor $recent,
     ) {}
 
     /**
@@ -266,7 +281,15 @@ final class SignInSession implements CompletesSignIn
         // The pass, read only through the one reader: it applies the window, and
         // it answers null for a pass earned by another identity, which is what
         // decision 0021 section 6 binds enrolment to.
-        if ($this->pending->secondFactorVerifiedAt() === null) {
+        //
+        // The value is kept rather than only tested, because task T17 PR B needs
+        // the time the factor was **checked**: this method runs when somebody
+        // presses Continue, which may be ten minutes later, and a recency window
+        // stamped with the press would hand a fresh five minutes to a proof that
+        // is already stale.
+        $passedAt = $this->pending->secondFactorVerifiedAt();
+
+        if ($passedAt === null) {
             return $this->refused();
         }
 
@@ -317,6 +340,15 @@ final class SignInSession implements CompletesSignIn
         // decision 0026 sections 1 and 2). The version is the one read under the
         // lock inside `audited()` and never a later read.
         $this->lifetime->stamp($stampedVersion);
+
+        // And the pass a sensitive action asks for, at the time the factor was
+        // checked (task T17 PR B, decision 0026 section 13). A recovery code
+        // writes nothing: {@see RecentFactor::record()} refuses every method
+        // outside its strong pair, so an account that got back in with a code must
+        // present a real factor before it may act. This is the **only** place a
+        // sign-in records one, so the gate has a single source of truth and never
+        // reads `ots.factor_*`.
+        $this->recent->record($identityId, $method, $passedAt);
 
         return true;
     }
@@ -648,9 +680,14 @@ final class SignInSession implements CompletesSignIn
      * {@see signedInIdentityId()} deliberately answers null for both, because its
      * callers — an audited write and a sign-out — must not turn an unreachable
      * landlord into a 500, and for them the two cases lead to the same place.
-     * {@see signOutEverywhere()} is the one caller for which they do not: it has
-     * to tell somebody whether their other sessions were ended, and "I could not
-     * look" is not "there were none".
+     * Two callers need them apart. {@see signOutEverywhere()} has to tell somebody
+     * whether their other sessions were ended, and "I could not look" is not
+     * "there were none". {@see ReAuthentication} has to answer a correct code
+     * honestly, and reading a failed lookup as "nobody is signed in" would tell
+     * somebody their code was wrong when it was right — so it is public from task
+     * T17 PR B, which is also the task that gave this class the second caller.
+     * It is still the only class in OTS that may reach the guard (decision 0022
+     * section 1).
      *
      * The exception is reported here and not re-thrown, in the shape the rest of
      * this class reports a database failure: a `QueryException` as its diagnosis,
@@ -660,7 +697,7 @@ final class SignInSession implements CompletesSignIn
      * @return int|false|null The id; null when nobody is signed in; false when the
      *                        lookup failed.
      */
-    private function resolveSignedInIdentity(): int|false|null
+    public function resolveSignedInIdentity(): int|false|null
     {
         try {
             $id = Auth::id();

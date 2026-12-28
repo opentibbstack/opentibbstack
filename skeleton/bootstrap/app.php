@@ -20,7 +20,9 @@ use OpenTibbStack\Core\Exceptions\AccessDenied;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
 use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
 use OpenTibbStack\Core\Identity\EnforceSessionLifetime;
+use OpenTibbStack\Core\Identity\ReAuthenticationUnavailable;
 use OpenTibbStack\Core\Identity\RequirePasskeys;
+use OpenTibbStack\Core\Identity\RequireRecentFactor;
 use OpenTibbStack\Core\Identity\SignInUnavailable;
 use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
@@ -106,6 +108,18 @@ return Application::configure(basePath: dirname(__DIR__))
             // always answers first: a practice host and an installation with
             // passkeys off must give the same neutral page.
             RequirePasskeys::ALIAS => RequirePasskeys::class,
+
+            // A route that needs a recent second factor (Phase 2 deliverable 13,
+            // decision 0026 section 13, task T17 PR B). Not an access declaration
+            // either: RouteDeclarations counts only the four aliases above, so a
+            // route carrying this still declares exactly one rule and the pinned
+            // route table does not change.
+            //
+            // Unlike ots.passkeys it *is* in the priority list below, because it
+            // has to answer after the declarations and the permission check and
+            // before the CSRF check, and the list is what Laravel sorts a route's
+            // middleware by.
+            RequireRecentFactor::ALIAS => RequireRecentFactor::class,
         ]);
 
         $middleware->prependToPriorityList(before: StartSession::class, prepend: RequireTenant::class);
@@ -168,6 +182,27 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->appendToPriorityList(after: CentralRoute::class, append: PracticeRoute::class);
         $middleware->appendToPriorityList(after: PracticeRoute::class, append: RequirePermission::class);
         $middleware->appendToPriorityList(after: RequirePermission::class, append: PreventRequestForgery::class);
+
+        // The recent-factor gate (Phase 2 deliverable 13, task T17 PR B, decision
+        // 0026 section 13). Spliced in immediately after RequirePermission, which
+        // puts it immediately before the PreventRequestForgery entry the line
+        // above has just placed there — so this adds a line rather than editing
+        // one, and the ordering rule the comment above states is unchanged.
+        //
+        //  - after the three refusing declarations, because somebody who holds no
+        //    identity, or holds it but not the permission, must meet that
+        //    declaration's own answer. A prompt to confirm says "this route exists
+        //    and you may use it", which AccessDenied's 403 does not say of a route
+        //    the person has no permission on;
+        //  - before PreventRequestForgery, for the reason every server-resolved
+        //    refusal above it answers first. It writes nothing and reads only the
+        //    session and a user the guard has already resolved, so a forged
+        //    cross-site POST that reaches it is redirected and never executed.
+        $middleware->appendToPriorityList(
+            after: RequirePermission::class,
+            append: RequireRecentFactor::class,
+        );
+
         $middleware->appendToPriorityList(after: SubstituteBindings::class, append: PublicRoute::class);
 
         // The handoff exchange is the one path in OTS exempt from the CSRF check
@@ -286,6 +321,20 @@ return Application::configure(basePath: dirname(__DIR__))
         // password was wrong. The message is the exception's own and names no
         // address, no identity and no driver.
         $exceptions->render(fn (SignInUnavailable $e, Request $request) => $request->expectsJson()
+            ? response()->json(['message' => $e->getMessage()], SymfonyResponse::HTTP_SERVICE_UNAVAILABLE)
+            : response()->view(
+                'errors.unavailable',
+                ['message' => $e->getMessage()],
+                SymfonyResponse::HTTP_SERVICE_UNAVAILABLE,
+            ));
+
+        // The same shape for a re-authentication that could not be recorded
+        // (Phase 2 deliverable 13, task T17 PR B). A separate exception and not
+        // SignInUnavailable, whose sentence says signing in is unavailable: that
+        // is false for somebody who is already signed in and reading it from a
+        // page inside the platform, and it would send them to retype a factor
+        // that was correct.
+        $exceptions->render(fn (ReAuthenticationUnavailable $e, Request $request) => $request->expectsJson()
             ? response()->json(['message' => $e->getMessage()], SymfonyResponse::HTTP_SERVICE_UNAVAILABLE)
             : response()->view(
                 'errors.unavailable',

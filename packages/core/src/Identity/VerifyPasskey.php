@@ -40,15 +40,23 @@ use Throwable;
  *
  * ## The user handle is the identity id
  *
- * WebAuthn needs an opaque user handle, and this stores the identity's row id as
- * a decimal string. It is **not** an email address, deliberately: the handle is
- * stored on the authenticator and may be shown by a browser's credential picker,
- * so an address there would be personal data on a device OTS does not control
- * (AGENTS.md rule 11). A row id reveals nothing but that the platform counts.
+ * WebAuthn needs an opaque user handle, and {@see PasskeyAssertion::userHandle()}
+ * is the identity's row id as a decimal string — never an email address, for the
+ * reason that method gives.
  *
  * The `name` and `displayName` the authenticator shows are the same handle for
  * the same reason. A person signing in with a password already knows which
  * account they are using.
+ *
+ * ## What moved to `PasskeyAssertion`
+ *
+ * Task T17 PR B. The body size limit, reading the submitted credential id,
+ * finding that row within one identity, the verification call and the
+ * signature-counter compare-and-swap with its regression check are the same
+ * wherever an assertion is checked, and re-authentication is a second place that
+ * checks one. Nothing about them changed. What stays here is the pending
+ * session, the enrolment rule, the cap, the credential version, the audit and the
+ * pass.
  *
  * ## Enrolment is gated, and the cap is enforced
  *
@@ -138,12 +146,11 @@ final class VerifyPasskey implements VerifiesPasskeys
     /**
      * How many bytes of request body a ceremony response may carry.
      *
-     * An attestation response with `fmt: none` is a few hundred bytes; the worst
-     * legitimate case is a 1023-byte credential id plus a COSE key, base64
-     * inflated, plus a 64-character label, which is comfortably under 2 KB. Eight
-     * kilobytes is four times that and far too small to be a memory lever.
+     * Re-exported from {@see PasskeyAssertion}, because the tests and the
+     * documentation name it on this class. One value, two spellings, and the
+     * first cannot drift from the second.
      */
-    public const int MAX_RESPONSE_BYTES = 8192;
+    public const int MAX_RESPONSE_BYTES = PasskeyAssertion::MAX_RESPONSE_BYTES;
 
     /**
      * How many bytes of challenge are generated.
@@ -158,6 +165,7 @@ final class VerifyPasskey implements VerifiesPasskeys
         private readonly WritesAudit $audit,
         private readonly DatabaseManager $databaseManager,
         private readonly PasskeyCeremonies $ceremonies,
+        private readonly PasskeyAssertion $assertions,
         private readonly PendingSecondFactor $pending,
         private readonly SecondFactorEnrolment $enrolment,
         private readonly CredentialVersion $version,
@@ -211,7 +219,7 @@ final class VerifyPasskey implements VerifiesPasskeys
         // somebody can grind signatures against (decision 0021 section 5).
         $challenge = $this->pending->takePasskeyChallenge(self::PURPOSE_CREATE);
 
-        if ($identityId === null || $challenge === null || ! $this->acceptableBody($response)) {
+        if ($identityId === null || $challenge === null || ! $this->assertions->acceptableBody($response)) {
             return false;
         }
 
@@ -265,39 +273,17 @@ final class VerifyPasskey implements VerifiesPasskeys
 
         $challenge = $this->pending->takePasskeyChallenge(self::PURPOSE_GET);
 
-        if ($identityId === null || $challenge === null || ! $this->acceptableBody($response)) {
+        if ($identityId === null || $challenge === null || ! $this->assertions->acceptableBody($response)) {
             return false;
         }
 
-        $credentialId = $this->submittedCredentialId($response);
-
-        if ($credentialId === null) {
-            return false;
-        }
-
-        // Scoped to this identity, so a credential belonging to somebody else is
-        // an unknown credential here and answers identically.
-        $factor = PasskeyFactor::query()
-            ->where('identity_id', $identityId)
-            ->where('credential_id', $credentialId)
-            ->first();
+        $factor = $this->assertions->factorFor($identityId, $response);
 
         if (! $factor instanceof PasskeyFactor) {
             return false;
         }
 
-        $outcome = $this->ceremonies->verifyAssertion(
-            $response,
-            $challenge,
-            self::userHandle($identityId),
-            [
-                'credential_id' => $factor->credential_id,
-                'public_key' => $factor->public_key,
-                'sign_count' => $factor->sign_count,
-                'transports' => $factor->transports,
-            ],
-            $this->credentialIdsFor($identityId),
-        );
+        $outcome = $this->assertions->assert($response, $challenge, $identityId, $factor);
 
         if ($outcome->counterRegressed) {
             return $this->auditedRegression($identityId);
@@ -468,15 +454,7 @@ final class VerifyPasskey implements VerifiesPasskeys
                         return null;
                     }
 
-                    $rows = $this->landlord()->table(PasskeyFactor::TABLE)->where('id', $factor->id);
-
-                    $affected = $signCount === 0
-                        ? $rows->where('sign_count', 0)
-                            ->update(['last_used_at' => $at, 'updated_at' => $at])
-                        : $rows->where('sign_count', '<', $signCount)
-                            ->update(['sign_count' => $signCount, 'last_used_at' => $at, 'updated_at' => $at]);
-
-                    if ($affected !== 1) {
+                    if (! $this->assertions->advanceCounter($factor, $signCount, $at)) {
                         return false;
                     }
 
@@ -516,9 +494,7 @@ final class VerifyPasskey implements VerifiesPasskeys
         // above what was offered is a regression the library did not see, because
         // it compared against the row as it was before a concurrent request moved
         // it. Anything else is a lost race, which is refused and audited nowhere.
-        $current = PasskeyFactor::query()->find($factor->id);
-
-        if ($current instanceof PasskeyFactor && $signCount > 0 && $current->sign_count >= $signCount) {
+        if ($this->assertions->regressedAfterSwap($factor, $signCount)) {
             return $this->auditedRegression($identityId);
         }
 
@@ -571,57 +547,14 @@ final class VerifyPasskey implements VerifiesPasskeys
     /**
      * The raw credential ids this identity holds, in a stable order.
      *
+     * Through {@see PasskeyAssertion} since task T17 PR B, so that both surfaces
+     * build the same allow-list.
+     *
      * @return list<string>
      */
     private function credentialIdsFor(int $identityId): array
     {
-        // Through the connection's query builder and sorted in PHP, the shape
-        // `RoleGrants::namesFor()` and `TenantSelection` both use: the
-        // architecture checks accept the builder, and an id column sorts the
-        // same either way.
-        $ids = $this->landlord()->table(PasskeyFactor::TABLE)
-            ->where('identity_id', $identityId)
-            ->orderBy('id')
-            ->pluck('credential_id')
-            ->all();
-
-        return array_values(array_filter($ids, static fn (mixed $id): bool => is_string($id) && $id !== ''));
-    }
-
-    /**
-     * The credential id the browser says answered, as raw bytes, or null.
-     *
-     * Read with `json_decode` and not through the library, because the row has to
-     * be found before the library can be given a credential record to check
-     * against — and a value read here is used only to look up a row, never
-     * trusted for anything else. The signature is what decides.
-     */
-    private function submittedCredentialId(#[SensitiveParameter] string $response): ?string
-    {
-        $decoded = json_decode($response, true);
-
-        if (! is_array($decoded)) {
-            return null;
-        }
-
-        $id = $decoded['rawId'] ?? $decoded['id'] ?? null;
-
-        if (! is_string($id) || $id === '') {
-            return null;
-        }
-
-        // base64url, as the browser sends it.
-        $raw = base64_decode(strtr($id, '-_', '+/'), true);
-
-        return is_string($raw) && $raw !== '' ? $raw : null;
-    }
-
-    /**
-     * Whether a response body is small enough to look at.
-     */
-    private function acceptableBody(#[SensitiveParameter] string $response): bool
-    {
-        return $response !== '' && strlen($response) <= self::MAX_RESPONSE_BYTES;
+        return $this->assertions->credentialIdsFor($identityId);
     }
 
     /**
@@ -652,10 +585,13 @@ final class VerifyPasskey implements VerifiesPasskeys
 
     /**
      * The opaque user handle for an identity: its row id, as a decimal string.
+     *
+     * Through {@see PasskeyAssertion} since task T17 PR B, so that one handle
+     * cannot be spelt two ways.
      */
     private static function userHandle(int $identityId): string
     {
-        return (string) $identityId;
+        return PasskeyAssertion::userHandle($identityId);
     }
 
     private function landlord(): Connection

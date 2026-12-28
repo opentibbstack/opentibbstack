@@ -45,8 +45,13 @@ use Illuminate\Contracts\Session\Session;
  * `ots.factor_at` and `ots.factor_method` survive a completed sign-in and say
  * *which factor opened this session*. These three say *whether this session may
  * still act*. Two questions, two vocabularies, and decision 0022 section 1's
- * sweep already pins the first pair to that class. A re-authentication (task
- * T17 PR B) will move `ots.factor_at`; nothing may ever move
+ * sweep already pins the first pair to that class.
+ *
+ * A re-authentication (task T17 PR B) moves **neither**. It writes a fourth
+ * vocabulary of its own, `ots.recent_*`, owned by {@see RecentFactor}: rewriting
+ * `ots.factor_at` would make the Phase 4 dashboard answer "which factor opened
+ * this session" with the wrong fact, that pair legitimately holds `recovery`,
+ * and it carries no identity beside it. And nothing may ever move
  * {@see STARTED_AT_KEY}.
  *
  * ## A missing stamp is not a usable session

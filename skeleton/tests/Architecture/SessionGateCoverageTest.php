@@ -145,6 +145,13 @@ it('refuses to admit a stranger on a route that needs an identity', function ():
         'GET /account',
         'POST /handoff',
         'GET /handoff/issue',
+        // Re-authentication (task T17 PR B). The bare ots.central, so a dead
+        // session meets the session-ended page here and never the prompt to
+        // confirm: a session that is already over has nothing left to confirm
+        // about.
+        'GET /re-authenticate',
+        'POST /re-authenticate',
+        'POST /re-authenticate/passkey',
         'GET /practice',
         'POST /practice/sign-out',
     ]);

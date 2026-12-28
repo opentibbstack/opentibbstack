@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Support;
 
 use OpenTibbStack\Core\Identity\CredentialVersion;
+use OpenTibbStack\Core\Identity\RecentFactor;
 use OpenTibbStack\Core\Identity\SessionDeadlines;
 use OpenTibbStack\Core\Identity\SessionLifetime;
 use OpenTibbStack\Core\Models\Landlord\Identity;
@@ -51,12 +52,25 @@ trait StampsSessions
      * @param  int|null  $seenAt  The last request that counted as activity.
      *                            Defaults to `$startedAt`.
      * @param  int|null  $version  The credential version. Defaults to the row's.
+     * @param  string|null  $recentMethod  Which factor to record a {@see RecentFactor}
+     *                                     pass for, or null for none. A real
+     *                                     sign-in records one for `totp` and
+     *                                     `passkey` and records nothing for
+     *                                     `recovery`, so this writes exactly those
+     *                                     three keys through the same constants
+     *                                     and nothing else.
+     * @param  int|null  $recentAt  When that factor was checked. Defaults to
+     *                              `$startedAt`, which is what a sign-in with no
+     *                              pause between the factor and the Continue press
+     *                              leaves.
      */
     protected function signedInWithStamps(
         Identity $identity,
         ?int $startedAt = null,
         ?int $seenAt = null,
         ?int $version = null,
+        ?string $recentMethod = null,
+        ?int $recentAt = null,
     ): static {
         $at = $startedAt ?? time();
 
@@ -70,11 +84,23 @@ trait StampsSessions
 
         $this->actingAs($fresh);
 
-        $this->withSession([
+        $stamps = [
             SessionLifetime::STARTED_AT_KEY => $at,
             SessionLifetime::SEEN_AT_KEY => $seenAt ?? $at,
             SessionLifetime::VERSION_KEY => $version ?? CredentialVersion::onRow($fresh),
-        ]);
+        ];
+
+        if ($recentMethod !== null) {
+            // Exactly what `SignInSession::complete()` records, through the same
+            // constants: the time the factor was **checked**, which kind it was,
+            // and whose it is. A fixture that wrote two of the three would be a
+            // fixture exercising a state production never produces.
+            $stamps[RecentFactor::AT_KEY] = $recentAt ?? $at;
+            $stamps[RecentFactor::METHOD_KEY] = $recentMethod;
+            $stamps[RecentFactor::IDENTITY_KEY] = $fresh->getKey();
+        }
+
+        $this->withSession($stamps);
 
         return $this;
     }

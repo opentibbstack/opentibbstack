@@ -2788,13 +2788,103 @@ browser against a real Redis, and they are worth one pass before a release:
 
 ### What is not built
 
-- **Re-authentication for a sensitive action** is the second half of deliverable 13 and is not in this
-  release. No Phase 2 screen has a sensitive action; impersonation (task T16) is the first consumer.
 - **A device list, and ending one named other session.** Both need a landlord row per session, which
   no deliverable asks for. Decision 0026 section 3 records what is given up.
 - **A polling marker.** Nothing in Phase 2 polls. When something does, the rule is that the **route**
   says it polls and no header ever decides it: `Request::ajax()`, `prefetch()` and `isPrecognitive()`
   each read a header a client sets, and a session's life may not depend on a claim the client makes.
+
+## Confirming it is you, before a sensitive action
+
+The second half of deliverable 13 (decision 0026 section 13, task T17 PR B). A route declares
+`ots.recent`, and a signed-in session whose last authenticator-app or passkey pass is older than
+**300 seconds** is sent to `GET /re-authenticate` with a 303 before the handler is entered. A request
+that expects JSON gets **403** with one sentence instead.
+
+Three things about the alias:
+
+- **It is not an access declaration.** A route carrying it still declares exactly one rule, so the
+  pinned route table does not change.
+- **It runs after the host rule and the permission check, and before the CSRF check.** Somebody who
+  holds no identity, or holds it but not the permission, meets that declaration's own answer first: a
+  prompt to confirm says "this route exists and you may use it", which a 403 does not.
+- **A POST that it stopped is never replayed.** The person confirms, lands on `/account`, and presses
+  the button again. Nothing travels in a URL and nothing of the stopped request is kept.
+
+**Only an authenticator code or a passkey counts.** A recovery code does not: it is the way back in
+when a factor is not to hand, it is single use, and spending one says the factor was unavailable. An
+account whose only factor is a passkey, on an installation with passkeys switched off, cannot confirm
+at all and needs `ots:reset-identity-factors`; off the canonical central host it is told where its
+passkey works.
+
+**A code is single use across both surfaces**, because `identity_totp.last_step` is one column: the
+code that just signed somebody in is refused here, and the page says so before anybody types.
+
+A confirmation writes `identity.reauthenticated` with the kind of factor and nothing else, inside the
+same transaction as the write that spends the credential, under a lock on the identity row that
+re-compares the session's credential stamp. If any of it fails, no pass is recorded. **A refused
+confirmation writes nothing** until task T18, which owns the bounded failed-attempt record.
+
+### No production route is behind it yet
+
+Task T16 (impersonation) is the first consumer. The middleware is proved by a test-only route in
+`tests/Feature/Identity/ReAuthenticationGateTest.php`, and
+`tests/Architecture/MiddlewareOrderTest.php` fails the check command the day a production route gains
+the alias without that file being revisited. Nothing redirects anybody to `/re-authenticate` in this
+release; the page is reached by its own address.
+
+### Trying the page by hand
+
+The pages and the real credentials are the half a test cannot prove. The gate's own redirect and its
+403 are proved only by Pest in this release, because no production route carries the alias — T16 is
+where those meet a browser. Five minutes, on the canonical central host:
+
+1. Sign in with your authenticator app, then open `/re-authenticate`. The code form appears, with the
+   "each code can be used once" sentence above it.
+2. Type the code you just signed in with. It is refused with one sentence and a 422. Wait for your app
+   to show the next code, type that, and you land on `/account`.
+3. In the landlord database: exactly one new `identity.reauthenticated`, `subject_type` `identity`,
+   `subject_id` your row id, `tenant_id` null, context `{"second_factor":"totp"}` — and **nothing** for
+   the attempt that was refused.
+4. Sign out, sign in with a passkey, open `/re-authenticate`, press **Confirm** and touch the key. You
+   land on `/account` and the entry says `{"second_factor":"passkey"}`.
+5. Open `/re-authenticate` in two tabs and press **Confirm** in the older one. It is refused and the
+   button relabels to "Try again"; pressing it again reloads the page, which is issued a fresh
+   challenge, and that one works.
+
+One more worth doing once: with `/re-authenticate` open, run `ots:reset-identity-factors` against the
+account and then submit a code. You get `/session-ended` and an `identity.session_ended` entry with
+cause `credential_version` — and no `identity.reauthenticated`.
+
+### What it does not protect against
+
+Stated rather than implied, because a confirmation prompt looks like more than it is:
+
+- **A compromised browser.** Script in the signed-in page can wait for the person to confirm and then
+  act inside the 300 seconds. A recent factor proves somebody was at the keyboard recently; it does
+  not prove this request is theirs.
+- **No binding to the action.** There is no "approve this specific thing", so one confirmation covers
+  everything gated for five minutes.
+- **A phishable factor.** A code can be read out over the telephone and a passkey cannot. The gate
+  accepts either, so it is as strong as the weaker of the two an account holds.
+- **Guessing.** This is not a rate limit. A signed-in session may post codes without bound until task
+  T18, which is the sharpest thing on this list.
+- **An unattended screen inside the idle window.** A confirmation given at minute 1 covers minutes 1
+  to 6 for anybody who walks up.
+
+### What is not built
+
+- **Re-authenticating inside a practice**, and the journey back through the handoff. `ots.recent` is
+  reachable only on a central host, because `GET /re-authenticate` declares `ots.central` and a
+  practice subdomain answers the neutral not-found page. A practice route that wanted a recent factor
+  needs a page on that host, a pass vocabulary on that host's own session, and a decision about
+  whether a central pass counts there. Phase 5.
+- **Asking for a particular factor.** The gate asks for a recent one, so an authenticator code
+  satisfies an action a passkey would. Per-action factor strength, and binding a pass to one named
+  action, go together and are Phase 5.
+- **A link from `/account`.** Nothing needs one while no route is gated, and a link to a page that
+  confirms nothing is a page somebody reports as broken. Task T16 adds whatever entry point its screen
+  needs.
 
 ## Access: every route declares one rule
 

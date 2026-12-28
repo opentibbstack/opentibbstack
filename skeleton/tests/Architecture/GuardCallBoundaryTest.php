@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use OpenTibbStack\Core\Identity\HandoffSession;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
+use OpenTibbStack\Core\Identity\RecentFactor;
 use OpenTibbStack\Core\Identity\SessionDeadlines;
 use OpenTibbStack\Core\Identity\SessionLifetime;
 
@@ -102,6 +103,16 @@ const T10_HANDOFF_SESSION_FILE = 'packages/core/src/Identity/HandoffSession.php'
  * crossing between hosts.
  */
 const T17_SESSION_LIFETIME_FILE = 'packages/core/src/Identity/SessionLifetime.php';
+
+/**
+ * The one class allowed to spell a recent-factor key (task T17 PR B).
+ *
+ * A fourth file and a fourth vocabulary: `ots.recent_*` is what a **sensitive
+ * action** asks for, where `ots.factor_*` says which factor opened the session,
+ * `ots.session_*` says whether the session may still act, and `ots.handoff_*`
+ * belongs to one crossing between hosts.
+ */
+const T17B_RECENT_FACTOR_FILE = 'packages/core/src/Identity/RecentFactor.php';
 
 /**
  * Every PHP file OTS ships, as a path relative to the repository root.
@@ -349,6 +360,38 @@ it('declares the session keys the scan above is looking for', function (): void 
         // key somebody names the same way.
         ->and(SessionDeadlines::IDLE_CONFIG_KEY)->toBe('ots.session_idle_minutes')
         ->and(SessionDeadlines::ABSOLUTE_CONFIG_KEY)->toBe('ots.session_absolute_hours');
+});
+
+it('spells a recent-factor key in one class only', function () use ($t14SourceFiles, $t14Matching, $repoRoot): void {
+    // Task T17 PR B. A fourth vocabulary, pinned for the same reason as the three
+    // above: `ots.recent_*` is what a sensitive action asks for, and a file that
+    // wrote one from somewhere else would be a second place a credential prompt
+    // can be satisfied. The challenge keys are in the same prefix deliberately —
+    // a sign-in challenge lives under `ots.passkey_challenge*` and cannot satisfy a
+    // re-authentication, because the two are not in the same place.
+    $named = $t14Matching($t14SourceFiles($repoRoot), '/([\'"])ots\.recent_/', $repoRoot);
+
+    expect($named)->toBe([T17B_RECENT_FACTOR_FILE]);
+});
+
+it('declares the recent-factor keys the scan above is looking for', function (): void {
+    // The probe for that scan: a renamed key cannot make the rule pass by matching
+    // nothing at all.
+    expect(RecentFactor::AT_KEY)->toStartWith('ots.recent_')
+        ->and(RecentFactor::METHOD_KEY)->toStartWith('ots.recent_')
+        ->and(RecentFactor::IDENTITY_KEY)->toStartWith('ots.recent_')
+        ->and(RecentFactor::CHALLENGE_KEY)->toStartWith('ots.recent_')
+        ->and(RecentFactor::CHALLENGE_AT_KEY)->toStartWith('ots.recent_')
+        ->and(RecentFactor::CHALLENGE_IDENTITY_KEY)->toStartWith('ots.recent_');
+});
+
+it('records a sign-in pass in the one class that is allowed to call the guard', function () use ($t14Matching, $repoRoot): void {
+    // Task T17 PR B. A sign-in records the pass a sensitive action asks for, and
+    // it does so in this file because this is the file that knows the sign-in
+    // happened. The scans above would already fail if the keys were spelt
+    // elsewhere; this names the call, so the one-file allow-list is not passing
+    // because nothing matched.
+    expect($t14Matching([T14_GUARD_FILE], '/recent->record\s*\(/', $repoRoot))->toBe([T14_GUARD_FILE]);
 });
 
 it('ends a session in the one class that is allowed to call the guard', function () use ($t14Matching, $repoRoot): void {

@@ -13,7 +13,6 @@ namespace OpenTibbStack\Core\Identity;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
-use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\QueryException;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\VerifiesSecondFactor;
@@ -51,38 +50,14 @@ use Throwable;
  * refuses in {@see beginEnrolment()} rather than in an attempt, because there is
  * no secret to compare against and nothing to equalise the cost of.
  *
- * Every one of them costs **exactly three** `codeFor()` calls and three
- * `hash_equals()` calls:
- *
- *  - the real secret is used when there is a usable one;
- *  - a fresh dummy secret is used when there is not, and the answer is
- *    discarded.
- *
- * The loop over the three steps has **no early return**, so a code matching at
- * `t-1` costs what a code matching at `t+1` costs. A submitted value that is not
- * six digits is compared as an empty string: the comparisons still run, and an
- * empty string cannot equal a six-digit code — which a random six-digit
- * placeholder could, about three times in a million.
- *
- * Unlike {@see DummyCredential} the dummy secret is **not** cached and needs no
- * cache. That class exists because bcrypt is expensive enough that making a hash
- * and comparing a hash are two measurably different costs; HMAC-SHA1 over eight
- * bytes is not, and `random_bytes(20)` is not a hash at all.
- *
- * The one operation a refusal does not pay is the conditional `UPDATE` that an
- * accepted code performs. That is a sub-millisecond difference on a path that is
- * unthrottled until task T18, and it is written down rather than equalised:
- * equalising it would mean issuing a pointless write on every failed attempt,
- * which on an unthrottled endpoint is the worse trade.
- *
- * ## Replay is refused by the database
- *
- * The last accepted step is stored, and a new one is written with
- * `WHERE last_step IS NULL OR last_step < :step`. The attempt is accepted only
- * when exactly one row was affected. A `SELECT` and then an `UPDATE` would let
- * two concurrent POSTs carrying the same code both pass; the conditional update
- * makes the database the arbiter and needs no lock. `<` and not `!=`, so a code
- * from an earlier step cannot be replayed after a later one is accepted.
+ * The comparison itself, its cost equalisation and the conditional `UPDATE` that
+ * makes a code single use moved to {@see TotpAttempt} in task T17 PR B, when
+ * re-authentication became a second surface that checks a code against a
+ * **signed-in** identity. Nothing about them changed; see that class for the
+ * three computations, the dummy secret and the replay rule. What stays here is
+ * everything a code attempt differs about between the two surfaces: which
+ * account it belongs to, which credential version it is checked against, what is
+ * audited, and what the session is left holding.
  *
  * ## A stale pending session is refused (task T14)
  *
@@ -171,20 +146,22 @@ final class VerifyTotp implements VerifiesSecondFactor
     /**
      * How many digits a submitted code must have.
      *
-     * Spelt here rather than read from `Encryption\Totp`, so that this class
-     * does not reach into the generator for a number it validates input
-     * against. `TotpParametersTest` fails if the two ever disagree.
+     * The number {@see TotpAttempt} validates input against, re-exported here
+     * because the tests, `TotpParametersTest` and the documentation all name it
+     * on this class. One value, two spellings, and the first cannot drift from
+     * the second.
      */
-    public const int CODE_LENGTH = 6;
+    public const int CODE_LENGTH = TotpAttempt::CODE_LENGTH;
 
     /**
      * How many steps either side of now are accepted.
      *
      * One, which is RFC 6238 section 5.2's recommendation: it covers ordinary
      * device clock drift, and a wider window multiplies the guessing surface for
-     * no usability gain (decision 0020 section 3).
+     * no usability gain (decision 0020 section 3). Re-exported from
+     * {@see TotpAttempt} for {@see CODE_LENGTH}'s reason.
      */
-    public const int STEP_WINDOW = 1;
+    public const int STEP_WINDOW = TotpAttempt::STEP_WINDOW;
 
     /**
      * The `otpauth://` label's prefix. The id follows it, never an address
@@ -203,6 +180,7 @@ final class VerifyTotp implements VerifiesSecondFactor
         private readonly WritesAudit $audit,
         private readonly DatabaseManager $databaseManager,
         private readonly GeneratesTotpCodes $codes,
+        private readonly TotpAttempt $attempts,
         private readonly PendingSecondFactor $pending,
         private readonly SecondFactorEnrolment $enrolment,
         private readonly CredentialVersion $version,
@@ -362,78 +340,16 @@ final class VerifyTotp implements VerifiesSecondFactor
         // at all. `null` here is the same absence as a missing row.
         $factor = $identityId === null ? null : $this->factorFor($identityId);
 
-        $usable = $this->usableSecret($factor, $enrolling);
+        // The comparison, with its three computations and its dummy secret, is
+        // `TotpAttempt`'s: it is the half of an attempt that is the same on every
+        // surface that checks a code.
+        $matched = $this->attempts->matchedStep($factor, $code, $enrolling);
 
-        // The three comparisons happen against something on every path. See the
-        // class docblock for why the dummy is neither cached nor reused.
-        $secret = $usable ?? $this->codes->newSecret();
-
-        $digits = self::digits($code);
-
-        $matched = $this->matchingStep($secret, $digits);
-
-        if ($usable === null || $matched === null || ! $factor instanceof TotpFactor) {
+        if ($matched === null || ! $factor instanceof TotpFactor) {
             return false;
         }
 
         return $this->accept($factor, $matched, $enrolling);
-    }
-
-    /**
-     * The step whose code equals what was submitted, or null.
-     *
-     * No early return, so every attempt spends the same three computations and
-     * the same three comparisons whichever step matches.
-     */
-    private function matchingStep(#[SensitiveParameter] string $secret, string $digits): ?int
-    {
-        $current = $this->codes->step(($this->now)());
-
-        $matched = null;
-
-        for ($offset = -self::STEP_WINDOW; $offset <= self::STEP_WINDOW; $offset++) {
-            $step = $current + $offset;
-
-            $candidate = $this->codes->codeFor($secret, $step);
-
-            // `hash_equals` is on the left, so it runs whatever `$matched`
-            // already holds: the count of comparisons must not depend on the
-            // answer. Constant time over equal-length strings, and `$digits` is
-            // either exactly CODE_LENGTH characters or empty.
-            if (hash_equals($candidate, $digits) && $matched === null) {
-                $matched = $step;
-            }
-        }
-
-        return $matched;
-    }
-
-    /**
-     * The secret this attempt may legitimately be checked against, or null.
-     *
-     * Null for no row; for a row whose enrolment was never confirmed when the
-     * attempt came from the sign-in screen; and for a row that is **already**
-     * confirmed when the attempt came from the enrolment screen. The two cross
-     * cases are the ones that would otherwise let one screen do the other's job:
-     * a sign-in that accepted an unconfirmed secret would mean enrolment never
-     * had to be finished, and an enrolment that re-confirmed a confirmed factor
-     * would be a credential change wearing an enrolment's clothes.
-     */
-    private function usableSecret(?TotpFactor $factor, bool $enrolling): ?string
-    {
-        if (! $factor instanceof TotpFactor) {
-            return null;
-        }
-
-        if ($enrolling === $factor->isConfirmed()) {
-            // Enrolling a confirmed factor, or signing in against an unconfirmed
-            // one. Both refuse, at the cost of the dummy path.
-            return null;
-        }
-
-        $secret = $factor->secret;
-
-        return is_string($secret) && $secret !== '' ? $secret : null;
     }
 
     /**
@@ -465,23 +381,7 @@ final class VerifyTotp implements VerifiesSecondFactor
                     return false;
                 }
 
-                $values = [
-                    'last_step' => $step,
-                    'updated_at' => date('Y-m-d H:i:s', $now),
-                ];
-
-                if ($enrolling) {
-                    $values['confirmed_at'] = date('Y-m-d H:i:s', $now);
-                }
-
-                $affected = $this->landlord()->table(TotpFactor::TABLE)
-                    ->where('id', $factor->id)
-                    ->where(static function (QueryBuilder $query) use ($step): void {
-                        $query->whereNull('last_step')->orWhere('last_step', '<', $step);
-                    })
-                    ->update($values);
-
-                if ($affected !== 1) {
+                if (! $this->attempts->advance($factor, $step, confirming: $enrolling, now: $now)) {
                     // Replayed, or raced by another request that got there
                     // first. Nothing was written and nothing is audited.
                     return false;
@@ -566,37 +466,13 @@ final class VerifyTotp implements VerifiesSecondFactor
 
     /**
      * The factor row for an identity, or null.
+     *
+     * Through {@see TotpAttempt} since task T17 PR B, so that both surfaces read
+     * the row the same way.
      */
     private function factorFor(int $identityId): ?TotpFactor
     {
-        $factor = TotpFactor::query()->where('identity_id', $identityId)->first();
-
-        return $factor instanceof TotpFactor ? $factor : null;
-    }
-
-    /**
-     * The submitted value as exactly six ASCII digits, or an empty string.
-     *
-     * ASCII spaces are stripped first, because an authenticator app shows a code
-     * as `123 456` and a person copies what they see. Nothing else is stripped:
-     * a hyphen, a non-breaking space or a Unicode digit is not six ASCII digits
-     * and is refused, at the same cost as a wrong code.
-     *
-     * An empty string rather than a placeholder, so that the comparisons still
-     * run and cannot accidentally match (see the class docblock).
-     */
-    private static function digits(#[SensitiveParameter] string $code): string
-    {
-        $stripped = str_replace(' ', '', $code);
-
-        if (strlen($stripped) !== self::CODE_LENGTH) {
-            return '';
-        }
-
-        // strspn over the ASCII digits, not ctype_digit: ctype_digit answers for
-        // the locale's idea of a digit and has its own surprises for short
-        // strings.
-        return strspn($stripped, '0123456789') === self::CODE_LENGTH ? $stripped : '';
+        return $this->attempts->factorFor($identityId);
     }
 
     private function landlord(): Connection

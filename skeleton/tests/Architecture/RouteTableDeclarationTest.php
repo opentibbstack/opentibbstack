@@ -143,6 +143,19 @@ it('is the route table this release ships', function (): void {
         // cannot be a POST.
         'POST /handoff => ots.central',
         'GET|HEAD /handoff/issue => ots.central',
+        // Re-authentication for a sensitive action (task T17 PR B, decision 0026
+        // section 13). The bare ots.central, which is the state these screens are
+        // for: a signed-in identity on a central host.
+        //
+        // None of them appears here carrying `ots.recent`, and that is the point
+        // of the table rather than an omission from it — the alias is not an access
+        // declaration, so it does not show, and a prompt that required a recent
+        // factor of itself would be a loop. The passkey POST also carries
+        // `ots.passkeys`, which does not show for the same reason the four sign-in
+        // passkey routes' does not.
+        'GET|HEAD /re-authenticate => ots.central',
+        'POST /re-authenticate => ots.central',
+        'POST /re-authenticate/passkey => ots.central',
         // Inside a practice (task T10 PR B). The first routes in OTS on a
         // practice host. The two handoff legs declare ots.practice:guest, because
         // the exchange is the request that creates the identity on that host; the

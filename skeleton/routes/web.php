@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Http\Controllers\Auth\HandoffController;
 use App\Http\Controllers\Auth\PasskeyController;
+use App\Http\Controllers\Auth\ReAuthenticateController;
 use App\Http\Controllers\Auth\RecoveryController;
 use App\Http\Controllers\Auth\SignInController;
 use App\Http\Controllers\Auth\TotpController;
@@ -205,6 +206,43 @@ Route::middleware('ots.central')->group(function (): void {
     */
     Route::post('/handoff', [HandoffController::class, 'start'])->name('ots.handoff.start');
     Route::get('/handoff/issue', [HandoffController::class, 'issue'])->name('ots.handoff.issue');
+
+    /*
+    | Re-authentication for a sensitive action (Phase 2 deliverable 13, decision
+    | 0026 section 13, task T17 PR B).
+    |
+    | The bare ots.central, which is exactly the state these screens are for: a
+    | signed-in identity on a central host. Not ots.central:pending, which is a
+    | session that has proved a password and nothing further and is the opposite
+    | state — the pending services resolve their account through
+    | PendingSecondFactor, which answers nothing once somebody is signed in, and
+    | none of them was widened to take an identity.
+    |
+    | None of the three carries ots.recent, which would be a prompt that required
+    | itself. **No production route carries it in this release**: the first
+    | consumer is task T16 (impersonation), and the middleware is proved by a
+    | test-only route in
+    | tests/Feature/Identity/ReAuthenticationGateTest.php — the precedent task T10
+    | PR A set for shipping ots.practice before any page used it.
+    |
+    | The GET deliberately does **not** carry ots.passkeys: it serves the code form
+    | as well, and must answer the same page whether or not passkeys are switched
+    | on, exactly as GET /sign-in/second-factor does. The passkey POST carries it,
+    | like the four sign-in passkey routes, so it answers the neutral not-found
+    | page when they are off.
+    |
+    | Both POSTs, because each changes what this browser may do, and a GET that
+    | did could be triggered from an <img> tag.
+    */
+    Route::get('/re-authenticate', [ReAuthenticateController::class, 'show'])
+        ->name('ots.re-authenticate');
+    Route::post('/re-authenticate', [ReAuthenticateController::class, 'store'])
+        ->name('ots.re-authenticate.attempt');
+});
+
+Route::middleware(['ots.central', 'ots.passkeys'])->group(function (): void {
+    Route::post('/re-authenticate/passkey', [ReAuthenticateController::class, 'storePasskey'])
+        ->name('ots.re-authenticate.passkey.attempt');
 });
 
 /*

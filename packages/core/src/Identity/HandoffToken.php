@@ -154,8 +154,11 @@ final class HandoffToken extends Model
             'factor_at' => 'datetime',
             // When the central sign-in this token comes from happened (task
             // T17). Cast like `factor_at`, which it sits beside and is
-            // deliberately not: a re-authentication will move the factor time,
-            // and nothing may ever move this one.
+            // deliberately not: `factor_at` answers which factor opened the
+            // session it came from, and this one bounds how long that session may
+            // live. A re-authentication (task T17 PR B) moves neither — it writes
+            // `ots.recent_*`, a vocabulary of its own — and nothing may ever move
+            // this one.
             'session_started_at' => 'datetime',
             'expires_at' => 'datetime',
             'used_at' => 'datetime',
