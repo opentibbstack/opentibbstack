@@ -470,3 +470,5 @@ session that never worked. The refusal is before the transaction that spends it.
   to `/account`, never replaying a stopped POST, the four contract methods, the central-only scope,
   and dating a sign-in's pass from the factor rather than from the Continue press. Built by task
   T17, PR B.
+- 2026-12-28 — Section 10 revisited, as it asks, for task T18: a pending sign-in also holds
+  `ots.pending_ladder`, a keyed pseudonym or a row id. It names no person (decision 0027 section 3).

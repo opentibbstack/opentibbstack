@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Identity\MembershipRefused;
 use OpenTibbStack\Core\Models\Landlord\IdentityTenant;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Tenancy\TenantSelection;
+use SensitiveParameter;
 use Spatie\Multitenancy\Contracts\IsTenant;
 
 /**
@@ -221,7 +222,7 @@ final class AddIdentityMembershipCommand extends Command
      * address is never an argument here; that is a yes or no about one
      * character, not the value.
      */
-    private function identityId(string $value): ?int
+    private function identityId(#[SensitiveParameter] string $value): ?int
     {
         if (ctype_digit($value) && (int) $value > 0) {
             return (int) $value;

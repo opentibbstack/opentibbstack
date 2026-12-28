@@ -7,6 +7,7 @@ namespace Tests\Support;
 use Illuminate\Support\Facades\DB;
 use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Identity\HandoffToken;
+use OpenTibbStack\Core\Identity\KnownBrowser;
 use OpenTibbStack\Core\Identity\PasskeyFactor;
 use OpenTibbStack\Core\Identity\RecoveryCodeFactor;
 use OpenTibbStack\Core\Identity\TotpFactor;
@@ -104,6 +105,10 @@ trait CleansLandlordRows
         TotpFactor::TABLE,
         PasskeyFactor::TABLE,
         RecoveryCodeFactor::TABLE,
+        // Before `identities` for the same reason, from task T18: a completed
+        // sign-in remembers the browser it happened on, and that row's foreign
+        // key to `identities` is `restrictOnDelete` like every other child's.
+        KnownBrowser::TABLE,
         Identity::TABLE,
         // A literal, because the released migration that creates this table
         // names it as one and the tenant model publishes no constant for it.

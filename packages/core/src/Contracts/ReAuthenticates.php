@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Contracts;
 
+use SensitiveParameter;
+
 /**
  * Proving again, for a sensitive action, that the person at the keyboard is the
  * account that is signed in (Phase 2 deliverable 13, decision 0026 section 13,
@@ -97,7 +99,7 @@ interface ReAuthenticates
      *                        digits is refused at the cost of a wrong code.
      * @return bool True when a recent pass has been recorded.
      */
-    public function verifyCode(string $code): bool;
+    public function verifyCode(#[SensitiveParameter] string $code): bool;
 
     /**
      * One assertion response.
@@ -110,5 +112,5 @@ interface ReAuthenticates
      *                            other failure.
      * @return bool True when a recent pass has been recorded.
      */
-    public function verifyPasskey(string $response): bool;
+    public function verifyPasskey(#[SensitiveParameter] string $response): bool;
 }

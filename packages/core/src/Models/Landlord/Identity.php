@@ -21,6 +21,7 @@ use Illuminate\Support\Carbon;
 use OpenTibbStack\Core\Enums\AccountType;
 use OpenTibbStack\Core\Exceptions\AccountTypeIsSetOnce;
 use OpenTibbStack\Core\Identity\EmailAddress;
+use SensitiveParameter;
 use Spatie\Multitenancy\Models\Concerns\UsesLandlordConnection;
 
 /**
@@ -343,7 +344,7 @@ class Identity extends Model implements Authenticatable
      * @param  Builder<static>  $query
      * @return Builder<static>
      */
-    public function scopeForEmail(Builder $query, string $email): Builder
+    public function scopeForEmail(Builder $query, #[SensitiveParameter] string $email): Builder
     {
         return $query->where('email', EmailAddress::normalise($email));
     }

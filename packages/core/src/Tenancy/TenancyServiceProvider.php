@@ -32,6 +32,8 @@ use OpenTibbStack\Core\Database\TenantAccountHost;
 use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
 use OpenTibbStack\Core\Database\TenantObjectInventory;
 use OpenTibbStack\Core\Database\TestTenantDatabaseTeardown;
+use OpenTibbStack\Core\Encryption\AddressPseudonym;
+use OpenTibbStack\Core\Identity\LoginLimits;
 use OpenTibbStack\Core\Identity\SessionConfigRules;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Queue\OtsRedisConnector;
@@ -380,6 +382,7 @@ final class TenancyServiceProvider extends ServiceProvider
         $this->assertSessionCookieIsHostOnly($config);
         $this->assertSessionCookieIsSecure($config);
         $this->assertSessionDeadlinesAreCoherent($config);
+        $this->assertLoginProtectionIsUsable($config);
 
         // Registered here rather than in register() because it needs the
         // database manager, and nothing should force that to be built while
@@ -521,6 +524,38 @@ final class TenancyServiceProvider extends ServiceProvider
     private function assertSessionDeadlinesAreCoherent(Repository $config): void
     {
         SessionConfigRules::assertCoherent($config);
+    }
+
+    /**
+     * Login protection can count an attempt and can key an address (task T18,
+     * decision 0027).
+     *
+     * Two refusals, in the same fail-closed shape as the rules above, and in this
+     * provider for the reason {@see SessionConfigRules} is here: every boot-time
+     * check on a setting an operator writes lives in one `boot()`, whichever
+     * namespace the class that owns the setting sits in.
+     *
+     * The free-attempt settings are refused and not clamped, in every
+     * environment, because a value outside their limits is a typo and reading it
+     * as something else would be a platform whose security setting is whatever the
+     * code felt like.
+     *
+     * The derivation key is relaxed in `local` and `testing` — the two
+     * environments {@see RedisRequirements::RELAXED_ENVIRONMENTS} already names —
+     * so a developer who has not set one still gets a working platform everywhere
+     * but the sign-in screen, which answers 503 and names the setting in the log.
+     * Outside those two it refuses, because a platform that cannot key an unknown
+     * address has no login protection for an unknown address.
+     */
+    private function assertLoginProtectionIsUsable(Repository $config): void
+    {
+        (new LoginLimits($config))->assertUsable();
+
+        AddressPseudonym::assertConfigured(
+            $this->app->environment(),
+            $config,
+            RedisRequirements::RELAXED_ENVIRONMENTS,
+        );
     }
 
     private function assertCentralHostsAreConfigured(Repository $config): void

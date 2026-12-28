@@ -82,12 +82,12 @@ use Throwable;
  * **A refused code writes nothing**, which is a deliberate omission and not an
  * oversight, and the reasoning is task T9's: decision 0007 does not require
  * auditing a refusal, `AGENTS.md` rule 18 lists a login rather than a refused
- * one, and an unauthenticated POST that appends to an append-only table — with no
- * rate limit until task T18 and no way to prune the table by design — is an
- * unbounded growth path. It is worse here than at T9, because guessing a
- * six-digit code is high volume by nature. The failed-attempt record belongs
- * with the rate limit and the lockout counter that make it bounded, which is
- * task T18.
+ * one, and a POST that appends to an append-only table with no way to prune it is
+ * an unbounded growth path. It is worse here than at T9, because guessing a
+ * six-digit code is high volume by nature. Task T18 wrote the bounded record it
+ * owed, and it is deliberately not one per attempt: one entry when a wait starts
+ * or grows ({@see LoginGuard}), and none at all for an address that holds no
+ * account.
  *
  * No secret, no code and no address reaches an entry, in any column, encrypted
  * or plain: `subject_id` is the identity's row id and `tenant_id` is null,
@@ -193,6 +193,7 @@ final class VerifyTotp implements VerifiesSecondFactor
         private readonly PendingSecondFactor $pending,
         private readonly SecondFactorEnrolment $enrolment,
         private readonly CredentialVersion $version,
+        private readonly LoginGuard $guard,
         private readonly Closure $now,
         private readonly Closure $issuer,
     ) {}
@@ -230,6 +231,17 @@ final class VerifyTotp implements VerifiesSecondFactor
         if ($identityId === null) {
             return null;
         }
+
+        // A ceiling and not a ladder (task T18, decision 0027): this page creates
+        // the unconfirmed factor row on its first call and locks the identity row
+        // to do it, so it is a cost rather than a guess. Thirty openings in ten
+        // minutes is somebody reloading a page they are confused by. Counted
+        // before the transaction opens, so a refused request never takes the lock.
+        $this->guard->ceiling(
+            AttemptCounter::CEILING_ENROLMENT_PAGE_NAME,
+            $identityId,
+            AttemptCounter::CEILING_ENROLMENT_PAGE,
+        );
 
         $secret = $this->secretToShow($identityId);
 
@@ -357,6 +369,21 @@ final class VerifyTotp implements VerifiesSecondFactor
     {
         $identityId = $this->pending->activeIdentityId();
 
+        if ($identityId !== null) {
+            // Charged before the three cost-equalised computations and the
+            // conditional `UPDATE` (task T18, decision 0027), so a refused attempt
+            // computes no HMAC and takes no lock.
+            //
+            // Enrolment is charged against a ladder of its own and never against
+            // the shared second-factor counter: somebody enrolling an
+            // authenticator whose phone clock is wrong is not an attacker, and
+            // must not be able to fill the ladder that guards the factors their
+            // account already holds.
+            $enrolling
+                ? $this->guard->chargeEnrolment($identityId)
+                : $this->guard->chargeFactor($identityId);
+        }
+
         // One SELECT on every path, including when there is no pending session
         // at all. `null` here is the same absence as a missing row.
         $factor = $identityId === null ? null : $this->factorFor($identityId);
@@ -370,7 +397,20 @@ final class VerifyTotp implements VerifiesSecondFactor
             return false;
         }
 
-        return $this->accept($factor, $matched, $enrolling);
+        $accepted = $this->accept($factor, $matched, $enrolling);
+
+        if ($accepted) {
+            // A passed factor forgets the ladder it was charged against. The one
+            // the shared counter keeps is forgotten by any of the five surfaces
+            // that check a factor somebody already holds, so signing out and in
+            // does not buy a second set of guesses and passing a factor really
+            // does clear it.
+            $enrolling
+                ? $this->guard->clearEnrolment($factor->identity_id)
+                : $this->guard->clearFactor($factor->identity_id);
+        }
+
+        return $accepted;
     }
 
     /**

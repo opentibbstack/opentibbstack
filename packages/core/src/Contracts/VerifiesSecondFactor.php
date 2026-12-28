@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Contracts;
 
+use SensitiveParameter;
+
 /**
  * Enrols and checks the time-based second factor of the session that is waiting
  * for one (Phase 2 deliverable 5, decision 0020, task T12).
@@ -118,7 +120,7 @@ interface VerifiesSecondFactor
      *                        refused at the same cost as a wrong code. Never
      *                        logged, never put in a message, never audited.
      */
-    public function confirmEnrolment(string $code): bool;
+    public function confirmEnrolment(#[SensitiveParameter] string $code): bool;
 
     /**
      * Check one code against a confirmed factor.
@@ -130,5 +132,5 @@ interface VerifiesSecondFactor
      * @param  string  $code  Exactly as typed, on the same terms as
      *                        {@see confirmEnrolment()}.
      */
-    public function verify(string $code): bool;
+    public function verify(#[SensitiveParameter] string $code): bool;
 }

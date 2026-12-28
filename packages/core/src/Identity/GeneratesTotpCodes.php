@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Identity;
 
+use SensitiveParameter;
+
 /**
  * The time-based code generator, as the sign-in path sees it (Phase 2
  * deliverable 5, decision 0020, task T12).
@@ -64,7 +66,7 @@ interface GeneratesTotpCodes
      * @param  string  $secret  Base32, no padding. Anything off that alphabet is
      *                          refused rather than decoded to something.
      */
-    public function codeFor(string $secret, int $step): string;
+    public function codeFor(#[SensitiveParameter] string $secret, int $step): string;
 
     /**
      * The `otpauth://` provisioning URI for an authenticator app.
@@ -73,5 +75,9 @@ interface GeneratesTotpCodes
      * AGENTS.md rule 11 bans personal data in URLs, and this is a URL even when
      * it is only ever shown as text.
      */
-    public function provisioningUri(string $secret, string $label, string $issuer): string;
+    public function provisioningUri(
+        #[SensitiveParameter] string $secret,
+        string $label,
+        string $issuer,
+    ): string;
 }

@@ -72,7 +72,8 @@
             data-refusal="{{ $refusal }}"
             data-browser-failure="{{ $browserFailure }}"
             data-retry="{{ $retry }}"
-            data-unsupported="{{ $unsupported }}">
+            data-unsupported="{{ $unsupported }}"
+            data-wait="{{ $wait }}">
         Continue
     </button>
 

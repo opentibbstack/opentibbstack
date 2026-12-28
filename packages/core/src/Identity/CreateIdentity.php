@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Enums\AccountType;
 use OpenTibbStack\Core\Models\Landlord\Identity;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -173,7 +174,7 @@ final class CreateIdentity
      *
      * @throws IdentityCreationRefused when no identity was created.
      */
-    public function create(string $address, AccountType $type): Identity
+    public function create(#[SensitiveParameter] string $address, AccountType $type): Identity
     {
         try {
             return $this->landlord()->transaction(function () use ($address, $type): Identity {
@@ -219,8 +220,11 @@ final class CreateIdentity
      * nothing is reported to the log: see the class docblock for why the
      * driver's own message is the secret on this table.
      */
-    private function refuse(QueryException $exception, string $address, AccountType $type): IdentityCreationRefused
-    {
+    private function refuse(
+        QueryException $exception,
+        #[SensitiveParameter] string $address,
+        AccountType $type,
+    ): IdentityCreationRefused {
         $refusal = DriverDiagnosis::errorNumber($exception) === self::DUPLICATE_KEY
             // The row is looked up *after* the index has refused the insert, so
             // the operator is told which identity they collided with. Null is
@@ -270,7 +274,7 @@ final class CreateIdentity
      * here needs the row, and a model would carry the address into memory for no
      * reason.
      */
-    private function existingId(string $address): ?int
+    private function existingId(#[SensitiveParameter] string $address): ?int
     {
         // Called statically rather than on a builder: `forEmail` is a model
         // scope, and reaching it through `query()` is a dynamic call to a static

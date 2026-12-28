@@ -18,8 +18,10 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Cookie\QueueingFactory as CookieJar;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Contracts\Redis\Factory as RedisFactory;
 use Illuminate\Contracts\Session\Session;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\ConnectionEstablished;
@@ -71,7 +73,9 @@ use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\StatementGuard;
 use OpenTibbStack\Core\Database\StatementPolicy;
 use OpenTibbStack\Core\Database\StatementRule;
+use OpenTibbStack\Core\Encryption\AddressPseudonym;
 use OpenTibbStack\Core\Encryption\Totp;
+use OpenTibbStack\Core\Identity\AttemptCounter;
 use OpenTibbStack\Core\Identity\CredentialVersion;
 use OpenTibbStack\Core\Identity\DummyCredential;
 use OpenTibbStack\Core\Identity\EnforceSessionLifetime;
@@ -81,6 +85,9 @@ use OpenTibbStack\Core\Identity\HandoffAdmission;
 use OpenTibbStack\Core\Identity\HandoffLifetime;
 use OpenTibbStack\Core\Identity\HandoffSession;
 use OpenTibbStack\Core\Identity\HandoffTokens;
+use OpenTibbStack\Core\Identity\KnownBrowsers;
+use OpenTibbStack\Core\Identity\LoginGuard;
+use OpenTibbStack\Core\Identity\LoginLimits;
 use OpenTibbStack\Core\Identity\MaySignIn;
 use OpenTibbStack\Core\Identity\PasskeyAssertion;
 use OpenTibbStack\Core\Identity\PasskeyCeremonies;
@@ -110,6 +117,7 @@ use OpenTibbStack\Core\Tenancy\CentralDomain;
 use OpenTibbStack\Core\Tenancy\CentralHosts;
 use OpenTibbStack\Core\Tenancy\HandoffHosts;
 use OpenTibbStack\Core\Tenancy\NeutralNotFound;
+use OpenTibbStack\Core\Tenancy\RedisRequirements;
 use OpenTibbStack\Core\Tenancy\TenancyServiceProvider;
 use Spatie\Multitenancy\Contracts\IsTenant;
 use Symfony\Component\Routing\Exception\RouteNotFoundException;
@@ -302,12 +310,16 @@ final class CoreServiceProvider extends ServiceProvider
      */
     private function registerCredentials(): void
     {
+        $this->registerLoginProtection();
+
         $this->app->singleton(
             SetIdentityPassword::class,
             static fn (Application $app): SetIdentityPassword => new SetIdentityPassword(
                 $app->make(WritesAudit::class),
                 $app->make(DatabaseManager::class),
                 $app->make(HashManager::class),
+                $app->make(LoginGuard::class),
+                $app->make(KnownBrowsers::class),
             ),
         );
 
@@ -395,6 +407,8 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(PendingSecondFactor::class),
                 $app->make(MaySignIn::class),
                 $app->make(SignInSession::class),
+                $app->make(LoginGuard::class),
+                $app->make(KnownBrowsers::class),
             ),
         );
 
@@ -409,6 +423,74 @@ final class CoreServiceProvider extends ServiceProvider
         $this->registerSecondFactor();
 
         $this->registerSignIn();
+    }
+
+    /**
+     * Login protection (Phase 2 deliverable 14, decision 0027, task T18).
+     *
+     * Registered before everything in {@see registerCredentials()} that asks it a
+     * question, which is every sign-in surface there is.
+     *
+     * Three things are resolved here rather than by a caller, because a caller
+     * that could choose them could get them wrong (AGENTS.md rule 17): the clock,
+     * the request a cookie is read from, and whether cookies may be marked
+     * secure. The request arrives as a closure and is resolved per call, so one
+     * singleton serves every request in a long-running worker — the shape
+     * {@see registerAuditLog()} uses for the IP address.
+     */
+    private function registerLoginProtection(): void
+    {
+        $this->app->singleton(
+            AddressPseudonym::class,
+            static fn (Application $app): AddressPseudonym => new AddressPseudonym(
+                $app->make(ConfigRepository::class),
+            ),
+        );
+
+        $this->app->singleton(
+            LoginLimits::class,
+            static fn (Application $app): LoginLimits => new LoginLimits(
+                $app->make(ConfigRepository::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AttemptCounter::class,
+            static fn (Application $app): AttemptCounter => new AttemptCounter(
+                $app->make(RedisFactory::class),
+                $app->make(ConfigRepository::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
+
+        $this->app->singleton(
+            KnownBrowsers::class,
+            static fn (Application $app): KnownBrowsers => new KnownBrowsers(
+                $app->make(DatabaseManager::class),
+                $app->make(CookieJar::class),
+                static fn (): Request => $app->make(Request::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+                // The same two environments `Tenancy\RedisRequirements` relaxes,
+                // and for its reason: there is no TLS on a developer machine to
+                // mark a cookie for, and a secure cookie there is a cookie the
+                // browser never sends back.
+                static fn (): bool => ! in_array(
+                    $app->environment(),
+                    RedisRequirements::RELAXED_ENVIRONMENTS,
+                    true,
+                ),
+            ),
+        );
+
+        $this->app->singleton(
+            LoginGuard::class,
+            static fn (Application $app): LoginGuard => new LoginGuard(
+                $app->make(WritesAudit::class),
+                $app->make(AttemptCounter::class),
+                $app->make(LoginLimits::class),
+                $app->make(AddressPseudonym::class),
+            ),
+        );
     }
 
     /**
@@ -461,6 +543,7 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),
                 $app->make(CredentialVersion::class),
+                $app->make(LoginGuard::class),
                 static fn (): int => CarbonImmutable::now()->getTimestamp(),
                 static function () use ($app): string {
                     // What an authenticator app shows this platform as. The
@@ -507,6 +590,7 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),
                 $app->make(CredentialVersion::class),
+                $app->make(LoginGuard::class),
                 static fn (): int => CarbonImmutable::now()->getTimestamp(),
             ),
         );
@@ -524,6 +608,8 @@ final class CoreServiceProvider extends ServiceProvider
             static fn (Application $app): ResetIdentityFactors => new ResetIdentityFactors(
                 $app->make(WritesAudit::class),
                 $app->make(DatabaseManager::class),
+                $app->make(LoginGuard::class),
+                $app->make(KnownBrowsers::class),
                 static fn (): int => CarbonImmutable::now()->getTimestamp(),
             ),
         );
@@ -573,6 +659,7 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),
                 $app->make(CredentialVersion::class),
+                $app->make(LoginGuard::class),
                 static fn (): int => CarbonImmutable::now()->getTimestamp(),
             ),
         );
@@ -645,6 +732,8 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(HandoffTokens::class),
                 $app->make(SessionLifetime::class),
                 $app->make(RecentFactor::class),
+                $app->make(LoginGuard::class),
+                $app->make(KnownBrowsers::class),
             ),
         );
 
@@ -691,6 +780,7 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(PasskeyAssertion::class),
                 $app->make(PasskeyCeremonies::class),
                 $app->make(SecondFactorLanding::class),
+                $app->make(LoginGuard::class),
                 static fn (): int => CarbonImmutable::now()->getTimestamp(),
             ),
         );
@@ -810,6 +900,7 @@ final class CoreServiceProvider extends ServiceProvider
                     $app->make(ConfigRepository::class)->get(CentralDomain::CONFIG_KEY),
                 ),
                 $app->make(SessionLifetime::class),
+                $app->make(LoginGuard::class),
                 static fn (): IsTenant => $app->make(IsTenant::class),
             ),
         );

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\ClearsLoginLimits;
 use Tests\TestCase;
 
 /*
@@ -19,6 +20,34 @@ use Tests\TestCase;
 pest()->extend(TestCase::class)
  // ->use(RefreshDatabase::class)
     ->in('Feature');
+
+/*
+|--------------------------------------------------------------------------
+| Login protection litter (Phase 2 task T18)
+|--------------------------------------------------------------------------
+|
+| The sign-in wait ladders live in Redis and outlive a test by a day, while
+| RefreshDatabase and RollsBackLandlordRows restart identity ids at 1. So two
+| tests that both sign in as "identity 1" share a ladder, and the second one
+| would fail for a reason that has nothing to do with what it is testing — and
+| so would the first test of a second `composer check` in a row.
+|
+| Clearing before each identity test is the same kind of litter removal
+| Tests\Support\ClearsMigrationLocks does for the migration lock, with the same
+| three limits: only keys under the counters' own prefix, only in the testing
+| environment, and only when the Redis client prefix is the suite's own. No
+| assertion anywhere is changed by it.
+|
+| It is declared here rather than in thirty test files so that a test added
+| later is covered by the rule rather than by somebody remembering it.
+|
+*/
+
+uses(ClearsLoginLimits::class)->in('Feature/Identity');
+
+beforeEach(function (): void {
+    $this->clearLoginLimits();
+})->in('Feature/Identity');
 
 /*
 |--------------------------------------------------------------------------

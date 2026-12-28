@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Identity;
 
+use SensitiveParameter;
+
 /**
  * The one normalisation an identity's email address passes through
  * (decision 0017, Phase 2 deliverable 1).
@@ -78,7 +80,7 @@ final class EmailAddress
      * unchanged, which is what lets the Phase 3 backfill hash stored values and
      * the login path hash typed ones and get the same answer.
      */
-    public static function normalise(string $email): string
+    public static function normalise(#[SensitiveParameter] string $email): string
     {
         return mb_strtolower(trim($email), 'UTF-8');
     }

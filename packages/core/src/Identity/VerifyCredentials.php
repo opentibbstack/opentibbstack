@@ -16,6 +16,7 @@ use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Models\Landlord\Identity;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -51,6 +52,27 @@ use Throwable;
  * an address — **still pays the dummy hash**, because otherwise "that was not
  * even an address" is distinguishable by timing from "no account holds it".
  *
+ * ## Every attempt is charged, and a sixth one waits
+ *
+ * From task T18 the attempt is charged against a wait ladder before the
+ * comparison, through {@see LoginGuard}. Three things about that are load
+ * bearing:
+ *
+ *  - the ladder is keyed by `Encryption\AddressPseudonym`, so an address that
+ *    holds no account is charged exactly as one that does. There is one code
+ *    path, and it is asked before any row is read;
+ *  - the charge happens whether the password turns out to be right or wrong, and
+ *    there is no refund. Only a **completed** sign-in clears the ladder, and only
+ *    the ladder it went through. Without that, somebody holding a password could
+ *    write `identity.password_verified` rows without limit by never pressing
+ *    Continue;
+ *  - a browser that has completed a sign-in for this account before is charged
+ *    against a ladder of its own ({@see KnownBrowsers}), so a stranger filling the
+ *    shared ladder cannot keep the owner's own machine out.
+ *
+ * A wait in force throws {@see LoginThrottled} before the hash, so a refused
+ * attempt costs nothing and changes nothing.
+ *
  * ## A stored value that is not a hash
  *
  * `identities.password` is a plain column with no check constraint, so a hand
@@ -74,14 +96,15 @@ use Throwable;
  *
  * `identity.password_verified` on success; the sign-out entry belongs to
  * {@see SignInSession} from task T14, with the rest of sign-out.
- * **A refused attempt writes nothing**, which is a deliberate
+ * **A refused attempt still writes nothing of its own**, which is a deliberate
  * omission and not an oversight: decision 0007 does not require auditing a
  * refusal and `AGENTS.md` rule 18 lists a login rather than a refused one, while
- * an unauthenticated POST that appends to an append-only table — with no rate
- * limit until task T18, and no way to prune the table by design — is an
- * unbounded growth path reachable by anyone who can reach this host. The
- * failed-attempt record belongs with the rate limit and the lockout counter that
- * make it bounded, which is task T18.
+ * an unauthenticated POST that appends to an append-only table — with no way to
+ * prune it by design — is an unbounded growth path reachable by anyone who can
+ * reach this host. Task T18 wrote the bounded record it owed, and the bound is
+ * the shape rather than a limit applied afterwards: {@see LoginGuard} writes one
+ * entry when a wait **starts or grows**, never one per attempt, and none at all
+ * for an address that holds no account.
  *
  * No address reaches an entry, in any column, encrypted or plain: `subject_id`
  * is the row id and `tenant_id` is null, because an identity belongs to the
@@ -126,6 +149,8 @@ final class VerifyCredentials implements VerifiesCredentials
         private readonly PendingSecondFactor $pending,
         private readonly MaySignIn $maySignIn,
         private readonly SignInSession $session,
+        private readonly LoginGuard $guard,
+        private readonly KnownBrowsers $browsers,
     ) {}
 
     /**
@@ -133,10 +158,42 @@ final class VerifyCredentials implements VerifiesCredentials
      *
      * @throws SignInUnavailable when the sign-in could not be audited, in which
      *                           case nothing was stored.
+     * @throws LoginThrottled when a wait is in force, in which case nothing was
+     *                        read, nothing was compared and nothing was charged.
+     * @throws LoginLimitUnavailable when the attempt could not be counted, which
+     *                               fails closed as a 503.
      */
-    public function verify(string $email, string $password): bool
-    {
-        $identity = $this->identityFor($email);
+    public function verify(
+        #[SensitiveParameter] string $email,
+        #[SensitiveParameter] string $password,
+    ): bool {
+        $input = EmailAddressInput::of($email);
+
+        // The handle this attempt is charged against, derived **before** anything
+        // is read from the database. An address that holds no account has no
+        // identity id to be keyed by and must still be keyed, or a wait would
+        // apply to real accounts and not to guesses — which is the difference a
+        // stranger would read off the response. A refused address shares one fixed
+        // handle; see `LoginGuard::pseudonymFor()`.
+        $pseudonym = $this->guard->pseudonymFor($input->isAcceptable() ? $input->address : null);
+
+        $identity = $input->isAcceptable() ? $this->identityFor($input->address) : null;
+
+        // Charged before the comparison and never refunded (decision 0027): a
+        // correct password that never finishes is still an attempt, and without
+        // charging it somebody holding a password could write
+        // `identity.password_verified` rows without limit. Only a completed
+        // sign-in clears the ladder, and only the one it went through.
+        //
+        // Two indexed `SELECT`s happen before this and that is deliberate: the
+        // rule is that a refused attempt reaches no bcrypt comparison, no HMAC
+        // over a shared secret, no signature check and no row lock, and a
+        // primary-key or unique-index read is none of those.
+        $ladder = $this->guard->chargePassword(
+            $pseudonym,
+            $identity?->id,
+            $identity instanceof Identity ? $this->browsers->ladderHandleFor($identity->id) : null,
+        );
 
         $stored = $this->usableHash($identity);
 
@@ -155,7 +212,11 @@ final class VerifyCredentials implements VerifiesCredentials
 
         $this->audited($identity);
 
-        $this->pending->begin($identity);
+        // The ladder travels with the pending state, so that pressing Continue
+        // clears the one this sign-in was charged against and no other: a browser
+        // with its own allowance must not clear the shared ladder, and the shared
+        // one must not clear a browser's.
+        $this->pending->begin($identity, $ladder);
 
         return true;
     }
@@ -191,20 +252,17 @@ final class VerifyCredentials implements VerifiesCredentials
     /**
      * The identity that holds this address, or null.
      *
-     * The address is folded by the one normalisation (decision 0017) and a
-     * refused one never reaches the database: `forEmail` would otherwise look up
-     * whatever was typed. Null covers every cause, because the caller does the
-     * same thing with all of them.
+     * The address arrives already folded by the one normalisation (decision
+     * 0017), and a refused one never reaches here at all: `forEmail` would
+     * otherwise look up whatever was typed. Null covers every cause, because the
+     * caller does the same thing with all of them.
+     *
+     * @param  string  $address  A folded, accepted address from
+     *                           {@see EmailAddressInput}.
      */
-    private function identityFor(string $email): ?Identity
+    private function identityFor(#[SensitiveParameter] string $address): ?Identity
     {
-        $input = EmailAddressInput::of($email);
-
-        if (! $input->isAcceptable()) {
-            return null;
-        }
-
-        $identity = Identity::forEmail($input->address)->first();
+        $identity = Identity::forEmail($address)->first();
 
         return $identity instanceof Identity ? $identity : null;
     }

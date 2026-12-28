@@ -110,7 +110,8 @@
                 data-refusal="{{ $passkeyRefusal }}"
                 data-browser-failure="{{ $browserFailure }}"
                 data-retry="{{ $retry }}"
-                data-unsupported="{{ $unsupported }}">
+                data-unsupported="{{ $unsupported }}"
+                data-wait="{{ $wait }}">
             Confirm
         </button>
     @endif

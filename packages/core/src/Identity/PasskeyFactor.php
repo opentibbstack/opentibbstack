@@ -88,9 +88,10 @@ final class PasskeyFactor extends Model
      *
      * Ten is generous for a real person — a phone, a laptop and two hardware
      * keys is four — and it is a ceiling rather than a target. It exists because
-     * enrolment is reachable from a session that is unthrottled until task T18,
-     * and rows that can be written without limit are a growth path with no
-     * ceiling. A service constant and not a schema constraint, so task T14 or an
+     * rows that can be written without limit are a growth path with no ceiling.
+     * Task T18 added a wait ladder in front of confirming an enrolment, which
+     * slows that path down without bounding it, so this cap is still the thing
+     * that bounds it. A service constant and not a schema constraint, so task T14 or an
      * admin screen can revisit it without a migration.
      */
     public const int MAXIMUM_PER_IDENTITY = 10;

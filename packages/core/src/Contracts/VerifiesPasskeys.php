@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Contracts;
 
+use SensitiveParameter;
+
 /**
  * Enrols and checks a passkey for the session that is waiting for a second
  * factor (Phase 2 deliverable 5, decision 0021, task T13).
@@ -106,7 +108,7 @@ interface VerifiesPasskeys
      *                         personal data from here on (decision 0021
      *                         section 4).
      */
-    public function confirmEnrolment(string $response, string $label): bool;
+    public function confirmEnrolment(#[SensitiveParameter] string $response, string $label): bool;
 
     /**
      * Begin an assertion ceremony, and return the request options as JSON, or
@@ -128,5 +130,5 @@ interface VerifiesPasskeys
      *                            the same terms as
      *                            {@see confirmEnrolment()}.
      */
-    public function verify(string $response): bool;
+    public function verify(#[SensitiveParameter] string $response): bool;
 }

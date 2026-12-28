@@ -17,6 +17,114 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **Login protection: wait ladders, a shared second-factor counter and a bounded refused-attempt
+  record** (task P2-T18, PR A1, deliverable 14, decision 0027). Eight `MASTERPLAN.md` open items said
+  that every sign-in surface in Phase 2 was unthrottled and that nothing from the phase is released
+  before this task. This is the first of three pull requests and it closes the throttling half.
+
+  **Charge before work.** Every attempt is charged in one atomic Redis script that refuses while a
+  wait is in force and otherwise counts the attempt, starts the wait it causes, and allows it. A
+  counter read and then incremented lets any number of parallel requests read a count below the limit
+  before any of them increments it; there is no gap here, and
+  `tests/Feature/Identity/LoginLimitRaceTest.php` measures that twenty attempts made before any of
+  them finishes allow exactly six at the password stage and four at the second-factor stage. A
+  refused attempt reaches no bcrypt comparison, no HMAC over a shared secret, no signature check and
+  no row lock, and is not counted. Laravel's `RateLimiter::hit()` is three round trips with that gap
+  in it, and `RedisStore::increment()` sets no expiry, so neither is used.
+
+  **Two ladders and one shared counter.** The password ladder gives five free attempts per account
+  (`OTS_LOGIN_PASSWORD_FREE_ATTEMPTS`, 3 to 10) and the second-factor ladder three
+  (`OTS_LOGIN_FACTOR_FREE_ATTEMPTS`, 1 to 10), then waits of 60, 120, 240, 480 and 900 seconds,
+  staying at 900. Both are refused at boot rather than clamped, in `SessionDeadlines`' shape. The
+  second-factor counter is **one key per account**, shared by `POST /sign-in/totp`,
+  `/sign-in/passkey`, `/sign-in/recovery`, `/re-authenticate` and `/re-authenticate/passkey`, which
+  is what `MASTERPLAN.md`'s task T17 row asked for: signing out to reach the code screen buys no
+  second set of guesses. Confirming an **enrolment** is charged against a ladder of its own, because
+  somebody enrolling an authenticator whose phone clock is wrong is not an attacker.
+
+  **Every attempt is charged, including a correct password, with no refund.** Only a completed
+  sign-in clears a password ladder, and only the ladder that sign-in went through — remembered on
+  the server in `ots.pending_ladder`. Without that, somebody holding a password could write
+  `identity.password_verified` rows without limit by never pressing Continue. A correct password
+  clears nothing on the second-factor counter either, which closes the replace-the-pending-session
+  bypass `MASTERPLAN.md`'s task T12 row describes.
+
+  **An unknown address waits exactly as a known one does**, or the difference is readable off one
+  response. Every address is keyed by a keyed derivation — `Encryption\AddressPseudonym`,
+  HMAC-SHA-256 under `OTS_PSEUDONYM_KEY` with a purpose label in the message, accepting **proposal
+  0007**, which Max accepted on 2026-12-28. An address in a cache key is `AGENTS.md` rule 11 and an
+  unkeyed digest of one is the same thing in practice, because addresses are guessable. It is the
+  second class in `OpenTibbStack\Core\Encryption`; `phpstan-disallowed.neon` is untouched, because
+  that directory is already `hash_hmac`'s one `allowIn` entry, and the isolation registry's witness
+  for the per-tenant key surface now names both files. Every value `EmailAddressInput` refuses shares
+  one fixed handle.
+
+  **A browser that has completed a sign-in keeps its own allowance** (`identity_known_browser`,
+  cookie `ots_known_browser`), so somebody who knows only an address cannot keep its owner's usual
+  machine out. One handle may carry rows for several identities, because a practice computer is
+  shared, and the ladder is chosen by the pair. At most ten rows per account, ninety days enforced
+  on the server from `last_seen_at`, and the **row id** rather than the handle reaches Redis. It buys
+  a separate ladder and nothing else. `ots:set-identity-password` and `ots:reset-identity-factors`
+  now delete an account's rows and clear its ladders, after their own transaction commits.
+
+  **Three ceilings cap work rather than guesses** and never audit: `GET /sign-in/totp/enrol` 30 per
+  account per 10 minutes, `POST /sign-in/recovery-codes` 5, `GET /handoff/issue` 20. **Three
+  surfaces have no limit at all**: both sign-out routes, because a limit must never stop somebody
+  ending their own session, and `POST /sign-in/continue`, because an attacker filling a counter must
+  not stop the owner who has just passed a factor. The handoff **exchange** leg is deliberately
+  unlimited too — it burns the browser handle on its first attempt whatever the answer, and a
+  per-practice ceiling there would let one stranger block a whole practice.
+
+  **The record is bounded by its shape.** `identity.sign_in_throttled` is written when a wait starts
+  or grows — never one per attempt — with `stage` and `wait` and nothing else, and **nothing at all**
+  for an address that holds no account. Ceilings write nothing. A failed audit write does not change
+  the answer, because the wait is already in force and answering differently would say whether the
+  account exists.
+
+  **A wait answers 429** with one sentence saying how long, in whole minutes rounded up and in the
+  singular at one, identically for a known, an unknown and a malformed address — asserted on status,
+  body bytes, header and hash count. `Retry-After` carries the seconds. A client that asked for JSON
+  gets the sentence and one flag, `"wait": true`; `public/js/passkey.js` reads that flag and renders a
+  sentence of its page's own from a `data-wait` attribute, never anything from a response body, and
+  leaves the button alone because the ladder is charged **before** the challenge is consumed, so a
+  refused ceremony spends nothing.
+
+  **No address, readable or digested, reaches a Redis key, a log line or an audit row**: login
+  protection writes composed sentences naming a class or a setting rather than calling `report()`,
+  because Laravel's formatter writes an exception's stack trace and a trace taken underneath
+  `VerifyCredentials::verify()` carries the typed address as an argument.
+
+  **And nothing a credential touches reaches a stack trace at all.** PHP writes the arguments of every
+  frame into a trace, truncated at fifteen characters, unless `zend.exception_ignore_args` is on — and
+  that is on in the shipped production `php.ini` and in nothing else, so with it off one reported
+  exception from below `VerifiesCredentials::verify()` would write the typed address and the first
+  fifteen characters of the password into the log. Every parameter that carries a password, a code, a
+  token, a secret or an address now carries `#[SensitiveParameter]`, on the **published contracts** as
+  well as the implementations so that an implementer sees the rule — which changes no signature.
+  `tests/Architecture/SensitiveParameterTest.php` walks the two source trees by reflection and fails
+  the check command on a missing one, with two probes and an exception list that is currently empty;
+  `tests/Feature/Identity/SignInTraceTest.php` turns the setting off, fails the audit write during a
+  sign-in with a correct password, and reads the log.
+
+  **The two operator commands cannot fail after their own commit.** Clearing the ladders and forgetting
+  the remembered browsers happens after the transaction, because Redis is not in it, and with no
+  derivation key the shared password ladder is the one thing skipped — with one line naming the setting
+  and saying the command succeeded. The address they read is now read inside the same `try`, so an
+  unreachable database there is diagnosed like any other rather than throwing a driver exception with
+  the connection details in its message.
+
+  **It fails closed.** An unreachable Redis, and a missing or malformed derivation key, each answer
+  503 on every sign-in surface and sign nobody in; the key refuses the boot outside `local` and
+  `testing`. The counters live on the Redis **connection** and never on a cache store, because
+  `SwitchTenantCache` moves the default store's prefix with the current tenant and this counter has
+  to be one counter wherever it is asked.
+
+  **Migration:** `2026_12_29_001200_create_identity_known_browser_table` (landlord), created empty.
+
+  **Not in this release, and nothing promises otherwise:** the account lock, the unlock command and
+  the notices (PR B); password rules (PR C); the per-IP layer, which cannot be deployed until trusted
+  proxies are configured (A2).
+
 - **A QR code on the authenticator setup page** (task P2-T12a). The follow-up decision 0020
   section 2 left to a separate approval under `AGENTS.md` rule 4: an image needs a library.
   `bacon/bacon-qr-code` ^3.1 (v3.1.1, BSD-2-Clause) and its one dependency `dasprid/enum`

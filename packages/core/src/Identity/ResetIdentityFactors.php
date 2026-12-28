@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Models\Landlord\Identity;
+use SensitiveParameter;
 
 /**
  * Takes one account's second factors away (Phase 2 deliverable 5, decision 0023
@@ -116,6 +117,8 @@ final class ResetIdentityFactors
     public function __construct(
         private readonly WritesAudit $audit,
         private readonly DatabaseManager $databaseManager,
+        private readonly LoginGuard $guard,
+        private readonly KnownBrowsers $browsers,
         private readonly Closure $now,
     ) {}
 
@@ -159,7 +162,14 @@ final class ResetIdentityFactors
     public function reset(int $identityId, string $reason): array
     {
         try {
-            return $this->landlord()->transaction(function () use ($identityId, $reason): array {
+            // Read before the transaction and cleared after it: see `cleared()`.
+            // Inside the try, so a database that cannot be reached here is
+            // diagnosed exactly as one that cannot be reached by the transaction
+            // below, rather than throwing a driver exception out of this method
+            // with the connection details in its message (AGENTS.md rule 12).
+            $address = $this->landlord()->table(Identity::TABLE)->where('id', $identityId)->value('email');
+
+            $counts = $this->landlord()->transaction(function () use ($identityId, $reason): array {
                 // The identity row first, and under a lock: see the class
                 // docblock. `value()` rather than `first()`, because nothing here
                 // needs the row — only that it is there and that it is held.
@@ -208,6 +218,46 @@ final class ResetIdentityFactors
             // that message is the secret on this table.
             throw IdentityFactorsResetRefused::writeFailed($identityId, DriverDiagnosis::of($exception));
         }
+
+        $this->cleared($identityId, is_string($address) ? $address : null);
+
+        return $counts;
+    }
+
+    /**
+     * Forget this account's wait ladders and its remembered browsers (task T18,
+     * decision 0027).
+     *
+     * **After the transaction has committed**, because Redis is not in it: a clear
+     * inside the transaction would be a clear nothing could undo if the deletes
+     * then rolled back.
+     *
+     * Why it happens at all: this command hands the account back to the person who
+     * owns it, with no password at all, and a wait left standing would be a wait on
+     * a credential that no longer exists. The remembered browsers go with it, which
+     * matters more here than for a password change — the reason an operator runs
+     * this is usually that somebody has lost the device, and a machine remembered
+     * under the old factors proves nothing about who holds the new ones.
+     *
+     * The address is read from the identity row, which holds it plain through
+     * Phase 2 (decision 0017), and goes no further than the derivation: no address
+     * reaches a key, a log line or an audit row.
+     *
+     * **It cannot throw.** The factors are gone, the password is gone and the
+     * audited entry saying so is committed, so a throw here would print a failure
+     * for work that succeeded and send the operator to run the command again on an
+     * account that no longer has anything to reset.
+     * {@see LoginGuard::clearAfterOperatorChange()} holds that rule: a missing
+     * derivation key skips the shared ladder and nothing else, with one line
+     * naming the setting.
+     */
+    private function cleared(int $identityId, #[SensitiveParameter] ?string $address): void
+    {
+        $this->guard->clearAfterOperatorChange(
+            $identityId,
+            $address,
+            $this->browsers->forget($identityId),
+        );
     }
 
     private function landlord(): Connection

@@ -91,9 +91,10 @@ use Throwable;
  * `ots:migrate-landlord` alone and `TolerantAuditWriteAllowlistTest` fails if a
  * second caller appears.
  *
- * **A refused code writes nothing**, which is a deliberate omission and not an
- * oversight — the reasoning tasks T9, T12 and T13 each give, and task T18 owns the
- * bounded failed-attempt record.
+ * **A refused code writes nothing of its own**, which is a deliberate omission and
+ * not an oversight — the reasoning tasks T9, T12 and T13 each give. Task T18 wrote
+ * the bounded record it owed: one entry when a wait starts or grows
+ * ({@see LoginGuard}), never one per attempt.
  *
  * No code, selector, verifier or address reaches an entry, in any column.
  * `subject_id` is the identity's row id and `tenant_id` is null, because an
@@ -154,6 +155,7 @@ final class RecoveryCodes implements VerifiesRecoveryCodes
         private readonly PendingSecondFactor $pending,
         private readonly SecondFactorEnrolment $enrolment,
         private readonly CredentialVersion $version,
+        private readonly LoginGuard $guard,
         private readonly Closure $now,
     ) {}
 
@@ -198,6 +200,14 @@ final class RecoveryCodes implements VerifiesRecoveryCodes
     {
         $identityId = $this->pending->activeIdentityId();
 
+        if ($identityId !== null) {
+            // Charged before the one bcrypt comparison (task T18, decision 0027),
+            // against the same second-factor counter the authenticator and the
+            // passkey use: a code is a credential this account already holds, and
+            // one counter covers all five surfaces that check one.
+            $this->guard->chargeFactor($identityId);
+        }
+
         $submitted = RecoveryCode::submitted($code);
 
         // One SELECT on every path that reaches this far. `null` here is the same
@@ -220,7 +230,19 @@ final class RecoveryCodes implements VerifiesRecoveryCodes
             return false;
         }
 
-        return $this->spend($row, $identityId);
+        $spent = $this->spend($row, $identityId);
+
+        if ($spent) {
+            // A spent code clears the shared counter, even though decision 0026
+            // section 13 refuses a code as a *recent factor*. The two questions
+            // differ: recency asks whether somebody proved presence with a strong
+            // factor, and this asks whether a credential was presented correctly
+            // at all. Sixteen hashed Base32 characters, single use, is not
+            // guessing.
+            $this->guard->clearFactor($identityId);
+        }
+
+        return $spent;
     }
 
     /**
@@ -246,6 +268,16 @@ final class RecoveryCodes implements VerifiesRecoveryCodes
         if ($this->pending->secondFactorVerifiedAt() === null) {
             return null;
         }
+
+        // A ceiling and not a ladder (task T18, decision 0027): a set is ten
+        // bcrypt hashes, measured at 1.84 s at the shipped rounds, and nothing
+        // here is being guessed. Five sets in ten minutes is more than anybody
+        // needs and far less than a lever. Counted before the hashing begins.
+        $this->guard->ceiling(
+            AttemptCounter::CEILING_RECOVERY_CODES_NAME,
+            $identityId,
+            AttemptCounter::CEILING_RECOVERY_CODES,
+        );
 
         $codes = [];
         $rows = [];
@@ -279,8 +311,11 @@ final class RecoveryCodes implements VerifiesRecoveryCodes
      *
      * @throws SignInUnavailable
      */
-    private function written(int $identityId, array $codes, array $rows): ?array
-    {
+    private function written(
+        int $identityId,
+        #[SensitiveParameter] array $codes,
+        #[SensitiveParameter] array $rows,
+    ): ?array {
         try {
             return $this->landlord()->transaction(function () use ($identityId, $codes, $rows): ?array {
                 // The identity row first, before any code row is read or written

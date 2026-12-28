@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Contracts;
 
+use SensitiveParameter;
+
 /**
  * Creates and checks the recovery codes of the session that is signing in
  * (Phase 2 deliverable 5, decision 0023, task T14).
@@ -76,7 +78,7 @@ interface VerifiesRecoveryCodes
      *                        refused at the same cost as a wrong code. Never
      *                        logged, never put in a message, never audited.
      */
-    public function verify(string $code): bool;
+    public function verify(#[SensitiveParameter] string $code): bool;
 
     /**
      * Create a fresh set of codes, replacing any this account holds, or null when

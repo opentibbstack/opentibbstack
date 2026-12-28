@@ -63,8 +63,9 @@ use Throwable;
  * {@see SecondFactorEnrolment::permits()} answers decision 0021 section 6: a
  * factor may be added only by an account that has none, or by a session that has
  * already passed one. The ten-passkey cap
- * ({@see PasskeyFactor::MAXIMUM_PER_IDENTITY}) is enforced here too, because
- * enrolment is reachable from a session that is unthrottled until task T18.
+ * ({@see PasskeyFactor::MAXIMUM_PER_IDENTITY}) is enforced here too, because the
+ * wait ladder task T18 put in front of an enrolment slows that path down without
+ * bounding it.
  *
  * ## What is audited
  *
@@ -79,9 +80,11 @@ use Throwable;
  * It is bounded in a way a wrong code is not: reaching it needs a valid signature
  * over a live single-use challenge, which needs the credential's private key.
  *
- * **Every other refused ceremony writes nothing**, which is a deliberate
- * omission and not an oversight — the reasoning task T9 and task T12 give, and
- * task T18 owns the bounded failed-attempt record.
+ * **Every other refused ceremony writes nothing**, which is a deliberate omission
+ * and not an oversight — the reasoning task T9 and task T12 give. Task T18 wrote
+ * the bounded record it owed: one entry when a wait starts or grows
+ * ({@see LoginGuard}), never one per attempt, and none at all for an address that
+ * holds no account.
  *
  * No credential id, public key, label, challenge or raw response reaches an entry
  * in any column. `subject_id` is the identity's row id and `tenant_id` is null,
@@ -169,6 +172,7 @@ final class VerifyPasskey implements VerifiesPasskeys
         private readonly PendingSecondFactor $pending,
         private readonly SecondFactorEnrolment $enrolment,
         private readonly CredentialVersion $version,
+        private readonly LoginGuard $guard,
         private readonly Closure $now,
     ) {}
 
@@ -214,6 +218,20 @@ final class VerifyPasskey implements VerifiesPasskeys
     {
         $identityId = $this->pending->activeIdentityId();
 
+        // Charged **before** the challenge is consumed (task T18, decision 0027): a
+        // request refused by a wait must change nothing at all, and taking the
+        // challenge would have spent it — the page's options would be dead and the
+        // person would be made to reload for a request the server never read. With
+        // no pending identity there is no account to charge, and the challenge is
+        // consumed below either way.
+        //
+        // It is the **enrolment** ladder and never the shared second-factor
+        // counter: a browser that cannot finish a ceremony is a browser, not an
+        // attacker.
+        if ($identityId !== null) {
+            $this->guard->chargeEnrolment($identityId);
+        }
+
         // The challenge is consumed first and unconditionally, whatever happens
         // next: a challenge left standing after a failed ceremony is a challenge
         // somebody can grind signatures against (decision 0021 section 5).
@@ -247,7 +265,13 @@ final class VerifyPasskey implements VerifiesPasskeys
             return false;
         }
 
-        return $this->store($identityId, $credential, $checkedLabel);
+        $stored = $this->store($identityId, $credential, $checkedLabel);
+
+        if ($stored) {
+            $this->guard->clearEnrolment($identityId);
+        }
+
+        return $stored;
     }
 
     public function requestOptions(): ?string
@@ -271,6 +295,14 @@ final class VerifyPasskey implements VerifiesPasskeys
     {
         $identityId = $this->pending->activeIdentityId();
 
+        // Charged before the challenge is consumed, before the signature is
+        // checked and before the `sign_count` swap takes a row lock (task T18,
+        // decision 0027), against the one second-factor counter this account has.
+        // `confirmEnrolment()` above carries the reason for the order.
+        if ($identityId !== null) {
+            $this->guard->chargeFactor($identityId);
+        }
+
         $challenge = $this->pending->takePasskeyChallenge(self::PURPOSE_GET);
 
         if ($identityId === null || $challenge === null || ! $this->assertions->acceptableBody($response)) {
@@ -293,7 +325,13 @@ final class VerifyPasskey implements VerifiesPasskeys
             return false;
         }
 
-        return $this->advance($factor, $identityId, $outcome->signCount);
+        $advanced = $this->advance($factor, $identityId, $outcome->signCount);
+
+        if ($advanced) {
+            $this->guard->clearFactor($identityId);
+        }
+
+        return $advanced;
     }
 
     /**

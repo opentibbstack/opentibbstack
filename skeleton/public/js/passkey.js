@@ -27,6 +27,11 @@
  *     the options in this page are spent: the button is relabelled and the next
  *     click reloads the page, which is issued a new challenge. It never starts a
  *     second ceremony with the old options.
+ *   - A POST met a **wait** (task T18). The server charges the account's wait
+ *     ladder before it consumes the challenge, so nothing was spent and nothing
+ *     changed: the page says so in a sentence of its own and the button keeps its
+ *     job. This is told apart from a refusal by one flag the answer carries, never
+ *     by a status code and never by anything rendered from the body.
  *
  * The options in the data block are therefore read and never written: each click
  * decodes a fresh copy, because decoding in place would leave base64url fields
@@ -165,9 +170,16 @@
      * Post a ceremony result and follow the server's answer.
      *
      * Resolves true when the answer was an acceptance and the page is leaving,
-     * false for everything else, and never rejects: the caller tells a refused
-     * POST from a browser-side failure by that answer alone, and only a POST that
-     * was attempted may render the refusal sentence.
+     * the string 'wait' when a wait is in force, false for everything else, and
+     * never rejects: the caller tells a refused POST from a browser-side failure
+     * by that answer alone, and only a POST that was attempted may render the
+     * refusal sentence.
+     *
+     * The 'wait' answer is read from one flag the server sets and **not** from the
+     * status code, and the sentence it leads to is the page's own: nothing from a
+     * response body is ever rendered. The flag is needed because a wait is not a
+     * refusal — nothing about the ceremony was wrong, and saying "that passkey was
+     * not accepted" would send somebody to look for a broken key.
      *
      * The server answers JSON on both paths, but it does not always get to: an
      * audit failure renders the HTML "temporarily unavailable" page with a 503,
@@ -202,6 +214,10 @@
                             return true;
                         }
 
+                        if (answer && answer.wait === true) {
+                            return 'wait';
+                        }
+
                         return false;
                     });
             })
@@ -222,6 +238,7 @@
         var browserFailure = button.getAttribute('data-browser-failure');
         var retry = button.getAttribute('data-retry');
         var unsupported = button.getAttribute('data-unsupported');
+        var wait = button.getAttribute('data-wait');
 
         // Set once a POST was attempted and not accepted. The challenge behind the
         // options in this page is spent by then, so the button's job changes from
@@ -267,6 +284,19 @@
                     return send(config.url, payload(config, credential));
                 })
                 .then(function (accepted) {
+                    if (accepted === 'wait') {
+                        // A wait, which is not a refusal: nothing about the
+                        // ceremony was wrong and the server read none of it. The
+                        // challenge is **not** spent — it is charged before the
+                        // challenge is consumed — so the options in this page are
+                        // still good and the button keeps its job. The sentence is
+                        // the page's own and carries no number: the page would have
+                        // to be reloaded to show one that is still true.
+                        say(wait);
+
+                        return;
+                    }
+
                     if (accepted === false) {
                         say(refusal);
                         spent = true;

@@ -20,6 +20,7 @@ use OpenTibbStack\Core\Enums\TenantState;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use OpenTibbStack\Core\Models\Landlord\IdentityTenant;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -216,7 +217,7 @@ final class AddIdentityMembership
      *
      * @throws MembershipRefused when no membership was added.
      */
-    public function addByAddress(string $address, Tenant $tenant): IdentityTenant
+    public function addByAddress(#[SensitiveParameter] string $address, Tenant $tenant): IdentityTenant
     {
         // Called statically rather than on a builder: `forEmail` is a model
         // scope, and reaching it through `query()` is a dynamic call to a static

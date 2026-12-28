@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Models\Landlord\Identity;
+use SensitiveParameter;
 
 /**
  * Gives one identity its password (Phase 2 deliverable 3, task T9).
@@ -128,6 +129,8 @@ final class SetIdentityPassword
         private readonly WritesAudit $audit,
         private readonly DatabaseManager $databaseManager,
         private readonly Hasher $hasher,
+        private readonly LoginGuard $guard,
+        private readonly KnownBrowsers $browsers,
     ) {}
 
     /**
@@ -143,7 +146,7 @@ final class SetIdentityPassword
      *
      * @throws IdentityPasswordRefused when the stored password is unchanged.
      */
-    public function set(int $identityId, string $password): Identity
+    public function set(int $identityId, #[SensitiveParameter] string $password): Identity
     {
         $checked = PasswordInput::of($password);
 
@@ -168,7 +171,19 @@ final class SetIdentityPassword
         $hash = $this->hasher->make($checked->password);
 
         try {
-            return $this->landlord()->transaction(function () use ($identity, $identityId, $hash): Identity {
+            // Read before the transaction and cleared after it: see `cleared()`.
+            // Off the query builder rather than the model, which is how
+            // {@see ResetIdentityFactors} reads the same value: one habit, and the
+            // address never becomes an attribute on an instance this method then
+            // passes around.
+            //
+            // Inside the try, so a database that cannot be reached here is
+            // diagnosed exactly as one that cannot be reached by the transaction
+            // below, rather than throwing a driver exception out of this method
+            // with the connection details in its message (AGENTS.md rule 12).
+            $address = $this->landlord()->table(Identity::TABLE)->where('id', $identityId)->value('email');
+
+            $set = $this->landlord()->transaction(function () use ($identity, $identityId, $hash): Identity {
                 // The identity row first, before anything else is read or written
                 // (decision 0023 section 6): one lock order across the whole
                 // identity path, so this cannot deadlock against an enrolment or
@@ -217,6 +232,44 @@ final class SetIdentityPassword
             // secret on this table.
             throw IdentityPasswordRefused::writeFailed($identityId, DriverDiagnosis::of($exception));
         }
+
+        $this->cleared($identityId, is_string($address) ? $address : null);
+
+        return $set;
+    }
+
+    /**
+     * Forget this account's wait ladders and its remembered browsers (task T18,
+     * decision 0027).
+     *
+     * **After the transaction has committed**, and that is not a style choice:
+     * Redis is not in the transaction, so a clear inside it would be a clear
+     * nothing could undo if the write then rolled back.
+     *
+     * Why it happens at all: an operator who has just typed a new password at a
+     * terminal has handed the account back to the person who owns it, and a wait
+     * left standing is a new password nobody can use. The remembered browsers go
+     * with it, because a browser remembered under the previous credential proves
+     * nothing about who holds this one.
+     *
+     * The address is read from the identity row, which holds it plain through
+     * Phase 2 (decision 0017), and goes no further than the derivation: no
+     * address reaches a key, a log line or an audit row.
+     *
+     * **It cannot throw.** The password is set and the entry saying so is
+     * committed, so a throw here would print a failure for work that succeeded and
+     * send the operator to run the command again.
+     * {@see LoginGuard::clearAfterOperatorChange()} holds that rule: a missing
+     * derivation key skips the shared ladder and nothing else, with one line
+     * naming the setting.
+     */
+    private function cleared(int $identityId, #[SensitiveParameter] ?string $address): void
+    {
+        $this->guard->clearAfterOperatorChange(
+            $identityId,
+            $address,
+            $this->browsers->forget($identityId),
+        );
     }
 
     /**

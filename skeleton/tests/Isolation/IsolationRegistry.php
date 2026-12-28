@@ -195,22 +195,25 @@ final class IsolationRegistry
                 reason: 'decision 0005: "One key per tenant, wrapped by a master key on the app server outside the '
                     .'web root." Field encryption uses the application key today: no per-tenant key exists, no task, '
                     .'no config key and nothing in OpenTibbStack\Core\Encryption but the RFC 6238 code generator '
-                    .'decision 0020 put there in Phase 2 task T12, which touches no key hierarchy',
+                    .'decision 0020 put there in Phase 2 task T12 and the keyed address pseudonym proposal 0007 '
+                    .'put there in task T18, neither of which touches a key hierarchy',
                 landsIn: 'Phase 3, deliverable 1: "Key hierarchy: one master key on the app server outside the web '
                     .'root, one data key per tenant wrapped by the master key, one platform key for central data. '
                     .'Keys are versioned." (MASTERPLAN)',
                 // The namespace existing is no longer the witness, because task
                 // T12 created it: decision 0020 section 2 permits exactly one
                 // class there, `Totp`, which derives a one-time code and encrypts
-                // nothing. What is measured instead is that it still holds only
-                // that class, which trips the moment Phase 3's encryption service
-                // lands beside it.
+                // nothing, and proposal 0007 added a second in task T18,
+                // `AddressPseudonym`, which derives a cache-key handle and
+                // likewise encrypts nothing. What is measured instead is that the
+                // folder still holds only those two, which trips the moment Phase
+                // 3's encryption service lands beside them.
                 witnessExpression: "no switch_tenant_tasks class matching /Key|Encrypt/ AND config('ots.encryption') "
-                    .'is null AND packages/core/src/Encryption holds nothing but Totp.php',
+                    .'is null AND packages/core/src/Encryption holds nothing but AddressPseudonym.php and Totp.php',
                 stillUnwired: static fn (): bool => self::noSwitchTaskMatching('Key')
                     && self::noSwitchTaskMatching('Encrypt')
                     && config('ots.encryption') === null
-                    && self::encryptionNamespaceHoldsOnly('Totp.php'),
+                    && self::encryptionNamespaceHoldsOnly('AddressPseudonym.php', 'Totp.php'),
             ),
         ];
     }
