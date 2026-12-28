@@ -260,6 +260,8 @@ final class SignInSession implements CompletesSignIn
         private readonly HandoffTokens $tokens,
         private readonly SessionLifetime $lifetime,
         private readonly RecentFactor $recent,
+        private readonly LoginGuard $guard,
+        private readonly KnownBrowsers $browsers,
     ) {}
 
     /**
@@ -298,6 +300,12 @@ final class SignInSession implements CompletesSignIn
         if ($method === null) {
             return $this->refused();
         }
+
+        // Read before anything clears the pending state: `completed()` throws this
+        // key away with the rest of it, and the ladder cannot be worked out
+        // afterwards — the shared one is keyed by a derivation of an address this
+        // session no longer holds (task T18, decision 0027).
+        $ladder = $this->pending->ladder();
 
         $identity = $this->identityFor($identityId);
 
@@ -349,6 +357,26 @@ final class SignInSession implements CompletesSignIn
         // sign-in records one, so the gate has a single source of truth and never
         // reads `ots.factor_*`.
         $this->recent->record($identityId, $method, $passedAt);
+
+        // Login protection, after everything that decides the sign-in (task T18,
+        // decision 0027). Both are courtesies to somebody who has just proved who
+        // they are, and neither may refuse a sign-in that has already been
+        // audited, so both swallow their own failures.
+        //
+        // The ladder is cleared here and **only** here: a correct password does
+        // not clear one, because somebody holding a password who never presses
+        // Continue is still making attempts. The one that is cleared is the one
+        // this sign-in was charged against, which is why it was remembered on the
+        // server.
+        if ($ladder !== null) {
+            $this->guard->clearPasswordLadder($ladder);
+        }
+
+        // And this browser is remembered for this account, so that a stranger
+        // filling the shared ladder cannot keep this machine out tomorrow. It
+        // buys a separate ladder and nothing else: never a factor, never the
+        // password, never the shared second-factor counter.
+        $this->browsers->remember($identityId);
 
         return true;
     }

@@ -104,6 +104,7 @@ final readonly class TenantHandoff implements HandsOffToTenant
         private HandoffHosts $hosts,
         private CentralDomain $domain,
         private SessionLifetime $lifetime,
+        private LoginGuard $guard,
         private Closure $tenants,
     ) {}
 
@@ -192,6 +193,20 @@ final readonly class TenantHandoff implements HandsOffToTenant
         if ($identityId === null || $tenantId === null) {
             return null;
         }
+
+        // A ceiling and not a ladder (task T18, decision 0027): this leg mints a
+        // row and spends one bcrypt hash per press, and nothing here is being
+        // guessed — the person is already signed in. Twenty in ten minutes is more
+        // practices than anybody enters and far fewer than a lever. Counted before
+        // the two reads and before the token transaction. There is no limit on the
+        // other three legs: leg 1 writes only this session, leg 2 writes only the
+        // practice host's own session, and leg 4 burns the handle on its first
+        // attempt whatever the answer (decision 0024 section 3).
+        $this->guard->ceiling(
+            AttemptCounter::CEILING_HANDOFF_ISSUE_NAME,
+            $identityId,
+            AttemptCounter::CEILING_HANDOFF_ISSUE,
+        );
 
         $identity = $this->identityFor($identityId);
         $tenant = $this->tenantFor($tenantId);

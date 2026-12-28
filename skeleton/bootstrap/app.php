@@ -20,6 +20,8 @@ use OpenTibbStack\Core\Exceptions\AccessDenied;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
 use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
 use OpenTibbStack\Core\Identity\EnforceSessionLifetime;
+use OpenTibbStack\Core\Identity\LoginLimitUnavailable;
+use OpenTibbStack\Core\Identity\LoginThrottled;
 use OpenTibbStack\Core\Identity\ReAuthenticationUnavailable;
 use OpenTibbStack\Core\Identity\RequirePasskeys;
 use OpenTibbStack\Core\Identity\RequireRecentFactor;
@@ -321,6 +323,64 @@ return Application::configure(basePath: dirname(__DIR__))
         // password was wrong. The message is the exception's own and names no
         // address, no identity and no driver.
         $exceptions->render(fn (SignInUnavailable $e, Request $request) => $request->expectsJson()
+            ? response()->json(['message' => $e->getMessage()], SymfonyResponse::HTTP_SERVICE_UNAVAILABLE)
+            : response()->view(
+                'errors.unavailable',
+                ['message' => $e->getMessage()],
+                SymfonyResponse::HTTP_SERVICE_UNAVAILABLE,
+            ));
+
+        // An attempt refused because a wait is in force (Phase 2 deliverable 14,
+        // decision 0027, task T18). One answer for every sign-in surface and for
+        // every kind of address: one that holds an account, one that holds none
+        // and a value that is not an address at all are keyed the same way, so a
+        // status of its own tells a stranger nothing it did not already know. A
+        // 429 reachable only for a real account would be the enumeration oracle
+        // the single refusal sentence exists to close; a 429 reachable for all
+        // three is not.
+        //
+        // 429 rather than the surface's own 422, because the request was not
+        // refused on its content: nothing about it was read. `Retry-After` carries
+        // what a client needs and is identical whatever the address.
+        //
+        // It is deliberately never reported: a wait firing is the mechanism
+        // working, and a stranger with a script could otherwise fill the
+        // application log by asking for it.
+        $exceptions->dontReport(LoginThrottled::class);
+
+        $exceptions->render(function (LoginThrottled $e, Request $request): SymfonyResponse {
+            $response = $request->expectsJson()
+                ? response()->json(['message' => $e->getMessage()], SymfonyResponse::HTTP_TOO_MANY_REQUESTS)
+                : response()->view(
+                    'errors.throttled',
+                    ['message' => $e->getMessage()],
+                    SymfonyResponse::HTTP_TOO_MANY_REQUESTS,
+                );
+
+            return $response->header('Retry-After', (string) $e->retryAfterSeconds);
+        });
+
+        // An attempt that could not be counted at all (Phase 2 deliverable 14,
+        // task T18). The same 503 page a sign-in that could not be audited gets,
+        // and for the same reason: the honest outcome is that nothing happened.
+        // Failing open was refused — a platform that stopped counting when its
+        // cache went away would turn one restarted Redis into an unlimited
+        // guessing surface against every account at once.
+        //
+        // A separate exception from SignInUnavailable so that core has one answer
+        // for every surface, including `POST /re-authenticate`, where that
+        // exception's sentence would be false.
+        //
+        // It is not reported, and that is a rule 11 decision rather than a
+        // preference: `report()` logs the exception object and Laravel's formatter
+        // writes its stack trace, which on this path runs through
+        // `VerifyCredentials::verify()` and carries the typed email address as a
+        // truncated argument. The operator's copy is already written, as one line
+        // naming the class of the failure or the name of the setting and nothing
+        // else — see `Identity\AttemptCounter` and `Identity\LoginGuard`.
+        $exceptions->dontReport(LoginLimitUnavailable::class);
+
+        $exceptions->render(fn (LoginLimitUnavailable $e, Request $request) => $request->expectsJson()
             ? response()->json(['message' => $e->getMessage()], SymfonyResponse::HTTP_SERVICE_UNAVAILABLE)
             : response()->view(
                 'errors.unavailable',

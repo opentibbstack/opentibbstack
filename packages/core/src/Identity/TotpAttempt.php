@@ -62,9 +62,10 @@ use SensitiveParameter;
  * two measurably different costs, and HMAC-SHA1 over eight bytes is not.
  *
  * The one operation a refusal does not pay is {@see advance()}, the conditional
- * `UPDATE`. That is a sub-millisecond difference on a path that is unthrottled
- * until task T18, and it is written down rather than equalised: equalising it
- * would mean issuing a pointless write on every failed attempt.
+ * `UPDATE`. That is a sub-millisecond difference, and it is written down rather
+ * than equalised: equalising it would mean issuing a pointless write on every
+ * failed attempt. From task T18 nothing here is reached at all while a wait is in
+ * force, so the difference is paid by at most the free attempts an account has.
  *
  * ## Replay is refused by the database
  *

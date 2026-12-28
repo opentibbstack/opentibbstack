@@ -224,4 +224,85 @@ return [
      */
     'session_absolute_hours' => env('OTS_SESSION_ABSOLUTE_HOURS'),
 
+    /*
+     * The key that turns an email address into the handle its wait ladder is
+     * counted under (Phase 2 deliverable 14, decision 0027, proposal 0007,
+     * OpenTibbStack\Core\Encryption\AddressPseudonym).
+     *
+     * 64 hexadecimal characters, which is 32 bytes. Generate one with:
+     *
+     *     php -r "echo bin2hex(random_bytes(32));"
+     *
+     * and set **the same value on every application server**. Two servers with
+     * two keys give one address two ladders, which halves every sign-in limit.
+     *
+     * Login protection has to treat an address that holds no account exactly like
+     * one that does — the same waits, the same status, the same body, the same
+     * hash cost — or the difference is an enumeration oracle. That needs a
+     * counter keyed by the address itself, and an address in a cache key is
+     * AGENTS.md rule 11 while an unkeyed digest of one is the same thing in
+     * practice, because addresses are guessable. So the handle is a keyed
+     * derivation, which is what proposal 0007 asked for and Max accepted on
+     * 2026-12-28.
+     *
+     * It is **not** APP_KEY and is not a data key. Losing it costs one reset of
+     * every wait ladder and nothing else, which is why it may be generated per
+     * installation and never backed up. It never goes in the database, the
+     * repository, a log line or error output (AGENTS.md rule 12): a missing or
+     * malformed value is reported by the name of this setting and never by its
+     * value.
+     *
+     * Validated at boot by OpenTibbStack\Core\Encryption\AddressPseudonym, which
+     * refuses to boot outside the local and testing environments. In those two a
+     * missing key is not a boot failure — a developer gets a working platform —
+     * but the sign-in screen answers 503 until it is set, because an attempt that
+     * cannot be counted is an attempt that is not made.
+     */
+    'pseudonym_key' => env('OTS_PSEUDONYM_KEY'),
+
+    /*
+     * How many sign-in attempts one account gets before the next one waits
+     * (Phase 2 deliverable 14, decision 0027,
+     * OpenTibbStack\Core\Identity\LoginLimits).
+     *
+     * Unset means 5. The limits are 3 to 10, and a value outside them is
+     * **refused rather than clamped**, for the reason the two session deadlines
+     * above are: this decides how many guesses somebody gets at a credential that
+     * reaches medical records.
+     *
+     * Every POST to the sign-in form is charged against the ladder before the
+     * password is compared, whether it turns out to be right or wrong, and there
+     * is no refund — only a completed sign-in clears it. The waits after the free
+     * attempts are 1, 2, 4, 8 and 15 minutes, staying at 15, and they are
+     * constants rather than settings (OpenTibbStack\Core\Identity\AttemptLadder).
+     *
+     * A browser that has completed a sign-in for the account before is charged
+     * against a ladder of its own, so that somebody who knows only an address
+     * cannot keep its owner's usual machine out.
+     */
+    'login_password_free_attempts' => env('OTS_LOGIN_PASSWORD_FREE_ATTEMPTS'),
+
+    /*
+     * How many second-factor attempts one account gets before the next one waits
+     * (Phase 2 deliverable 14, decision 0027).
+     *
+     * Unset means 3, which is lower than the password allowance on purpose: a
+     * six-digit code is three valid codes in a million and is retyped off a
+     * screen, where a password is typed from memory. The limits are 1 to 10,
+     * refused and not clamped, as above.
+     *
+     * One counter per account covers every surface that checks a factor the
+     * account already holds — the authenticator code, the passkey assertion, the
+     * recovery code and both re-authentication routes — so signing out to reach
+     * the code screen again buys no further guesses, and a correct password
+     * clears none of it.
+     *
+     * The same number applies to the separate ladder that confirming an
+     * *enrolment* is charged against. Enrolment never feeds the counter above:
+     * somebody enrolling an authenticator whose phone clock is wrong is not an
+     * attacker, and must not be able to fill the ladder that guards the factors
+     * their account already holds.
+     */
+    'login_factor_free_attempts' => env('OTS_LOGIN_FACTOR_FREE_ATTEMPTS'),
+
 ];

@@ -76,10 +76,13 @@ use OpenTibbStack\Core\Models\Landlord\Identity;
  * because session security is deliverable 13 (task T17), which owns the idle and
  * absolute timeouts and replaces this with a configured one.
  *
- * Why there is a window at all: the code screen is unthrottled until task T18,
- * and an unbounded pending state would hand somebody who learns a password once
- * an unlimited number of guesses at the second factor forever. Ten minutes is
- * the bound that costs nothing and is honest about what it is.
+ * Why there is a window at all: an unbounded pending state would hand somebody
+ * who learns a password once an unlimited number of guesses at the second factor
+ * forever. Ten minutes is the bound that costs nothing and is honest about what
+ * it is. Task T18 added the other half — one wait ladder per account, shared by
+ * every surface that checks a factor and cleared by none of the things a password
+ * holder can do — and the two are not the same bound: this one limits how long a
+ * session stays usable, and that one limits how many attempts it may make.
  *
  * {@see identityId()} deliberately does **not** apply the window: sign-out reads
  * it, and a stale session is still a session worth auditing the end of.
@@ -119,6 +122,26 @@ final class PendingSecondFactor
      * read: see that method.
      */
     public const string CREDENTIAL_VERSION_KEY = 'ots.pending_credential_version';
+
+    /**
+     * The session key naming the wait ladder this sign-in was charged against
+     * (task T18, decision 0027).
+     *
+     * A completed sign-in clears the ladder it went through and no other. Which
+     * one that was cannot be worked out later: a browser that has signed in here
+     * before is charged against a ladder of its own, the shared one is keyed by a
+     * derivation of the address, and the address is gone by the time Continue is
+     * pressed. So the server remembers it here, beside the other three facts this
+     * session was opened with.
+     *
+     * It holds `Identity\AttemptCounter`'s key suffix: a scope and either a keyed
+     * pseudonym or a row id. **It is not personal data** and decision 0026 section
+     * 10's inventory is extended by one machine-only value rather than bent — the
+     * pseudonym is a one-way derivation under a key held on the application server,
+     * so a session store nobody should be able to read anyway reveals no address
+     * if they do, and the row id is a record id.
+     */
+    public const string LADDER_KEY = 'ots.pending_ladder';
 
     /**
      * The session key holding when the second factor was passed, as a Unix
@@ -230,6 +253,7 @@ final class PendingSecondFactor
         self::IDENTITY_KEY,
         self::SINCE_KEY,
         self::CREDENTIAL_VERSION_KEY,
+        self::LADDER_KEY,
         self::SECOND_FACTOR_KEY,
         self::SECOND_FACTOR_METHOD_KEY,
         self::SECOND_FACTOR_IDENTITY_KEY,
@@ -242,9 +266,10 @@ final class PendingSecondFactor
      * How long a pending second factor stays good for, in seconds (task T12).
      *
      * Ten minutes, measured from when the password was accepted and not from the
-     * last request: this bounds how long the unthrottled code screen is
-     * reachable, and an activity-based window would let an attacker hold it open
-     * by guessing.
+     * last request: this bounds how long the code screen is reachable, and an
+     * activity-based window would let an attacker hold it open by guessing. How
+     * many attempts it may make inside the window is task T18's ladder, which is a
+     * different bound and not a replacement for this one.
      */
     public const int WINDOW_SECONDS = 600;
 
@@ -302,8 +327,15 @@ final class PendingSecondFactor
      *
      * The key is not in {@see CLEARED_ON_BEGIN} because this overwrites it
      * unconditionally, on the line below.
+     *
+     * @param  string  $ladder  The wait ladder this attempt was charged against
+     *                          (task T18). Written here so that a completed
+     *                          sign-in clears that one and no other; see
+     *                          {@see LADDER_KEY}. Overwritten unconditionally like
+     *                          the three above, so a session that is beginning
+     *                          again cannot clear the previous attempt's ladder.
      */
-    public function begin(Identity $identity): void
+    public function begin(Identity $identity, string $ladder): void
     {
         $session = ($this->session)();
 
@@ -318,6 +350,21 @@ final class PendingSecondFactor
         $session->put(self::IDENTITY_KEY, $identity->id);
         $session->put(self::SINCE_KEY, ($this->now)());
         $session->put(self::CREDENTIAL_VERSION_KEY, $identity->credential_version);
+        $session->put(self::LADDER_KEY, $ladder);
+    }
+
+    /**
+     * The wait ladder this sign-in was charged against, or null.
+     *
+     * Null for a session begun before this release, which simply means one ladder
+     * is not cleared by one sign-in — fail closed in the direction that costs a
+     * wait rather than the direction that buys guesses.
+     */
+    public function ladder(): ?string
+    {
+        $value = ($this->session)()->get(self::LADDER_KEY);
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     /**

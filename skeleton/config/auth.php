@@ -130,8 +130,9 @@ return [
     |  - a configured mailer, which no environment has (MAIL_MAILER is `array`
     |    under the test runner and nothing is wired for production);
     |  - a token table, by landlord migration, with the token stored hashed;
-    |  - throttling and lockout, which is task T18's surface and must not be
-    |    built twice;
+    |  - throttling, which task T18 ships as one wait ladder per account
+    |    (OpenTibbStack\Core\Identity\LoginGuard) and which must not be built
+    |    twice: a reset flow charges that, it does not add its own;
     |  - its own audit actions, since a reset is a credential change and
     |    AGENTS.md rule 18 covers it;
     |  - a decision about whether a reset may bypass MFA, which is a decision

@@ -76,6 +76,8 @@ $allowed = [
         'OpenTibbStack\Core\Identity\EnforceSessionLifetime' => 'the session gate alias, and its slot in the middleware priority list (task T17)',
         'OpenTibbStack\Core\Identity\RequireRecentFactor' => 'the recent-factor alias, and its slot in the middleware priority list (task T17 PR B)',
         'OpenTibbStack\Core\Identity\ReAuthenticationUnavailable' => 'its render rule (task T17 PR B)',
+        'OpenTibbStack\Core\Identity\LoginThrottled' => 'its render rule, which is the one answer every sign-in surface gives while a wait is in force (task T18)',
+        'OpenTibbStack\Core\Identity\LoginLimitUnavailable' => 'its render rule, which fails an attempt that could not be counted closed as a 503 (task T18)',
     ],
     'config/multitenancy.php' => [
         'OpenTibbStack\Core\Tenancy\SubdomainTenantFinder' => 'the tenant finder (task T5)',

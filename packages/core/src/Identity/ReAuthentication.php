@@ -132,6 +132,7 @@ final readonly class ReAuthentication implements ReAuthenticates
         private PasskeyAssertion $assertions,
         private PasskeyCeremonies $ceremonies,
         private SecondFactorLanding $landing,
+        private LoginGuard $guard,
         private Closure $now,
     ) {}
 
@@ -188,6 +189,12 @@ final readonly class ReAuthentication implements ReAuthenticates
     {
         $identityId = $this->identityId();
 
+        // The same counter the sign-in second factor is charged against (task T18,
+        // decision 0027), keyed on the account and resolved on the server, so that
+        // signing out to reach `POST /sign-in/totp` does not buy a second set of
+        // guesses. Charged before the three computations and the row lock.
+        $this->guard->chargeFactor($identityId);
+
         $factor = $this->attempts->factorFor($identityId);
 
         // The comparison, at the same cost whatever the answer, including when
@@ -217,6 +224,13 @@ final readonly class ReAuthentication implements ReAuthenticates
     public function verifyPasskey(#[SensitiveParameter] string $response): bool
     {
         $identityId = $this->identityId();
+
+        // The same counter `verifyCode()` is charged against, before the signature
+        // is checked and before the `sign_count` swap takes a row lock (task T18,
+        // decision 0027). The challenge is consumed after it: a wait that refused
+        // the request must leave the page as it was, and taking the challenge
+        // first would have spent it.
+        $this->guard->chargeFactor($identityId);
 
         // The challenge is consumed first and unconditionally, whatever happens
         // next, and only this account's challenge is returned.
@@ -389,6 +403,10 @@ final readonly class ReAuthentication implements ReAuthenticates
     private function recorded(int $identityId, string $method, int $at): bool
     {
         $this->recent->record($identityId, $method, $at);
+
+        // The one success point both paths reach, so the shared second-factor
+        // ladder is forgotten in one place (task T18, decision 0027).
+        $this->guard->clearFactor($identityId);
 
         return true;
     }

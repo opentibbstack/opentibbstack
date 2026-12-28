@@ -116,6 +116,8 @@ final class ResetIdentityFactors
     public function __construct(
         private readonly WritesAudit $audit,
         private readonly DatabaseManager $databaseManager,
+        private readonly LoginGuard $guard,
+        private readonly KnownBrowsers $browsers,
         private readonly Closure $now,
     ) {}
 
@@ -158,8 +160,11 @@ final class ResetIdentityFactors
      */
     public function reset(int $identityId, string $reason): array
     {
+        // Read before the transaction and cleared after it: see `cleared()`.
+        $address = $this->landlord()->table(Identity::TABLE)->where('id', $identityId)->value('email');
+
         try {
-            return $this->landlord()->transaction(function () use ($identityId, $reason): array {
+            $counts = $this->landlord()->transaction(function () use ($identityId, $reason): array {
                 // The identity row first, and under a lock: see the class
                 // docblock. `value()` rather than `first()`, because nothing here
                 // needs the row — only that it is there and that it is held.
@@ -208,6 +213,38 @@ final class ResetIdentityFactors
             // that message is the secret on this table.
             throw IdentityFactorsResetRefused::writeFailed($identityId, DriverDiagnosis::of($exception));
         }
+
+        $this->cleared($identityId, is_string($address) ? $address : null);
+
+        return $counts;
+    }
+
+    /**
+     * Forget this account's wait ladders and its remembered browsers (task T18,
+     * decision 0027).
+     *
+     * **After the transaction has committed**, because Redis is not in it: a clear
+     * inside the transaction would be a clear nothing could undo if the deletes
+     * then rolled back.
+     *
+     * Why it happens at all: this command hands the account back to the person who
+     * owns it, with no password at all, and a wait left standing would be a wait on
+     * a credential that no longer exists. The remembered browsers go with it, which
+     * matters more here than for a password change — the reason an operator runs
+     * this is usually that somebody has lost the device, and a machine remembered
+     * under the old factors proves nothing about who holds the new ones.
+     *
+     * The address is read from the identity row, which holds it plain through
+     * Phase 2 (decision 0017), and goes no further than the derivation: no address
+     * reaches a key, a log line or an audit row.
+     */
+    private function cleared(int $identityId, ?string $address): void
+    {
+        $this->guard->clearForIdentity(
+            $identityId,
+            $this->guard->pseudonymFor($address),
+            $this->browsers->forget($identityId),
+        );
     }
 
     private function landlord(): Connection

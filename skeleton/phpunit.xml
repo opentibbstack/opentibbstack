@@ -99,6 +99,12 @@
         <env name="SESSION_LIFETIME" value="1440" force="true"/>
         <env name="OTS_SESSION_IDLE_MINUTES" value="60" force="true"/>
         <env name="OTS_SESSION_ABSOLUTE_HOURS" value="12" force="true"/>
+        <!-- Login protection (task T18, decision 0027), pinned for the same reason: a
+             developer's .env must not change what the suite measures. The key is a
+             test value and protects nothing. -->
+        <env name="OTS_PSEUDONYM_KEY" value="7e577e577e577e577e577e577e577e577e577e577e577e577e577e577e577e57" force="true"/>
+        <env name="OTS_LOGIN_PASSWORD_FREE_ATTEMPTS" value="5" force="true"/>
+        <env name="OTS_LOGIN_FACTOR_FREE_ATTEMPTS" value="3" force="true"/>
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>

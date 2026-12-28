@@ -128,6 +128,8 @@ final class SetIdentityPassword
         private readonly WritesAudit $audit,
         private readonly DatabaseManager $databaseManager,
         private readonly Hasher $hasher,
+        private readonly LoginGuard $guard,
+        private readonly KnownBrowsers $browsers,
     ) {}
 
     /**
@@ -167,8 +169,15 @@ final class SetIdentityPassword
 
         $hash = $this->hasher->make($checked->password);
 
+        // Read before the transaction and cleared after it: see `cleared()`. Off
+        // the query builder rather than the model, which is how
+        // {@see ResetIdentityFactors} reads the same value: one habit, and the
+        // address never becomes an attribute on an instance this method then
+        // passes around.
+        $address = $this->landlord()->table(Identity::TABLE)->where('id', $identityId)->value('email');
+
         try {
-            return $this->landlord()->transaction(function () use ($identity, $identityId, $hash): Identity {
+            $set = $this->landlord()->transaction(function () use ($identity, $identityId, $hash): Identity {
                 // The identity row first, before anything else is read or written
                 // (decision 0023 section 6): one lock order across the whole
                 // identity path, so this cannot deadlock against an enrolment or
@@ -217,6 +226,37 @@ final class SetIdentityPassword
             // secret on this table.
             throw IdentityPasswordRefused::writeFailed($identityId, DriverDiagnosis::of($exception));
         }
+
+        $this->cleared($identityId, is_string($address) ? $address : null);
+
+        return $set;
+    }
+
+    /**
+     * Forget this account's wait ladders and its remembered browsers (task T18,
+     * decision 0027).
+     *
+     * **After the transaction has committed**, and that is not a style choice:
+     * Redis is not in the transaction, so a clear inside it would be a clear
+     * nothing could undo if the write then rolled back.
+     *
+     * Why it happens at all: an operator who has just typed a new password at a
+     * terminal has handed the account back to the person who owns it, and a wait
+     * left standing is a new password nobody can use. The remembered browsers go
+     * with it, because a browser remembered under the previous credential proves
+     * nothing about who holds this one.
+     *
+     * The address is read from the identity row, which holds it plain through
+     * Phase 2 (decision 0017), and goes no further than the derivation: no
+     * address reaches a key, a log line or an audit row.
+     */
+    private function cleared(int $identityId, ?string $address): void
+    {
+        $this->guard->clearForIdentity(
+            $identityId,
+            $this->guard->pseudonymFor($address),
+            $this->browsers->forget($identityId),
+        );
     }
 
     /**

@@ -270,7 +270,8 @@ final class PasskeyCeremonies
             // Deliberately every throwable and deliberately no reason. The
             // library distinguishes a dozen failures; the person at the screen is
             // told one sentence, and the distinctions are not worth a second
-            // shape of answer on an endpoint that is unthrottled until task T18.
+            // shape of answer. Task T18 put a wait ladder in front of this
+            // endpoint; it did not make a second sentence worth having.
             return null;
         }
     }

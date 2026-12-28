@@ -1702,9 +1702,10 @@ been the one that secret was shown to. A **confirmed** factor is untouched: remo
 ### No password reset
 
 There is none, and no Phase 2 deliverable asks for one — deliverable 14 names password *rules*, not
-reset. A self-service reset needs a configured mailer, a token table, throttling, its own audit
-actions and a decision about whether a reset may bypass MFA. Until one exists, an operator resets a
-password with the command above.
+reset. A self-service reset needs a configured mailer, a token table, its own audit actions and a
+decision about whether a reset may bypass MFA. Throttling it no longer needs building: task T18 ships
+one wait ladder per account and a reset flow charges that rather than adding its own. Until one exists,
+an operator resets a password with the command above.
 
 Task T9 removed the stock `passwords` broker from `config/auth.php` along with it: it named a
 `password_reset_tokens` table that no migration creates, so the first caller of
@@ -1778,11 +1779,13 @@ of a security property gets muted. What is asserted is the number of bcrypt oper
 `identity.password_verified` when a password is accepted, and `identity.signed_out`. Both name the
 identity by `subject_id` with `tenant_id` null, and no address reaches any column.
 
-**A refused attempt writes nothing.** Decision 0007 does not require auditing a refusal and
+**A refused attempt writes nothing of its own.** Decision 0007 does not require auditing a refusal and
 `AGENTS.md` rule 18 lists a login rather than a refused one, while an unauthenticated POST that
-appends to an append-only table — with no rate limit until task T18, and no way to prune the table
-by design — is an unbounded growth path reachable by anyone who can reach this host. The
-failed-attempt record belongs with the rate limit and the lockout counter, which is task T18.
+appends to an append-only table — with no way to prune it by design — is an unbounded growth path
+reachable by anyone who can reach this host. Task T18 wrote the bounded record it owed, and the bound
+is the shape of the record rather than a limit applied afterwards: one entry when a **wait** starts or
+grows, never one per attempt, and none at all for an address that holds no account. See "Login
+protection" below.
 
 **An audit write can fail the sign-in.** The entry is written before the pending state is stored, so
 a landlord database that cannot be written leaves the session untouched and the person is told the
@@ -1932,8 +1935,10 @@ Task T9 recorded `ots.pending_at` and enforced nothing. Task T12 enforces it, in
 `PendingSecondFactor` and nowhere else, so task T13's passkey screens inherit it: ten minutes after
 the password was accepted, the second-factor screens answer exactly as they do for somebody who
 never typed a password. Measured from the password and not from the last request, because an
-activity-based window would let somebody hold the unthrottled code screen open by guessing. Session
-security is deliverable 13 (task T17), which replaces the constant with a configured timeout.
+activity-based window would let somebody hold the code screen open by guessing. How many guesses it may
+make inside the window is task T18's wait ladder, which is a different bound and not a replacement for
+this one. Session security is deliverable 13 (task T17), which replaces the constant with a configured
+timeout.
 
 ### What is audited, and what is not
 
@@ -1956,9 +1961,12 @@ rate limit that makes it bounded.
 acquire a pending session; the acceptance check "a practice user without MFA cannot reach tenant
 data" is task T14's, and is not proved by this task. Nothing reaches tenant data at all yet.
 
-**The code screen is unthrottled** until task T18. Six digits with a one-step window either side is
-three valid codes in a million, refreshing every thirty seconds. What bounds it today is the
-ten-minute pending window and the fact that reaching the screen costs a correct password.
+**The code screen is behind a wait ladder** from task T18: three free attempts per account and then
+waits of 1, 2, 4, 8 and 15 minutes, on one counter shared with the passkey, the recovery code and both
+re-authentication routes. Six digits with a one-step window either side is three valid codes in a
+million, refreshing every thirty seconds, so the ladder is what makes that number mean something; the
+ten-minute pending window and the correct password it costs to reach the screen bound how long and how
+often, not how many. See "Login protection" below.
 
 **The first factor is enrolled from the password-only pending session.** Whoever holds the password
 first can enrol their own authenticator. Task T14 decided to accept that for Phase 2 (decision 0023
@@ -2107,8 +2115,9 @@ produce a signature — but a label is a sentence somebody typed about their own
 names. 1023 bytes is the specification's maximum for a credential id; the unique index covers the
 whole value and needs no prefix.
 
-Ten passkeys per identity, enforced in the service rather than the schema, because enrolment is
-reachable from a session that is unthrottled until task T18.
+Ten passkeys per identity, enforced in the service rather than the schema. The wait ladder task T18 put
+in front of confirming an enrolment slows that path down without bounding it, so the cap is still the
+thing that bounds it.
 
 A label is 1 to 64 characters of valid UTF-8 with no control characters, measured with `mb_strlen` so
 a non-Latin script gets the same allowance. A ceremony response is capped at 8 KB.
@@ -2230,7 +2239,9 @@ data" is task T14's.
 reads all three plus the pending identity before it calls the guard — see "Finishing the sign-in"
 below.
 
-**Unthrottled until task T18**, like the code screen.
+**Behind the same per-account wait ladder as the code screen** from task T18, which is the point of
+there being one counter: a passkey ceremony and an authenticator code are two ways of answering the
+same question, and answering it wrongly costs the same either way.
 
 **Recovery arrived with task T14.** A recovery code gets somebody in when a passkey cannot be used
 here, and `ots:reset-identity-factors` removes every passkey when there is no code either. Storing a
@@ -2313,7 +2324,8 @@ its actor when there was one, and `system` when the session was only ever pendin
 actions and no sign-out everywhere: deliverable 13, task T17. Until it ships, a session that is
 already signed in cannot be ended by anybody but the person holding it.
 
-**Still unthrottled**, and nothing from Phase 2 is released before task T18.
+**Throttled from task T18.** Every passkey POST is charged against the same per-account counter the
+code screen uses, before the signature is checked.
 
 ## Recovery codes
 
@@ -2516,8 +2528,11 @@ rows and the session is in Redis — so the read-only write gate is never reache
 `identity.handoff_issued` on the central host and `identity.handoff_exchanged` on the practice
 host, and they are the first identity entries in Phase 2 to carry a `tenant_id`. A sign-out on
 a practice host now carries one too. A **refused** exchange writes nothing, like every other
-refused sign-in surface in Phase 2, for the reason task T9's `MASTERPLAN.md` row gives; task
-T18 owns the failed-attempt record and the rate limit that bounds it.
+refused sign-in surface in Phase 2, for the reason task T9's `MASTERPLAN.md` row gives. Task T18
+wrote the bounded record it owed, and put a ceiling of twenty per account per ten minutes on the
+**issue** leg, which is the one that mints a row and spends a hash. The exchange leg has no limit of
+its own: it burns the browser handle on its first attempt whatever the answer, and a per-practice
+ceiling there would let one stranger block a whole practice.
 
 ### How long a token lives
 
@@ -2856,7 +2871,8 @@ code that just signed somebody in is refused here, and the page says so before a
 A confirmation writes `identity.reauthenticated` with the kind of factor and nothing else, inside the
 same transaction as the write that spends the credential, under a lock on the identity row that
 re-compares the session's credential stamp. If any of it fails, no pass is recorded. **A refused
-confirmation writes nothing** until task T18, which owns the bounded failed-attempt record.
+confirmation writes nothing of its own**; task T18's bounded record covers it, and both routes are
+charged against the same per-account counter the sign-in second factor uses.
 
 ### No production route is behind it yet
 
@@ -2900,8 +2916,9 @@ Stated rather than implied, because a confirmation prompt looks like more than i
   everything gated for five minutes.
 - **A phishable factor.** A code can be read out over the telephone and a passkey cannot. The gate
   accepts either, so it is as strong as the weaker of the two an account holds.
-- **Guessing.** This is not a rate limit. A signed-in session may post codes without bound until task
-  T18, which is the sharpest thing on this list.
+- **Guessing.** This is not a rate limit, and it never became one. What task T18 added is a limit
+  *beside* it: both routes are charged against the one per-account counter, so a signed-in session gets
+  three free confirmations and then the ladder. The gate still proves presence rather than counting.
 - **An unattended screen inside the idle window.** A confirmation given at minute 1 covers minutes 1
   to 6 for anybody who walks up.
 
@@ -2918,6 +2935,132 @@ Stated rather than implied, because a confirmation prompt looks like more than i
 - **A link from `/account`.** Nothing needs one while no route is gated, and a link to a page that
   confirms nothing is a page somebody reports as broken. Task T16 adds whatever entry point its screen
   needs.
+
+## Login protection
+
+How guessing is slowed down (Phase 2 deliverable 14, decision 0027, task T18). Max decided the shape on
+2026-12-28: a wait that gets longer after repeated failures.
+
+### Charge before work
+
+Every attempt is **charged before the credential is compared**, in one atomic Redis script that refuses
+while a wait is in force and otherwise counts the attempt, starts the wait it causes, and allows it.
+
+A counter that is read and then incremented lets any number of parallel requests read a count below the
+limit before any of them increments it, so the gap between the two is what parallelism exploits. There
+is no gap. `tests/Feature/Identity/LoginLimitRaceTest.php` measures it: twenty attempts made before any
+of them finishes allow exactly six at the password stage and exactly four at the second-factor stage.
+
+A request refused during a wait reaches **no bcrypt comparison, no HMAC over a shared secret, no
+signature check and no row lock**, and is not counted — so hammering the endpoint cannot push the ladder
+higher while somebody waits, and cannot spend the server's CPU either.
+
+### Two ladders, one shared counter, three ceilings
+
+| What | Key | Free attempts | Charged by | Cleared by |
+| --- | --- | --- | --- | --- |
+| Password | the address's pseudonym, or a known browser's row id | `OTS_LOGIN_PASSWORD_FREE_ATTEMPTS`, default 5 | every `POST /sign-in`, right or wrong | a **completed** sign-in, and only the ladder it went through |
+| Second factor | the identity id | `OTS_LOGIN_FACTOR_FREE_ATTEMPTS`, default 3 | `POST /sign-in/totp`, `/sign-in/passkey`, `/sign-in/recovery`, `/re-authenticate`, `/re-authenticate/passkey` | a passed factor or a spent recovery code on any of the five |
+| Enrolment | the identity id | the same 3 | `POST /sign-in/totp/enrol`, `POST /sign-in/passkey/enrol` | a confirmed enrolment |
+
+The waits are 60, 120, 240, 480 and 900 seconds, staying at 900, and they are constants rather than
+settings. The ladder lives for a day, so going quiet for a quarter of an hour does not reset it.
+
+Three ceilings cap work rather than guesses, and never audit: `GET /sign-in/totp/enrol` 30 per account
+per 10 minutes, because it creates a row and locks the identity row to do it; `POST /sign-in/recovery-codes`
+5, because a set is ten bcrypt hashes; `GET /handoff/issue` 20, because each press mints a row and spends
+a hash.
+
+**Three surfaces have no limit at all, deliberately.** `POST /sign-out` and `POST /practice/sign-out`,
+because a limit must never stop somebody ending their own session — and because a stranger pressing
+either writes nothing and performs no `UPDATE`. `POST /sign-in/continue` neither charges nor checks:
+somebody who has just passed a factor must not be stopped by a counter an attacker filled.
+
+### A correct password is charged too
+
+There is no refund, and that is the point. Only a **completed** sign-in clears a password ladder.
+Without it, somebody holding a password could write `identity.password_verified` rows without limit by
+never pressing Continue. A correct password clears **nothing** on the second-factor counter either,
+which closes the bypass that otherwise exists: an expired pending session is replaced by signing in
+again with the same password, and the guesses would start over.
+
+### An unknown address waits exactly as a known one does
+
+Otherwise the difference is readable off one response, and the sign-in screen's one-sentence refusal
+would have been for nothing. So every address is keyed the same way, by a **keyed derivation**
+(`OTS_PSEUDONYM_KEY`, `OpenTibbStack\Core\Encryption\AddressPseudonym`, proposal 0007): an address in a
+cache key is `AGENTS.md` rule 11, and an unkeyed digest of one is the same thing in practice because
+addresses are guessable. Every value `EmailAddressInput` refuses shares one fixed handle.
+
+`tests/Feature/Identity/LoginLimitEnumerationTest.php` asserts the same status, the same body bytes, the
+same `Retry-After` and **zero hashes** for a known, an unknown and a malformed address once a wait is in
+force.
+
+### Somebody who knows only your address cannot keep you out of your own machine
+
+A browser that has **completed** a sign-in for an account is charged against a ladder of its own
+(`identity_known_browser`, cookie `ots_known_browser`). A stranger filling the shared ladder therefore
+says nothing about what the owner's usual machine may do.
+
+A practice computer is shared, so a handle is not a person: the table is unique on
+`(handle, identity_id)` and the ladder is chosen by the pair, so two people at one keyboard each keep
+their own. At most ten rows per account, ninety days from `last_seen_at` enforced on the server, and the
+**row id** rather than the handle is what reaches Redis — the handle is a secret while its rows are
+live. It buys a separate ladder and nothing else: never the password, never a factor, never the shared
+counter. `ots:set-identity-password` and `ots:reset-identity-factors` delete an account's rows and clear
+its ladders, after their own transaction commits.
+
+**What is left.** Somebody who keeps one refused attempt every fifteen minutes against an address keeps
+a *brand-new* browser out of that account. The known-browser allowance is what makes that survivable
+rather than fatal, and it only helps somebody who has signed in on that machine before.
+
+### The answer, and the record
+
+A wait answers **429** with one sentence — "Too many attempts. Try again later." — and `Retry-After`.
+Not the surface's own 422, because nothing about the request was read; and a status of its own is safe
+here only because all three kinds of address can reach it.
+
+The audit record is bounded by its shape: `identity.sign_in_throttled` when a wait **starts or grows**,
+with `stage` and `wait` and nothing else, and **nothing at all** for an address that holds no account —
+there is no subject to name, and a dictionary run across a million addresses would otherwise be five
+million rows in a table that is never pruned. Ceilings write nothing. A failed audit write does not
+change the answer: the wait is already in force, and refusing differently would hand a reader of the
+response the difference between an account that exists and one that does not.
+
+**No address, readable or digested, reaches a Redis key, a log line or an audit row.** The log lines
+login protection writes are composed sentences naming a class or a setting — never `report()` with an
+exception object, because Laravel's formatter writes its stack trace and a trace taken underneath
+`VerifyCredentials::verify()` carries the typed address as an argument.
+
+### It fails closed
+
+A Redis that cannot be reached, or a derivation key that is missing or malformed, answers **503** on
+every sign-in surface and signs nobody in. Failing open would turn one restarted Redis into an unlimited
+guessing surface against every account at once, and `config/cache.php` already states the house rule: a
+cache that cannot be reached is a platform that is down.
+
+The counters live on the Redis **connection** and never on a cache store, because `SwitchTenantCache`
+moves the default store's prefix with the current tenant and a counter that has to be one counter
+wherever it is asked cannot be per practice.
+`tests/Feature/Identity/LoginLimitTenantKeyTest.php` measures that the key is the same with a practice
+current and without one.
+
+**The limits store must not evict.** OTS cannot assert a server's `maxmemory-policy`, so it is an
+operator requirement: run the Redis the counters use with `noeviction`, or give them a database of their
+own. A restarted or evicted Redis hands every attacker one free allowance back.
+
+### What is not built
+
+- **No lockout.** A wait is all there is. An account is never locked, nobody is notified, and there is
+  no unlock command.
+- **No per-IP layer.** `bootstrap/app.php` calls `trustHosts()` and never `trustProxies()`, so
+  `request()->ip()` is `REMOTE_ADDR` and behind a reverse proxy every request on the platform shares one
+  address. A per-IP limiter on that deployment would refuse everybody at once.
+- **No password rules.** The floor is still `PasswordInput::MIN_CHARACTERS`, twelve characters, with no
+  composition rules and no blocklist. The breached-password check is task T19 and needs a decision,
+  because it is a network call from a credential path.
+- **No bound on how many sessions a stranger can start.** Every cookieless GET still creates a Redis key
+  that lives for a day (see "Session lifetime"). That is closed at the reverse proxy, not here.
 
 ## Access: every route declares one rule
 
