@@ -17,6 +17,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use OpenTibbStack\Core\Console\LandlordMigrations;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -249,7 +250,7 @@ final readonly class KnownBrowsers
     /**
      * Whether any account still has a live row for this handle.
      */
-    private function handleIsLive(string $handle): bool
+    private function handleIsLive(#[SensitiveParameter] string $handle): bool
     {
         return $this->landlord()->table(KnownBrowser::TABLE)
             ->where('handle', $handle)
@@ -263,7 +264,7 @@ final readonly class KnownBrowsers
      * `upsert` on the unique pair rather than a read and a write, so two tabs
      * finishing a sign-in at once cannot both insert.
      */
-    private function store(int $identityId, string $handle): void
+    private function store(int $identityId, #[SensitiveParameter] string $handle): void
     {
         $at = date('Y-m-d H:i:s', ($this->now)());
 
@@ -311,7 +312,7 @@ final readonly class KnownBrowsers
     /**
      * Offer the cookie, refreshing its life on every completed sign-in.
      */
-    private function queueCookie(string $handle): void
+    private function queueCookie(#[SensitiveParameter] string $handle): void
     {
         $this->cookies->queue($this->cookies->make(
             name: self::COOKIE,

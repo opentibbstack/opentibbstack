@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Models\Landlord\Identity;
+use SensitiveParameter;
 
 /**
  * Takes one account's second factors away (Phase 2 deliverable 5, decision 0023
@@ -160,10 +161,14 @@ final class ResetIdentityFactors
      */
     public function reset(int $identityId, string $reason): array
     {
-        // Read before the transaction and cleared after it: see `cleared()`.
-        $address = $this->landlord()->table(Identity::TABLE)->where('id', $identityId)->value('email');
-
         try {
+            // Read before the transaction and cleared after it: see `cleared()`.
+            // Inside the try, so a database that cannot be reached here is
+            // diagnosed exactly as one that cannot be reached by the transaction
+            // below, rather than throwing a driver exception out of this method
+            // with the connection details in its message (AGENTS.md rule 12).
+            $address = $this->landlord()->table(Identity::TABLE)->where('id', $identityId)->value('email');
+
             $counts = $this->landlord()->transaction(function () use ($identityId, $reason): array {
                 // The identity row first, and under a lock: see the class
                 // docblock. `value()` rather than `first()`, because nothing here
@@ -237,12 +242,20 @@ final class ResetIdentityFactors
      * The address is read from the identity row, which holds it plain through
      * Phase 2 (decision 0017), and goes no further than the derivation: no address
      * reaches a key, a log line or an audit row.
+     *
+     * **It cannot throw.** The factors are gone, the password is gone and the
+     * audited entry saying so is committed, so a throw here would print a failure
+     * for work that succeeded and send the operator to run the command again on an
+     * account that no longer has anything to reset.
+     * {@see LoginGuard::clearAfterOperatorChange()} holds that rule: a missing
+     * derivation key skips the shared ladder and nothing else, with one line
+     * naming the setting.
      */
-    private function cleared(int $identityId, ?string $address): void
+    private function cleared(int $identityId, #[SensitiveParameter] ?string $address): void
     {
-        $this->guard->clearForIdentity(
+        $this->guard->clearAfterOperatorChange(
             $identityId,
-            $this->guard->pseudonymFor($address),
+            $address,
             $this->browsers->forget($identityId),
         );
     }

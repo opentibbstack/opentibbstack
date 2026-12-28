@@ -81,12 +81,37 @@ roles and access, in progress. Nothing released yet.
   the answer, because the wait is already in force and answering differently would say whether the
   account exists.
 
-  **A wait answers 429** with one sentence and `Retry-After`, identically for a known, an unknown and
-  a malformed address — asserted on status, body bytes, header and hash count. **No address,
-  readable or digested, reaches a Redis key, a log line or an audit row**: login protection writes
-  composed sentences naming a class or a setting rather than calling `report()`, because Laravel's
-  formatter writes an exception's stack trace and a trace taken underneath
+  **A wait answers 429** with one sentence saying how long, in whole minutes rounded up and in the
+  singular at one, identically for a known, an unknown and a malformed address — asserted on status,
+  body bytes, header and hash count. `Retry-After` carries the seconds. A client that asked for JSON
+  gets the sentence and one flag, `"wait": true`; `public/js/passkey.js` reads that flag and renders a
+  sentence of its page's own from a `data-wait` attribute, never anything from a response body, and
+  leaves the button alone because the ladder is charged **before** the challenge is consumed, so a
+  refused ceremony spends nothing.
+
+  **No address, readable or digested, reaches a Redis key, a log line or an audit row**: login
+  protection writes composed sentences naming a class or a setting rather than calling `report()`,
+  because Laravel's formatter writes an exception's stack trace and a trace taken underneath
   `VerifyCredentials::verify()` carries the typed address as an argument.
+
+  **And nothing a credential touches reaches a stack trace at all.** PHP writes the arguments of every
+  frame into a trace, truncated at fifteen characters, unless `zend.exception_ignore_args` is on — and
+  that is on in the shipped production `php.ini` and in nothing else, so with it off one reported
+  exception from below `VerifiesCredentials::verify()` would write the typed address and the first
+  fifteen characters of the password into the log. Every parameter that carries a password, a code, a
+  token, a secret or an address now carries `#[SensitiveParameter]`, on the **published contracts** as
+  well as the implementations so that an implementer sees the rule — which changes no signature.
+  `tests/Architecture/SensitiveParameterTest.php` walks the two source trees by reflection and fails
+  the check command on a missing one, with two probes and an exception list that is currently empty;
+  `tests/Feature/Identity/SignInTraceTest.php` turns the setting off, fails the audit write during a
+  sign-in with a correct password, and reads the log.
+
+  **The two operator commands cannot fail after their own commit.** Clearing the ladders and forgetting
+  the remembered browsers happens after the transaction, because Redis is not in it, and with no
+  derivation key the shared password ladder is the one thing skipped — with one line naming the setting
+  and saying the command succeeded. The address they read is now read inside the same `try`, so an
+  unreachable database there is diagnosed like any other rather than throwing a driver exception with
+  the connection details in its message.
 
   **It fails closed.** An unreachable Redis, and a missing or malformed derivation key, each answer
   503 on every sign-in surface and sign nobody in; the key refuses the boot outside `local` and

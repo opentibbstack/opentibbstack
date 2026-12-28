@@ -7,12 +7,13 @@
     row lock, and it was not counted: a refused attempt during a wait changes
     nothing at all.
 
-    The message is the exception's own: one sentence with no number in it, no
-    account state, no practice and no indication of whether an account exists.
-    Every address gets this page — one that holds an account, one that holds none,
-    and a value that is not an address — so nothing about reaching it says
-    anything about an account. How long is left is in the `Retry-After` header,
-    where a client reads it, and not in prose somebody screenshots.
+    The message is the exception's own: one sentence saying how long to wait, in
+    whole minutes rounded up and in the singular at one, with no account state, no
+    practice and no indication of whether an account exists. Every address gets
+    this page — one that holds an account, one that holds none, and a value that
+    is not an address — and gets the same sentence, because the seconds it is built
+    from are the same. `Retry-After` carries the seconds, which is what a client
+    reads.
 
     Inline styles and no layout, matching `errors/unavailable.blade.php`.
 --}}

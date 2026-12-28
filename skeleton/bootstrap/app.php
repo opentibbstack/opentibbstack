@@ -350,7 +350,13 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $exceptions->render(function (LoginThrottled $e, Request $request): SymfonyResponse {
             $response = $request->expectsJson()
-                ? response()->json(['message' => $e->getMessage()], SymfonyResponse::HTTP_TOO_MANY_REQUESTS)
+                // The flag, beside the sentence, because the passkey script may
+                // never render a response body: it picks one of the page's own
+                // sentences, and this is what tells it which.
+                ? response()->json(
+                    ['message' => $e->getMessage(), LoginThrottled::JSON_FLAG => true],
+                    SymfonyResponse::HTTP_TOO_MANY_REQUESTS,
+                )
                 : response()->view(
                     'errors.throttled',
                     ['message' => $e->getMessage()],

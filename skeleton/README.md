@@ -3008,7 +3008,10 @@ their own. At most ten rows per account, ninety days from `last_seen_at` enforce
 **row id** rather than the handle is what reaches Redis — the handle is a secret while its rows are
 live. It buys a separate ladder and nothing else: never the password, never a factor, never the shared
 counter. `ots:set-identity-password` and `ots:reset-identity-factors` delete an account's rows and clear
-its ladders, after their own transaction commits.
+its ladders, after their own transaction commits — and **nothing in that step may throw**: the password
+is already set, or the factors are already gone, and an exception there would print a failure for work
+that succeeded. With no `OTS_PSEUDONYM_KEY` the shared ladder is the one thing skipped, with one log
+line naming the setting and saying the command succeeded; it expires on its own within a day.
 
 **What is left.** Somebody who keeps one refused attempt every fifteen minutes against an address keeps
 a *brand-new* browser out of that account. The known-browser allowance is what makes that survivable
@@ -3016,9 +3019,22 @@ rather than fatal, and it only helps somebody who has signed in on that machine 
 
 ### The answer, and the record
 
-A wait answers **429** with one sentence — "Too many attempts. Try again later." — and `Retry-After`.
-Not the surface's own 422, because nothing about the request was read; and a status of its own is safe
-here only because all three kinds of address can reach it.
+A wait answers **429** with one sentence — "Too many attempts. Try again in 2 minutes." — and
+`Retry-After`. Not the surface's own 422, because nothing about the request was read; and a status of
+its own is safe here only because all three kinds of address can reach it.
+
+The sentence says how long, in **whole minutes rounded up**, with "1 minute" in the singular: somebody
+told one minute and refused at fifty-nine seconds reads the platform as broken, and nobody reading a
+screen can use seconds. It is the same sentence for every address, because the seconds it is built from
+are the same. `Retry-After` keeps the **seconds**, which is what the header is defined as.
+
+A client that asked for JSON gets the sentence and one flag, `"wait": true`. `public/js/passkey.js`
+reads that flag and renders a sentence of **its page's own**, carried on a `data-wait` attribute like
+every other sentence it can show — it may never render a response body, and a wait is not a refusal:
+nothing about the ceremony was wrong, so "that passkey was not accepted" would send somebody to look
+for a broken key. The script also leaves the button alone, because the account's ladder is charged
+**before** the challenge is consumed, so a refused ceremony spends nothing and the options in the page
+are still good.
 
 The audit record is bounded by its shape: `identity.sign_in_throttled` when a wait **starts or grows**,
 with `stage` and `wait` and nothing else, and **nothing at all** for an address that holds no account —
@@ -3031,6 +3047,27 @@ response the difference between an account that exists and one that does not.
 login protection writes are composed sentences naming a class or a setting — never `report()` with an
 exception object, because Laravel's formatter writes its stack trace and a trace taken underneath
 `VerifyCredentials::verify()` carries the typed address as an argument.
+
+### Nothing a credential touches reaches a stack trace
+
+PHP writes the arguments of every frame into an exception's trace, truncating a string at fifteen
+characters, unless `zend.exception_ignore_args` is on — and that is on in the shipped production
+`php.ini` and in nothing else: not in PHP itself, not on a developer machine, not in every container
+image. With it off, one reported exception from below `VerifiesCredentials::verify()` would write the
+typed address **and the first fifteen characters of the password** into the application log.
+
+So every parameter that carries a password, a code, a token, a secret or an address carries
+`#[SensitiveParameter]`, which replaces the argument with `Object(SensitiveParameterValue)` whatever
+the setting says. It is on the **published contracts** as well as the implementations, so an
+implementer sees the rule; that changes no signature.
+
+Two checks keep it there. `tests/Architecture/SensitiveParameterTest.php` walks every class under
+`packages/core/src` and `skeleton/app` by reflection — an attribute is a language construct, and a
+regular expression would pass on one written in a comment — and fails the check command on a string
+parameter named `email`, `address`, `password`, `code`, `token`, `verifier` or `secret` without it,
+with two probes so the walk cannot pass by reaching nothing and a reviewed exception list that is
+currently empty. `tests/Feature/Identity/SignInTraceTest.php` turns the setting off, makes the audit
+write fail during a sign-in with a correct password, and reads the log.
 
 ### It fails closed
 

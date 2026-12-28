@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Identity;
 
+use SensitiveParameter;
+
 /**
  * One typed password, checked before it is hashed (Phase 2 deliverable 3,
  * task T9).
@@ -73,7 +75,7 @@ final readonly class PasswordInput
      * @param  int  $bytes  The length in bytes, which is always countable.
      */
     private function __construct(
-        public ?string $password,
+        #[SensitiveParameter] public ?string $password,
         public ?PasswordRefusal $refusal,
         public int $characters,
         public int $bytes,
@@ -82,7 +84,7 @@ final readonly class PasswordInput
     /**
      * Check one typed password.
      */
-    public static function of(string $password): self
+    public static function of(#[SensitiveParameter] string $password): self
     {
         $bytes = strlen($password);
 

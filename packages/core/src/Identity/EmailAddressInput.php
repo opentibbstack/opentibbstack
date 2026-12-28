@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Identity;
 
+use SensitiveParameter;
+
 /**
  * Whether an email address typed by a person may be stored, and what it folds to
  * (AGENTS.md rule 22, Phase 2 task T2a).
@@ -111,7 +113,7 @@ final readonly class EmailAddressInput
      *                       is not a measurement.
      */
     private function __construct(
-        public ?string $address,
+        #[SensitiveParameter] public ?string $address,
         public ?EmailAddressRefusal $refusal,
         public int $length,
     ) {}
@@ -119,7 +121,7 @@ final readonly class EmailAddressInput
     /**
      * Check one typed address, and fold it if it passes.
      */
-    public static function of(string $email): self
+    public static function of(#[SensitiveParameter] string $email): self
     {
         // trim() is byte-safe and runs before the encoding check on purpose: it
         // cannot corrupt invalid UTF-8 and it is what decides "nothing was

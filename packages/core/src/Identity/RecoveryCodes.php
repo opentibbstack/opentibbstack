@@ -311,8 +311,11 @@ final class RecoveryCodes implements VerifiesRecoveryCodes
      *
      * @throws SignInUnavailable
      */
-    private function written(int $identityId, array $codes, array $rows): ?array
-    {
+    private function written(
+        int $identityId,
+        #[SensitiveParameter] array $codes,
+        #[SensitiveParameter] array $rows,
+    ): ?array {
         try {
             return $this->landlord()->transaction(function () use ($identityId, $codes, $rows): ?array {
                 // The identity row first, before any code row is read or written

@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Contracts;
 
+use SensitiveParameter;
+
 /**
  * The handoff from central sign-in to a practice subdomain (Phase 2 deliverable
  * 3, decisions 0004 and 0024, task T10).
@@ -173,7 +175,7 @@ interface HandsOffToTenant
      * @param  string  $token  The token from the request body.
      * @return array{entered: bool, refusal_origin: ?string}
      */
-    public function enter(string $token): array;
+    public function enter(#[SensitiveParameter] string $token): array;
 
     /**
      * Leave a practice: end this host's session, audited, and answer where the

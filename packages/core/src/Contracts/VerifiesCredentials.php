@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace OpenTibbStack\Core\Contracts;
 
+use SensitiveParameter;
+
 /**
  * Checks one typed credential on the central host, and ends a session
  * (Phase 2 deliverable 3, decision 0004, task T9).
@@ -58,6 +60,15 @@ interface VerifiesCredentials
      * state has been stored. False: refused, for a reason the caller is never
      * told. Costs exactly one hash comparison either way.
      *
+     * Both parameters carry `#[SensitiveParameter]`, which is part of the
+     * contract rather than decoration: PHP writes a stack trace with the first
+     * fifteen characters of every scalar argument unless
+     * `zend.exception_ignore_args` is on, so an exception reported from anywhere
+     * below this call would otherwise put the address and the start of the
+     * password in the application log (`AGENTS.md` rule 11). An implementer who
+     * drops the attribute reintroduces that, and
+     * `tests/Architecture/SensitiveParameterTest.php` fails the check command.
+     *
      * @param  string  $email  Exactly as typed. Folded, checked and never
      *                         echoed by the implementation; a caller that holds
      *                         something which is not a string passes an empty
@@ -65,7 +76,10 @@ interface VerifiesCredentials
      * @param  string  $password  Exactly as typed. Never logged, never put in a
      *                            message, never audited.
      */
-    public function verify(string $email, string $password): bool;
+    public function verify(
+        #[SensitiveParameter] string $email,
+        #[SensitiveParameter] string $password,
+    ): bool;
 
     /**
      * End whatever this session held, having audited it.

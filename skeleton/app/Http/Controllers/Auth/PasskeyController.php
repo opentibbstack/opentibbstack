@@ -95,6 +95,23 @@ final class PasskeyController extends Controller
         .'connection.';
 
     /**
+     * What the page says when a wait is in force (Phase 2 deliverable 14, task
+     * T18).
+     *
+     * **Not the refusal sentence.** Nothing about the ceremony was wrong and the
+     * server read none of it, so "that passkey was not accepted" would send
+     * somebody to look for a broken key. It is a sentence of this page's own,
+     * carried on a data attribute like every other one, because the script may
+     * never render a response body.
+     *
+     * It carries **no number**, unlike the sentence the HTML pages show: this one
+     * is written into the page when the page is built and would be wrong by the
+     * time anybody read it. The browser's own answer carries the seconds in
+     * `Retry-After` for anything that wants them.
+     */
+    public const string WAIT = 'Too many attempts. Wait a few minutes, then try again.';
+
+    /**
      * Show the registration ceremony.
      */
     public function showEnrolment(VerifiesPasskeys $passkeys, ChoosesSecondFactor $landing): View|RedirectResponse
@@ -115,6 +132,7 @@ final class PasskeyController extends Controller
             'browserFailure' => self::BROWSER_FAILURE,
             'retry' => self::RETRY,
             'unsupported' => self::UNSUPPORTED,
+            'wait' => self::WAIT,
         ]);
     }
 
@@ -146,6 +164,7 @@ final class PasskeyController extends Controller
             'browserFailure' => self::BROWSER_FAILURE,
             'retry' => self::RETRY,
             'unsupported' => self::UNSUPPORTED,
+            'wait' => self::WAIT,
             'totp' => $landing->offersTotp(),
             'recovery' => $landing->offersRecovery(),
         ]);

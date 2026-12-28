@@ -118,6 +118,16 @@ final class ReAuthenticateController extends Controller
         .'connection.';
 
     /**
+     * What the page says when a wait is in force (Phase 2 deliverable 14, task
+     * T18).
+     *
+     * `PasskeyController::WAIT`'s sentence and its reasons, repeated here rather
+     * than named across the two controllers: each page carries its own sentences
+     * on its own data attributes, and the two screens are free to diverge.
+     */
+    public const string WAIT = 'Too many attempts. Wait a few minutes, then try again.';
+
+    /**
      * The header this page sends.
      *
      * It says which kinds of credential the account holds, which is a fact about
@@ -233,6 +243,7 @@ final class ReAuthenticateController extends Controller
                 'browserFailure' => self::BROWSER_FAILURE,
                 'retry' => self::RETRY,
                 'unsupported' => self::UNSUPPORTED,
+                'wait' => self::WAIT,
             ], $status)
             ->header('Cache-Control', self::NO_STORE);
     }

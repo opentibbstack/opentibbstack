@@ -18,6 +18,7 @@ use OpenTibbStack\Core\Console\LandlordMigrations;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Models\Landlord\Identity;
+use SensitiveParameter;
 
 /**
  * Gives one identity its password (Phase 2 deliverable 3, task T9).
@@ -145,7 +146,7 @@ final class SetIdentityPassword
      *
      * @throws IdentityPasswordRefused when the stored password is unchanged.
      */
-    public function set(int $identityId, string $password): Identity
+    public function set(int $identityId, #[SensitiveParameter] string $password): Identity
     {
         $checked = PasswordInput::of($password);
 
@@ -169,14 +170,19 @@ final class SetIdentityPassword
 
         $hash = $this->hasher->make($checked->password);
 
-        // Read before the transaction and cleared after it: see `cleared()`. Off
-        // the query builder rather than the model, which is how
-        // {@see ResetIdentityFactors} reads the same value: one habit, and the
-        // address never becomes an attribute on an instance this method then
-        // passes around.
-        $address = $this->landlord()->table(Identity::TABLE)->where('id', $identityId)->value('email');
-
         try {
+            // Read before the transaction and cleared after it: see `cleared()`.
+            // Off the query builder rather than the model, which is how
+            // {@see ResetIdentityFactors} reads the same value: one habit, and the
+            // address never becomes an attribute on an instance this method then
+            // passes around.
+            //
+            // Inside the try, so a database that cannot be reached here is
+            // diagnosed exactly as one that cannot be reached by the transaction
+            // below, rather than throwing a driver exception out of this method
+            // with the connection details in its message (AGENTS.md rule 12).
+            $address = $this->landlord()->table(Identity::TABLE)->where('id', $identityId)->value('email');
+
             $set = $this->landlord()->transaction(function () use ($identity, $identityId, $hash): Identity {
                 // The identity row first, before anything else is read or written
                 // (decision 0023 section 6): one lock order across the whole
@@ -249,12 +255,19 @@ final class SetIdentityPassword
      * The address is read from the identity row, which holds it plain through
      * Phase 2 (decision 0017), and goes no further than the derivation: no
      * address reaches a key, a log line or an audit row.
+     *
+     * **It cannot throw.** The password is set and the entry saying so is
+     * committed, so a throw here would print a failure for work that succeeded and
+     * send the operator to run the command again.
+     * {@see LoginGuard::clearAfterOperatorChange()} holds that rule: a missing
+     * derivation key skips the shared ladder and nothing else, with one line
+     * naming the setting.
      */
-    private function cleared(int $identityId, ?string $address): void
+    private function cleared(int $identityId, #[SensitiveParameter] ?string $address): void
     {
-        $this->guard->clearForIdentity(
+        $this->guard->clearAfterOperatorChange(
             $identityId,
-            $this->guard->pseudonymFor($address),
+            $address,
             $this->browsers->forget($identityId),
         );
     }

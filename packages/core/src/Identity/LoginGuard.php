@@ -282,22 +282,64 @@ final readonly class LoginGuard
      * has committed, because Redis is not in it and a clear that happened inside a
      * rolled-back transaction would be a clear nothing undid.
      *
-     * @param  string  $pseudonym  The account's address, keyed. The address is
-     *                             readable from the identity row through Phase 2
-     *                             (decision 0017), so the shared ladder can be
-     *                             named here and nowhere else.
+     * ## Nothing here may throw
+     *
+     * The password is already set, or the factors are already gone, and the entry
+     * saying so is already committed. A method that threw after that point would
+     * make the command print a failure for work that succeeded, and the operator
+     * would run it again. So:
+     *
+     *  - the two ladders keyed by the identity id are cleared first, because they
+     *    need nothing but the id and are the ones a locked-out person is waiting
+     *    on;
+     *  - the shared password ladder is keyed by a derivation of the address, so it
+     *    is **skipped** — and only it — when `OTS_PSEUDONYM_KEY` is missing or
+     *    malformed, with one line naming the setting. The account's shared ladder
+     *    then keeps whatever it had until it expires, which is at most a day;
+     *  - a Redis that cannot be reached is already swallowed inside
+     *    {@see AttemptCounter::clear()}, for the same reason.
+     *
+     * @param  string|null  $address  The account's address, read from the identity
+     *                                row, which holds it plain through Phase 2
+     *                                (decision 0017). Null when the row could not
+     *                                be read, which skips the shared ladder in the
+     *                                same way. It goes no further than the
+     *                                derivation.
      * @param  list<string>  $browserRowIds  The rows that have just been deleted,
      *                                       from {@see KnownBrowsers::forget()}.
      */
-    public function clearForIdentity(int $identityId, string $pseudonym, array $browserRowIds): void
-    {
-        $this->counter->clear(AttemptCounter::SCOPE_PASSWORD.$pseudonym);
+    public function clearAfterOperatorChange(
+        int $identityId,
+        #[SensitiveParameter] ?string $address,
+        array $browserRowIds,
+    ): void {
         $this->counter->clear(AttemptCounter::SCOPE_FACTOR.$identityId);
         $this->counter->clear(AttemptCounter::SCOPE_ENROLMENT.$identityId);
 
         foreach ($browserRowIds as $rowId) {
             $this->counter->clear(AttemptCounter::SCOPE_PASSWORD_BROWSER.$rowId);
         }
+
+        if ($address === null) {
+            return;
+        }
+
+        try {
+            $pseudonym = $this->pseudonymFor($address);
+        } catch (LoginLimitUnavailable) {
+            // `pseudonymFor()` has already written the line that names the
+            // setting. This one says what was *not* done because of it, so an
+            // operator reading the log knows the command still succeeded.
+            Log::error(
+                'OTS could not clear the shared sign-in wait ladder for an account an operator has just changed, '
+                .'because the derivation key is unusable. The account\'s own ladders and its remembered browsers '
+                .'were cleared. The shared ladder expires on its own within a day. The command succeeded.',
+            );
+
+            return;
+        }
+
+        $this->counter->clear(AttemptCounter::SCOPE_PASSWORD.$pseudonym);
     }
 
     /**

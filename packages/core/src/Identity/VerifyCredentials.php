@@ -16,6 +16,7 @@ use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\WritesAudit;
 use OpenTibbStack\Core\Database\DriverDiagnosis;
 use OpenTibbStack\Core\Models\Landlord\Identity;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -162,8 +163,10 @@ final class VerifyCredentials implements VerifiesCredentials
      * @throws LoginLimitUnavailable when the attempt could not be counted, which
      *                               fails closed as a 503.
      */
-    public function verify(string $email, string $password): bool
-    {
+    public function verify(
+        #[SensitiveParameter] string $email,
+        #[SensitiveParameter] string $password,
+    ): bool {
         $input = EmailAddressInput::of($email);
 
         // The handle this attempt is charged against, derived **before** anything
@@ -257,7 +260,7 @@ final class VerifyCredentials implements VerifiesCredentials
      * @param  string  $address  A folded, accepted address from
      *                           {@see EmailAddressInput}.
      */
-    private function identityFor(string $address): ?Identity
+    private function identityFor(#[SensitiveParameter] string $address): ?Identity
     {
         $identity = Identity::forEmail($address)->first();
 
