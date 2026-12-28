@@ -6,10 +6,14 @@ namespace Tests\Support;
 
 use Illuminate\Testing\TestResponse;
 use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
+use OpenTibbStack\Core\Contracts\ReAuthenticates;
 use OpenTibbStack\Core\Contracts\VerifiesPasskeys;
+use OpenTibbStack\Core\Identity\PasskeyAssertion;
 use OpenTibbStack\Core\Identity\PasskeyCeremonies;
 use OpenTibbStack\Core\Identity\PasskeyFactor;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
+use OpenTibbStack\Core\Identity\ReAuthentication;
+use OpenTibbStack\Core\Identity\RecentFactor;
 use OpenTibbStack\Core\Identity\RequirePasskeys;
 use OpenTibbStack\Core\Identity\SecondFactorLanding;
 use OpenTibbStack\Core\Identity\VerifyPasskey;
@@ -71,9 +75,15 @@ trait PasskeyFixtures
             SecondFactorLanding::class,
             ChoosesSecondFactor::class,
             PasskeyCeremonies::class,
+            // The shared half of an assertion (task T17 PR B). It holds the
+            // ceremonies, and the two services below hold it, so forgetting only
+            // them would rebuild them around a stale relying party.
+            PasskeyAssertion::class,
             VerifyPasskey::class,
             VerifiesPasskeys::class,
             RequirePasskeys::class,
+            ReAuthentication::class,
+            ReAuthenticates::class,
         ] as $singleton) {
             $this->app->forgetInstance($singleton);
         }
@@ -107,6 +117,27 @@ trait PasskeyFixtures
         $purpose = session()->get(PendingSecondFactor::PASSKEY_CHALLENGE_PURPOSE_KEY);
 
         return is_string($purpose) ? $purpose : null;
+    }
+
+    /**
+     * The re-authentication challenge this session is holding, raw (task T17
+     * PR B).
+     *
+     * A different key from {@see passkeyChallenge()}, which is the whole point:
+     * the two vocabularies are what keep a sign-in challenge from satisfying a
+     * confirmation and the reverse.
+     */
+    protected function recentChallenge(): string
+    {
+        $stored = session()->get(RecentFactor::CHALLENGE_KEY);
+
+        if (! is_string($stored)) {
+            return '';
+        }
+
+        $raw = base64_decode($stored, true);
+
+        return is_string($raw) ? $raw : '';
     }
 
     /**

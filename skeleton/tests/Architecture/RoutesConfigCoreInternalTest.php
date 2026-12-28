@@ -74,6 +74,8 @@ $allowed = [
         'OpenTibbStack\Core\Identity\SignInUnavailable' => 'its render rule (task T9)',
         'OpenTibbStack\Core\Identity\RequirePasskeys' => 'the passkey availability alias (task T13)',
         'OpenTibbStack\Core\Identity\EnforceSessionLifetime' => 'the session gate alias, and its slot in the middleware priority list (task T17)',
+        'OpenTibbStack\Core\Identity\RequireRecentFactor' => 'the recent-factor alias, and its slot in the middleware priority list (task T17 PR B)',
+        'OpenTibbStack\Core\Identity\ReAuthenticationUnavailable' => 'its render rule (task T17 PR B)',
     ],
     'config/multitenancy.php' => [
         'OpenTibbStack\Core\Tenancy\SubdomainTenantFinder' => 'the tenant finder (task T5)',

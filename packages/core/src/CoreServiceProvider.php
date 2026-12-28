@@ -62,6 +62,7 @@ use OpenTibbStack\Core\Contracts\ChoosesSecondFactor;
 use OpenTibbStack\Core\Contracts\CompletesSignIn;
 use OpenTibbStack\Core\Contracts\HandsOffToTenant;
 use OpenTibbStack\Core\Contracts\PermissionRegistry;
+use OpenTibbStack\Core\Contracts\ReAuthenticates;
 use OpenTibbStack\Core\Contracts\VerifiesCredentials;
 use OpenTibbStack\Core\Contracts\VerifiesPasskeys;
 use OpenTibbStack\Core\Contracts\VerifiesRecoveryCodes;
@@ -80,11 +81,15 @@ use OpenTibbStack\Core\Identity\HandoffLifetime;
 use OpenTibbStack\Core\Identity\HandoffSession;
 use OpenTibbStack\Core\Identity\HandoffTokens;
 use OpenTibbStack\Core\Identity\MaySignIn;
+use OpenTibbStack\Core\Identity\PasskeyAssertion;
 use OpenTibbStack\Core\Identity\PasskeyCeremonies;
 use OpenTibbStack\Core\Identity\PasskeyScope;
 use OpenTibbStack\Core\Identity\PendingSecondFactor;
+use OpenTibbStack\Core\Identity\ReAuthentication;
+use OpenTibbStack\Core\Identity\RecentFactor;
 use OpenTibbStack\Core\Identity\RecoveryCodes;
 use OpenTibbStack\Core\Identity\RequirePasskeys;
+use OpenTibbStack\Core\Identity\RequireRecentFactor;
 use OpenTibbStack\Core\Identity\ResetIdentityFactors;
 use OpenTibbStack\Core\Identity\SecondFactorEnrolment;
 use OpenTibbStack\Core\Identity\SecondFactorLanding;
@@ -95,6 +100,7 @@ use OpenTibbStack\Core\Identity\SetIdentityPassword;
 use OpenTibbStack\Core\Identity\SignableIdentity;
 use OpenTibbStack\Core\Identity\SignInSession;
 use OpenTibbStack\Core\Identity\TenantHandoff;
+use OpenTibbStack\Core\Identity\TotpAttempt;
 use OpenTibbStack\Core\Identity\VerifyCredentials;
 use OpenTibbStack\Core\Identity\VerifyPasskey;
 use OpenTibbStack\Core\Identity\VerifyTotp;
@@ -353,6 +359,15 @@ final class CoreServiceProvider extends ServiceProvider
                 static fn (): int => CarbonImmutable::now()->getTimestamp(),
             ),
         );
+        // The pass a sensitive action asks for (task T17 PR B). A fourth session
+        // vocabulary, with the session as a factory for the reason above.
+        $this->app->singleton(
+            RecentFactor::class,
+            static fn (Application $app): RecentFactor => new RecentFactor(
+                static fn (): Session => $app->make(Session::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
         $this->app->singleton(
             SessionDeadlines::class,
             static fn (Application $app): SessionDeadlines => new SessionDeadlines(
@@ -419,12 +434,28 @@ final class CoreServiceProvider extends ServiceProvider
             ),
         );
 
+        // The comparison and the conditional write both surfaces that check a
+        // code share (task T17 PR B). The generator arrives as a **factory**
+        // rather than an instance, because `Tests\Support\CountsTotpOperations`
+        // replaces the binding and forgets the services in front of it: a
+        // generator captured here would survive that, and the cost test would
+        // count nothing while passing.
+        $this->app->singleton(
+            TotpAttempt::class,
+            static fn (Application $app): TotpAttempt => new TotpAttempt(
+                $app->make(DatabaseManager::class),
+                static fn (): GeneratesTotpCodes => $app->make(GeneratesTotpCodes::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
+
         $this->app->singleton(
             VerifyTotp::class,
             static fn (Application $app): VerifyTotp => new VerifyTotp(
                 $app->make(WritesAudit::class),
                 $app->make(DatabaseManager::class),
                 $app->make(GeneratesTotpCodes::class),
+                $app->make(TotpAttempt::class),
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),
                 $app->make(CredentialVersion::class),
@@ -521,12 +552,22 @@ final class CoreServiceProvider extends ServiceProvider
             ),
         );
 
+        // The parts of an assertion both surfaces share (task T17 PR B).
+        $this->app->singleton(
+            PasskeyAssertion::class,
+            static fn (Application $app): PasskeyAssertion => new PasskeyAssertion(
+                $app->make(PasskeyCeremonies::class),
+                $app->make(DatabaseManager::class),
+            ),
+        );
+
         $this->app->singleton(
             VerifyPasskey::class,
             static fn (Application $app): VerifyPasskey => new VerifyPasskey(
                 $app->make(WritesAudit::class),
                 $app->make(DatabaseManager::class),
                 $app->make(PasskeyCeremonies::class),
+                $app->make(PasskeyAssertion::class),
                 $app->make(PendingSecondFactor::class),
                 $app->make(SecondFactorEnrolment::class),
                 $app->make(CredentialVersion::class),
@@ -601,6 +642,7 @@ final class CoreServiceProvider extends ServiceProvider
                 $app->make(HandoffAdmission::class),
                 $app->make(HandoffTokens::class),
                 $app->make(SessionLifetime::class),
+                $app->make(RecentFactor::class),
             ),
         );
 
@@ -612,7 +654,72 @@ final class CoreServiceProvider extends ServiceProvider
             static fn (Application $app): CompletesSignIn => $app->make(SignInSession::class),
         );
 
+        $this->registerReAuthentication();
+
         $this->registerHandoff();
+    }
+
+    /**
+     * Re-authentication for a sensitive action (Phase 2 deliverable 13, decision
+     * 0026 section 13, task T17 PR B).
+     *
+     * {@see ReAuthentication} takes {@see SignInSession} rather than a guard or a
+     * request: the signed-in account is read through the one class allowed to
+     * reach the guard (decision 0022 section 1), and through the resolver that
+     * tells a failed lookup from an empty one, so a correct code is never answered
+     * with "that code is not correct" because a database was unreachable.
+     *
+     * It is registered after {@see registerSignIn()}'s own singleton and closes no
+     * construction cycle: {@see SignInSession} names {@see RecentFactor} and
+     * nothing names {@see ReAuthentication}.
+     */
+    private function registerReAuthentication(): void
+    {
+        $this->app->singleton(
+            ReAuthentication::class,
+            static fn (Application $app): ReAuthentication => new ReAuthentication(
+                $app->make(WritesAudit::class),
+                $app->make(DatabaseManager::class),
+                $app->make(SignInSession::class),
+                $app->make(RecentFactor::class),
+                $app->make(SessionLifetime::class),
+                $app->make(CredentialVersion::class),
+                $app->make(SecondFactorEnrolment::class),
+                $app->make(TotpAttempt::class),
+                $app->make(PasskeyAssertion::class),
+                $app->make(PasskeyCeremonies::class),
+                $app->make(SecondFactorLanding::class),
+                static fn (): int => CarbonImmutable::now()->getTimestamp(),
+            ),
+        );
+
+        // Through the contract as well, because that is the only name an
+        // application may use (decision 0014 section 2) and the one the
+        // re-authentication controller type-hints.
+        $this->app->singleton(
+            ReAuthenticates::class,
+            static fn (Application $app): ReAuthenticates => $app->make(ReAuthentication::class),
+        );
+
+        $this->app->singleton(
+            RequireRecentFactor::class,
+            static fn (Application $app): RequireRecentFactor => new RequireRecentFactor(
+                $app->make(RecentFactor::class),
+                $app->make(NeutralNotFound::class),
+                static function () use ($app): ?string {
+                    try {
+                        return $app->make(UrlGenerator::class)
+                            ->route(RequireRecentFactor::ROUTE, [], absolute: false);
+                    } catch (RouteNotFoundException) {
+                        // An application may have replaced the page. A missing
+                        // route falls back to the neutral page rather than
+                        // throwing out of middleware — `Access\CentralRoute`'s
+                        // rule for the sign-in redirect.
+                        return null;
+                    }
+                },
+            ),
+        );
     }
 
     /**

@@ -14,6 +14,7 @@ use OpenTibbStack\Core\Access\RequirePermission;
 use OpenTibbStack\Core\Access\RouteDeclarations;
 use OpenTibbStack\Core\Identity\EnforceSessionLifetime;
 use OpenTibbStack\Core\Identity\RequirePasskeys;
+use OpenTibbStack\Core\Identity\RequireRecentFactor;
 use Tests\TestCase;
 
 /*
@@ -281,6 +282,98 @@ it('still runs the CSRF check on both sign-in POSTs', function (string $name): v
     // the CSRF check.
     expect(t9IndexOf(t9RouteMiddleware($name), PreventRequestForgery::class))->toBeGreaterThan(-1);
 })->with(['ots.sign-in.attempt', 'ots.sign-out']);
+
+it('runs the recent-factor gate after the permission check and before the CSRF check', function (): void {
+    // Task T17 PR B, decision 0026 section 13. Three orderings, each a rule:
+    //
+    //  - after the session gate, because asking a session that is already over to
+    //    prove itself again is the wrong question;
+    //  - after the three declarations, because somebody who holds no identity, or
+    //    holds it but not the permission, must meet that declaration's own answer.
+    //    A prompt to confirm says "this route exists and you may use it", which
+    //    AccessDenied's 403 does not say of a route the person has no permission
+    //    on;
+    //  - before PreventRequestForgery, for the reason every server-resolved
+    //    refusal above it answers first.
+    //
+    // It is in the priority list at all, which `ots.passkeys` deliberately is not:
+    // the list is what the sorter orders a route's middleware by, and an alias
+    // left out of it lands after every prioritised entry — which would put this
+    // after the CSRF check.
+    $priority = t9Priority();
+
+    $recent = t9IndexOf($priority, RequireRecentFactor::class);
+
+    expect($recent)->toBeGreaterThan(-1)
+        ->and(t9IndexOf($priority, EnforceSessionLifetime::class))->toBeLessThan($recent)
+        ->and(t9IndexOf($priority, CentralRoute::class))->toBeLessThan($recent)
+        ->and(t9IndexOf($priority, PracticeRoute::class))->toBeLessThan($recent)
+        ->and(t9IndexOf($priority, RequirePermission::class))->toBeLessThan($recent)
+        ->and($recent)->toBeLessThan(t9IndexOf($priority, PreventRequestForgery::class));
+});
+
+it('keeps the recent-factor gate out of the four access declarations', function (): void {
+    // It is not one: RouteDeclarations counts four aliases, so a route carrying
+    // it still declares exactly one access rule and the pinned route table is
+    // unchanged.
+    expect(RouteDeclarations::aliases())->not->toContain(RequireRecentFactor::ALIAS)
+        ->and(RouteDeclarations::aliases())->toHaveCount(4);
+});
+
+it('puts no recent-factor gate on any production route yet', function (): void {
+    // Task T17 PR B ships the middleware, the page and the audit action; task T16
+    // is the first consumer. This is the assertion that says so, so that the day
+    // a route gains the alias it is a visible diff in this file rather than a
+    // silent change to what the platform asks for.
+    app(HttpKernel::class);
+
+    $gated = [];
+
+    foreach (app(Router::class)->getRoutes()->getRoutes() as $route) {
+        if (t9IndexOf(
+            array_values(array_map(
+                static fn (mixed $entry): string => is_string($entry) ? $entry : get_debug_type($entry),
+                app(Router::class)->gatherRouteMiddleware($route),
+            )),
+            RequireRecentFactor::class,
+        ) > -1) {
+            $gated[] = $route->methods()[0].' /'.ltrim($route->uri(), '/');
+        }
+    }
+
+    expect($gated)->toBe([]);
+});
+
+it('runs the host rule before the recent-factor prompt on every re-authentication route', function (string $name): void {
+    // The three pages themselves carry no `ots.recent` — a prompt that required
+    // itself would be a redirect loop — and they keep the ordering every other
+    // central route has: the host rule answers before the CSRF check, so a POST
+    // with no token on a practice subdomain is the neutral 404 and not a 419.
+    $middleware = t9RouteMiddleware($name);
+
+    expect(t9IndexOf($middleware, RequireRecentFactor::class))->toBe(-1)
+        ->and(t9IndexOf($middleware, CentralRoute::class))->toBeGreaterThan(-1)
+        ->and(t9IndexOf($middleware, CentralRoute::class))
+        ->toBeLessThan(t9IndexOf($middleware, PreventRequestForgery::class));
+})->with([
+    'ots.re-authenticate',
+    'ots.re-authenticate.attempt',
+    'ots.re-authenticate.passkey.attempt',
+]);
+
+it('runs the host rule before the passkey availability check on the confirmation POST', function (): void {
+    // The same rule the four sign-in passkey routes have, for the same reason: an
+    // installation with passkeys off must not answer its neutral page before the
+    // host rule did.
+    $middleware = t9RouteMiddleware('ots.re-authenticate.passkey.attempt');
+
+    $central = t9IndexOf($middleware, CentralRoute::class);
+    $passkeys = t9IndexOf($middleware, RequirePasskeys::class);
+
+    expect($central)->toBeGreaterThan(-1)
+        ->and($passkeys)->toBeGreaterThan(-1)
+        ->and($central)->toBeLessThan($passkeys);
+});
 
 it('does not trust a same-site origin', function (): void {
     // PreventRequestForgery accepts `Sec-Fetch-Site: same-origin` always, and

@@ -9,9 +9,9 @@ closes with "Nothing can end a session that is already signed in: Phase 2 has no
 sign-out-everywhere and no AuthenticateSession in the stack. Deliverable 13 (task T17) owes all
 three." This file answers what replaces all three, and how long a session lives.
 
-Task T17 ships in two pull requests. This file describes **PR A**: the timeouts, the stamp,
-sign-out everywhere and the cookie rules. PR B, re-authentication for a sensitive action, is not
-approved and gets its own plan and its own section here when it is.
+Task T17 ships in two pull requests. Sections 1 to 12 describe **PR A**: the timeouts, the stamp,
+sign-out everywhere and the cookie rules. Section 13 describes **PR B**, re-authentication for a
+sensitive action, which Max approved on 2026-12-28.
 
 ## Decision
 
@@ -31,7 +31,8 @@ approved and gets its own plan and its own section here when it is.
   still fail the first scan.
 - `ots.factor_at` and `ots.factor_method` keep their meaning from decision 0022 and are not
   renamed. They answer "which factor opened this session"; these three answer "may this session
-  still act".
+  still act". A re-authentication moves **neither** of them and writes a fourth vocabulary of its
+  own (section 13).
 
 ### 2. The version is the number read under the lock, and that narrows the decision 0023 section 7 window
 
@@ -281,6 +282,112 @@ approved and gets its own plan and its own section here when it is.
 - **Two requests meeting the same expired session write two entries.** Nothing deduplicates them,
   and deduplicating would need that same lock.
 
+### 13. Re-authentication for a sensitive action
+
+- `Identity\RequireRecentFactor`, alias `ots.recent`, declared by a route. **Not an access
+  declaration**: `Access\RouteDeclarations` counts four aliases and this is not one, so a route
+  carrying it still declares exactly one rule and the pinned route table does not change. It **is**
+  in the middleware priority list, which `Identity\RequirePasskeys` deliberately is not, because
+  the list is what Laravel sorts a route's middleware by and an alias left out of it lands after
+  every prioritised entry — which would put this after the CSRF check.
+- Its slot is immediately after `Access\RequirePermission` and immediately before
+  `PreventRequestForgery`. **After the two declarations and the permission check**, because
+  somebody who holds no identity, or holds it but not the permission, must meet that declaration's
+  own answer: a prompt to confirm says "this route exists and you may use it", which
+  `Exceptions\AccessDenied`'s 403 does not say of a route the person has no permission on.
+  **Before `PreventRequestForgery`**, keeping task T9's rule that everything refusing on a
+  server-resolved fact answers ahead of the CSRF check; it writes nothing and reads only the
+  session and a user the guard has already resolved.
+- A signed-in session with no recent pass is answered with **303** to `GET /re-authenticate`, a
+  relative URL with nothing attached, and a request that expects JSON with **403** and one
+  sentence. 303 for `Identity\SessionEnded`'s reason: the stopped request may be a POST. **403 and
+  not that page's 401**, because there nobody is authenticated any more and a client should discard
+  what it holds, while here the session is entirely valid and only a recent proof is missing. 403
+  is the status this platform already answers "signed in, and refused" with.
+- **300 seconds, and a constant.** Not an operator setting: section 7's two deadlines are settings
+  because an operator genuinely needs to shorten them, and nothing asks for this one — a
+  configurable window would need its own range, its own boot refusal and its own rule about how it
+  relates to the idle deadline. Inclusive at the limit, as `PendingSecondFactor::isPending()` is.
+  **A pass whose time lies in the future is not recent**, and neither is such a challenge: a clock
+  that moved backwards, or a session somebody has edited, is not a reason to trust a proof.
+- **Only `totp` or `passkey` counts. A recovery code does not** — the pair
+  `Identity\RecoveryCodes::REPLACEMENT_METHODS` already names, for decision 0023 section 5's
+  reason: a code is the way back into an account whose factor is not to hand, it is single use, and
+  spending one says the factor was unavailable. An account whose only usable credential is a
+  recovery code cannot exist, because a code requires a confirmed factor and so does a sign-in; the
+  reachable dead end is a passkey-only account on an installation with passkeys switched off, which
+  is told to ask an operator and whose way back is `ots:reset-identity-factors`, or off the
+  canonical central host, which is told where its passkey works. Decision 0021 keeps those two
+  apart deliberately, and so does this.
+- **A fourth session vocabulary, `ots.recent_*`, owned by `Identity\RecentFactor`** and pinned to
+  that one file by `GuardCallBoundaryTest`'s sweep, beside `ots.pending_*`, `ots.second_factor*`,
+  `ots.factor_*`, `ots.passkey_challenge*`, `ots.handoff_*` and `ots.session_*`. Six keys: the pass
+  time, the method, the identity it belongs to, and a challenge with its time and its identity.
+- **`ots.factor_at` and `ots.factor_method` are not reused and not moved.** They answer *which
+  factor opened this session*, which the Phase 4 security dashboard reads; they legitimately hold
+  `recovery`; and they carry no identity beside them, so reading a capability off them would rest
+  on an invariant held up by an architecture test rather than on data — and task T16 is about to
+  make one session act as two accounts.
+- **The sign-in records the pass, with the time the factor was checked.**
+  `Identity\SignInSession::complete()` calls `RecentFactor::record()` beside `SessionLifetime::stamp()`,
+  using the pass time read out of the pending state. It runs when somebody presses Continue, which
+  may be up to ten minutes later, and stamping the pass with the press would hand a fresh five
+  minutes to a proof that is already stale. A recovery-code sign-in records nothing. That is the one
+  source the gate reads.
+- `completeFromHandoff()` records none. It signs somebody in on a **practice** host, and the gate is
+  reachable only on a central host in this release.
+- **A sign-in challenge can never satisfy a re-authentication, or the reverse**, because the two are
+  not in the same place rather than because a purpose string says so: `ots.passkey_challenge*` is
+  cleared by a completed sign-in, and the sign-in screens that read it declare
+  `ots.central:pending`, which a signed-in session does not satisfy. A challenge is bound to one
+  identity, consumed before verification, and replaced on every page load — so a second tab
+  invalidates the first, for decision 0021 section 5's reason.
+- **Single use still holds, across both surfaces.** The authenticator path uses the same conditional
+  `UPDATE` on `identity_totp.last_step` that `VerifyTotp` does, so the code that just signed
+  somebody in is refused here. That is correct: single use is a property of the factor row and not
+  of the screen that asked. The page says so before anybody types.
+- **Per attempt:** the identity row is locked first (decision 0023 section 6), the session's
+  `ots.session_version` is compared against it **under that lock**, the conditional write is made,
+  and `identity.reauthenticated` is written **in the same transaction**. The lock is what closes the
+  window between the session gate's unlocked comparison, made against the row the guard had already
+  loaded, and this write. The pass is recorded only **after the commit**, because a session write is
+  not part of a database transaction. If any of it fails, no pass is recorded.
+- **Nothing opens, ends or extends a session.** No guard call is added and neither
+  `ots.session_started_at` nor `ots.session_version` is ever written. `ots.session_seen_at` moves
+  because a request was made, as it does on any page.
+- **The way back is always `/account`**, and nothing travels in a URL or is taken from the request.
+  **A POST that was stopped is never replayed**: keeping a request body across a credential prompt
+  would put whatever was being submitted into the session store for a window the person may abandon,
+  and would make the second execution of a sensitive action something nobody pressed a button for.
+- `Contracts\ReAuthenticates` publishes four methods: `offersTotp()`, `passkeyOptions()`,
+  `verifyCode()` and `verifyPasskey()`. `ots.central:pending` is unchanged, and no method on
+  `PendingSecondFactor`, `VerifyTotp`, `VerifyPasskey` or `RecoveryCodes` is widened — all four
+  resolve their account through `activeIdentityId()`, which is null for a signed-in session.
+  `Identity\SignInSession::resolveSignedInIdentity()` becomes public, because reading a failed
+  landlord lookup as "nobody is signed in" would answer a correct code with "that code is not
+  correct".
+- **The shared halves of a factor attempt move out of the two sign-in services**, so that there is
+  one comparison and one replay rule rather than two: `Identity\TotpAttempt` holds the three
+  cost-equalised code computations with their dummy secret and the `last_step` write, and
+  `Identity\PasskeyAssertion` holds the body limit, the credential-id read, the row lookup within
+  one identity, the assertion call and the `sign_count` swap with its regression check. Each caller
+  keeps its own account source, credential version, challenge store, audit action and pass.
+- **Audit:** `identity.reauthenticated`, subject the identity row, `tenant_id` null, context
+  `second_factor: totp|passkey` and nothing else. The actor is **not** pinned — the person is signed
+  in, so `Audit\ActorResolver` resolves them from the guard, which is `identity.sessions_revoked`'s
+  shape and decision 0024 section 10's rule. `identity.passkey_counter_regressed` is written here
+  too, and remains the one audited refusal. **Every other refusal writes nothing** until task T18.
+- **No production route carries `ots.recent` in this release.** Task T16 (impersonation) is the
+  first consumer; a test-only route proves the middleware, and `MiddlewareOrderTest` fails the check
+  command the day a production route gains the alias.
+- **A practice host is out of scope.** Re-authenticating inside a practice, and the journey back
+  through the handoff, are Phase 5.
+- **What it does not protect against**, stated rather than implied: script in the signed-in page or
+  somebody at an unlocked screen can act inside the 300 seconds, because a recent factor proves
+  presence and not intent; nothing binds a pass to one named action; a code is phishable where a
+  passkey is not, so the gate is as strong as the weaker factor an account holds; and it is not a
+  rate limit.
+
 ## Why
 
 ### Why a counter and not a session table
@@ -318,6 +425,9 @@ session that never worked. The refusal is before the transaction that spends it.
 - Do not extend `ots.session_started_at`. Nothing in OTS may move it forward.
 - A test that signs somebody in writes the stamps a real sign-in writes. The gate is never
   switched off for a test and an unstamped session is never excused under the runner.
+- Read and write `ots.recent_*` only through `Identity\RecentFactor`.
+- Do not read a recency decision off `ots.factor_at`. That pair says which factor opened a session.
+- Do not replay a request that a credential prompt stopped.
 
 ## Consequences
 
@@ -341,7 +451,14 @@ session that never worked. The refusal is before the transaction that spends it.
   stranger can start.
 - There is still no device list and no way to end one named other session. Both wait for a screen
   that wants them.
-- Re-authentication for a sensitive action is not in this release.
+- Re-authentication for a sensitive action ships in PR B (section 13), for the central host, with no
+  production route behind it.
+- Every session signed in between PR A and PR B holds no `ots.recent_*` pass and is asked to
+  confirm once the first time it meets a gated route. Fail closed, and the same cost section 8
+  already accepted for an unstamped session.
+- `VerifyTotp` and `VerifyPasskey` lose the shared halves of an attempt to `Identity\TotpAttempt`
+  and `Identity\PasskeyAssertion`. Their three public constants are re-exported from the new
+  classes, so nothing that names them changes.
 
 ## History
 
@@ -349,3 +466,7 @@ session that never worked. The refusal is before the transaction that spends it.
   sign-out control that ends every session; approved superseding MASTERPLAN's session index;
   decided that the asking session ends too, that one action carries four causes, and that no
   polling marker is built in Phase 2. Built by task T17, PR A.
+- 2026-12-28 — Max approved PR B: the 300-second constant, the strong-factor pair, always returning
+  to `/account`, never replaying a stopped POST, the four contract methods, the central-only scope,
+  and dating a sign-in's pass from the factor rather than from the Continue press. Built by task
+  T17, PR B.

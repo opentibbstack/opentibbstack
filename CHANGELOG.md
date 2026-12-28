@@ -17,6 +17,65 @@ roles and access, in progress. Nothing released yet.
 
 ### Added
 
+- **Confirming it is you, before a sensitive action** (task P2-T17, PR B). The second half of
+  deliverable 13, and the central host only. Decision 0026 section 13.
+
+  **One route middleware, `ots.recent`.** A signed-in session whose last authenticator-app or
+  passkey pass is older than **300 seconds** is answered with a `303` to `GET /re-authenticate`,
+  and a request that expects JSON with **403** and one sentence — not `SessionEnded`'s 401, because
+  the session is entirely valid and only a recent proof is missing. It is **not** an access
+  declaration: `Access\RouteDeclarations` still counts four aliases, so a route carrying it declares
+  exactly one rule and the pinned route table is unchanged. It sits in the middleware priority list
+  immediately after `Access\RequirePermission` and immediately before `PreventRequestForgery`, so
+  somebody with no identity or no permission meets that declaration's own answer and never a prompt
+  that says the route exists.
+
+  **Only `totp` or `passkey` counts. A recovery code does not** — the pair
+  `Identity\RecoveryCodes::REPLACEMENT_METHODS` already names, for decision 0023 section 5's reason.
+  An account whose only factor is a passkey, on an installation with passkeys off, cannot confirm at
+  all and needs `ots:reset-identity-factors`; off the canonical central host it is told where its
+  passkey works.
+
+  **A fourth session vocabulary, `ots.recent_*`, owned by `Identity\RecentFactor`** and pinned to
+  that one file by `GuardCallBoundaryTest`'s sweep. `ots.factor_at` and `ots.factor_method` are
+  **not** reused and not moved: they answer *which factor opened this session*, which the Phase 4
+  dashboard reads, they legitimately hold `recovery`, and they carry no identity.
+  `Identity\SignInSession::complete()` records the pass instead — with the time the factor was
+  **checked**, never the time of the Continue press, which may be ten minutes later — so the gate has
+  one identity-bound source of truth. A sign-in by recovery code records nothing.
+
+  **A sign-in challenge can never satisfy a confirmation, or the reverse**, because the two are not in
+  the same place: `ots.passkey_challenge*` is cleared by a completed sign-in and the sign-in screens
+  declare `ots.central:pending`, which a signed-in session does not satisfy. A challenge is bound to
+  one account, consumed before verification, and replaced on every page load.
+
+  **Single use still holds across both surfaces.** The authenticator path spends the same
+  `identity_totp.last_step` column the sign-in does, so the code that just signed somebody in is
+  refused — and the page says so before anybody types.
+
+  **Per attempt:** the identity row is locked, the session's credential stamp is compared against it
+  **under that lock**, the conditional write is made, and `identity.reauthenticated` is written in the
+  same transaction; the pass is recorded only after the commit. If any of it fails, no pass is
+  recorded. The actor is not pinned — the person is signed in, so `Audit\ActorResolver` resolves them
+  from the guard, which is `identity.sessions_revoked`'s shape.
+
+  **Nothing opens, ends or extends a session.** No guard call is added, and `ots.session_started_at`
+  and `ots.session_version` are never written.
+
+  **The way back is always `/account`**, nothing travels in a URL, and **a POST that was stopped is
+  never replayed**.
+
+  **No production route carries the alias in this release.** Task T16 (impersonation) is the first
+  consumer; a test-only route proves the middleware, and `MiddlewareOrderTest` fails the check command
+  the day a production route gains it. A refused confirmation writes no audit entry and all three
+  routes are unthrottled until task T18, whose limiter must be keyed on the **account** so that one
+  counter covers the sign-in second factor and this surface together.
+
+  New published contract: `Contracts\ReAuthenticates`, four methods — `offersTotp()`,
+  `passkeyOptions()`, `verifyCode()`, `verifyPasskey()`. New routes: `GET /re-authenticate`,
+  `POST /re-authenticate` and `POST /re-authenticate/passkey`, all declaring the bare `ots.central`.
+  No migration.
+
 - **The practice picker: `/account` names the practices an account belongs to** (task P2-T11).
   Deliverable 4. Task T10 PR B gave `/account` a list of subdomains; this makes it the picker.
   No new route — a second URL would be a second place the membership list is rendered.
@@ -1514,6 +1573,12 @@ roles and access, in progress. Nothing released yet.
 
 ### Fixed
 
+- **Two docblocks claimed a re-authentication would move `ots.factor_at`** (task P2-T17, PR B). It
+  does not: it writes a vocabulary of its own, `ots.recent_*`, because that pair answers *which
+  factor opened this session* for the Phase 4 dashboard, legitimately holds `recovery`, and carries
+  no identity beside it. Corrected in `Identity\SessionLifetime` and on the `session_started_at`
+  cast in `Identity\HandoffToken`; the reasons are in `Identity\RecentFactor`.
+
 - **`AccountType`'s docblock described a schema that was never built** (task P2-T2a). It said
   the `account_type` column is a MySQL `ENUM` whose value list fixes each case's position on
   disk, and that `IdentitySchemaShapeTest` asserts that list in order — so reordering the cases
@@ -1602,6 +1667,23 @@ roles and access, in progress. Nothing released yet.
   back.
 
 ### Changed
+
+- **The shared halves of a factor attempt moved out of the two sign-in services** (task P2-T17,
+  PR B), so that re-authentication reuses them rather than copying them. `Identity\TotpAttempt` now
+  holds the three cost-equalised code comparisons with their dummy secret and the conditional
+  `UPDATE` on `last_step`; `Identity\PasskeyAssertion` holds the body size limit, reading the
+  submitted credential id, finding that row within one identity, the verification call and the
+  signature-counter compare-and-swap with its regression check. A pure move: `VerifyTotp` and
+  `VerifyPasskey` keep their own account source, credential-version check, challenge store, audit
+  action and pass, and every existing test — including the ones that count hash and HMAC operations
+  — passes with no change to its assertions. `VerifyTotp::CODE_LENGTH`, `VerifyTotp::STEP_WINDOW`
+  and `VerifyPasskey::MAX_RESPONSE_BYTES` are re-exported from the new classes rather than
+  duplicated, so the tests and the documentation that name them on the old classes are unchanged.
+
+- **`Identity\SignInSession::resolveSignedInIdentity()` is public** (task P2-T17, PR B). It tells a
+  failed landlord lookup from "nobody is signed in", which re-authentication needs: reading the one
+  as the other would answer a correct code with "that code is not correct" because a database was
+  unreachable. `SignInSession` is still the only class in OTS that may reach the guard.
 
 - **The default cache store, session driver and queue connection are `redis`** (task T8), in
   `config/cache.php`, `config/session.php`, `config/queue.php`, `.env.example` and
