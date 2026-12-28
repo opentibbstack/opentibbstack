@@ -134,6 +134,28 @@ use Throwable;
  * column: `subject_id` is the row id and `tenant_id` is null, because an
  * identity belongs to the platform and not to a practice.
  *
+ * ## Ending sessions (task T17)
+ *
+ * Three ways out, and they are not the same act:
+ *
+ *  - {@see signOut()} ends **this** session, on this host. It is what a new
+ *    sign-in attempt, `HandsOffToTenant::leave()` and an exchange that found
+ *    somebody else signed in each call, and it raises nothing.
+ *  - {@see endSession()} ends this session because the **platform** refuses to
+ *    carry it on — an idle or absolute deadline, a credential version that no
+ *    longer matches, or no stamp at all. Called by
+ *    {@see EnforceSessionLifetime}.
+ *  - {@see signOutEverywhere()} ends every session of the account, on every host
+ *    and every device, by raising `identities.credential_version`. It is what
+ *    `POST /sign-out` does, and the only sign-out control a person is offered
+ *    (decision 0026 sections 3 and 11).
+ *
+ * Each session a signed-in person holds carries three stamps
+ * ({@see SessionLifetime}), written here and compared by the gate on every later
+ * request. That is also what makes `ots:set-identity-password` and
+ * `ots:reset-identity-factors` retroactive: neither command changes, and both
+ * already raise the column the stamp is compared against.
+ *
  * ## Sign-out ends the session before it touches the guard
  *
  * `SessionGuard::logout()` calls `user()` first, which resolves the account
@@ -170,6 +192,44 @@ final class SignInSession implements CompletesSignIn
     public const string AUDIT_ACTION_HANDOFF = 'identity.handoff_exchanged';
 
     /**
+     * A session the **platform** ended rather than the person (task T17,
+     * decision 0026 section 12).
+     *
+     * One action with four causes and not four actions: it is one fact about one
+     * session, reached four ways, and {@see AUDIT_ACTION_SIGNED_OUT} keeps its
+     * meaning — a person asked. The cause is a constant in the context, which
+     * `Audit\AuditContext` would refuse to let hold a key, a password, a secret
+     * or a token; no version number, no deadline and no stamp value goes with it.
+     */
+    public const string AUDIT_ACTION_SESSION_ENDED = 'identity.session_ended';
+
+    /**
+     * Every session of one account ended at once (task T17).
+     *
+     * Written while the person is still signed in, so `Audit\ActorResolver`
+     * resolves them from the guard and nothing is pinned — decision 0024 section
+     * 10's rule: a pin that was not needed is a pin somebody copies to a place
+     * where it is wrong.
+     */
+    public const string AUDIT_ACTION_SESSIONS_REVOKED = 'identity.sessions_revoked';
+
+    /**
+     * The four causes {@see AUDIT_ACTION_SESSION_ENDED} carries.
+     */
+    public const string CAUSE_IDLE = 'idle';
+
+    public const string CAUSE_ABSOLUTE = 'absolute';
+
+    public const string CAUSE_CREDENTIAL_VERSION = 'credential_version';
+
+    public const string CAUSE_UNSTAMPED = 'unstamped';
+
+    /**
+     * The context key the cause is written under.
+     */
+    public const string CAUSE_CONTEXT_KEY = 'cause';
+
+    /**
      * The audit subject type: the same row `CreateIdentity` writes about.
      */
     public const string AUDIT_SUBJECT = 'identity';
@@ -184,6 +244,7 @@ final class SignInSession implements CompletesSignIn
         private readonly RecoveryCodes $codes,
         private readonly HandoffAdmission $admission,
         private readonly HandoffTokens $tokens,
+        private readonly SessionLifetime $lifetime,
     ) {}
 
     /**
@@ -229,13 +290,13 @@ final class SignInSession implements CompletesSignIn
         // one transaction under a lock on the identity row. Three answers, and
         // the middle one is the only refusal in this method that leaves the
         // session standing.
-        $outcome = $this->audited($identity, $identityId, $method);
+        $stampedVersion = $this->audited($identity, $identityId, $method);
 
-        if ($outcome === false) {
+        if ($stampedVersion === false) {
             return $this->refused();
         }
 
-        if ($outcome === null) {
+        if ($stampedVersion === null) {
             // No unused recovery code. The session, and the pass it holds, stay
             // exactly as they were: this is the one refusal the person can act
             // on, and the create-codes POST is waiting for them on the
@@ -250,6 +311,12 @@ final class SignInSession implements CompletesSignIn
         // keys below are copied from, and the guard keeps session data while it
         // rotates the id, so they are still there to copy.
         $this->pending->completed();
+
+        // The three stamps this session will be judged by on every later request,
+        // on this host and on every practice host it hands off to (task T17,
+        // decision 0026 sections 1 and 2). The version is the one read under the
+        // lock inside `audited()` and never a later read.
+        $this->lifetime->stamp($stampedVersion);
 
         return true;
     }
@@ -303,9 +370,12 @@ final class SignInSession implements CompletesSignIn
      *
      * The residual is the one decision 0023 section 7 already records for
      * `complete()`, and it is the same window: a reset that commits between the
-     * commit here and `Auth::login()` still signs somebody in. Closing it means
-     * holding a landlord transaction open across a session write or re-checking
-     * after the guard, which is re-authentication — task T17's, as it is there.
+     * commit here and `Auth::login()` still signs somebody in. Task T17 narrows
+     * it rather than closing it (decision 0026 section 2): the session is stamped
+     * with the version the admission compared under the lock, so such a sign-in
+     * survives exactly one response and `Identity\EnforceSessionLifetime` ends it
+     * on the next request on this host. Closing it entirely still means holding a
+     * landlord transaction open across a session write.
      *
      * @param  HandoffToken  $row  The row {@see HandoffTokens::verify()} matched.
      *                             Never built from input.
@@ -329,6 +399,19 @@ final class SignInSession implements CompletesSignIn
             return false;
         }
 
+        // The absolute deadline's origin, which the token carried from the
+        // central sign-in (task T17, decision 0026 section 7). Asked **before**
+        // the transaction, so a token that cannot say when its session began is
+        // refused rather than spent: signing somebody in and ending them on their
+        // next request would spend a single-use token for a session that never
+        // worked. A row written by a release before that column existed answers
+        // null here.
+        $startedAt = $row->sessionStartedAtTimestamp();
+
+        if ($startedAt === null) {
+            return false;
+        }
+
         if (! $this->auditedHandoff($row, $identity, $tenant, $identityId, $tenantId)) {
             return false;
         }
@@ -349,6 +432,13 @@ final class SignInSession implements CompletesSignIn
             $row->factor_at?->getTimestamp(),
             $row->factor_method,
         );
+
+        // The same three stamps a central sign-in writes, from the two values the
+        // token row carried rather than from this host's clock: the absolute
+        // deadline keeps counting from the central sign-in, so entering a practice
+        // never buys more of it, and the credential version is the number
+        // `HandoffAdmission` has just compared under the lock.
+        $this->lifetime->adopt($startedAt, $row->credential_version);
 
         Auth::login($identity);
 
@@ -377,15 +467,7 @@ final class SignInSession implements CompletesSignIn
         // session, so a throw from the guard below cannot leave a signed-in
         // session standing.
         $this->pending->end();
-
-        try {
-            Auth::logout();
-        } catch (Throwable $exception) {
-            // Nothing here reaches the database any more — the session key is
-            // gone, so the guard resolves nobody — but a Logout listener in an
-            // application can throw, and the session is already ended.
-            report($exception);
-        }
+        $this->forgetGuard();
 
         $identityId = $signedInId ?? $pendingId;
 
@@ -396,26 +478,138 @@ final class SignInSession implements CompletesSignIn
             return;
         }
 
+        // Only ever pending: a verified password is not a signed-in person, so
+        // the actor stays `system` and `subject_id` names the identity, exactly
+        // as task T9 wrote it.
+        $this->auditEnd(
+            self::AUDIT_ACTION_SIGNED_OUT,
+            $identityId,
+            $signedInId,
+            context: null,
+        );
+    }
+
+    /**
+     * End a session the **platform** is refusing to carry on with (Phase 2
+     * deliverable 13, decision 0026 sections 5 and 12, task T17).
+     *
+     * Called by {@see EnforceSessionLifetime} and by nothing else, for a session
+     * that is signed in and has failed one of its four checks.
+     *
+     * It is {@see signOut()}'s order, for {@see signOut()}'s reason — the session
+     * is ended before the guard is touched, so an unreachable landlord cannot
+     * leave a refused session standing — with one difference: the entry says the
+     * platform ended it, and which of the four causes it was.
+     *
+     * **A session nobody returns to writes nothing.** The causes are noticed on
+     * the next request; with no next request the Redis key expires at
+     * `session.lifetime` and nothing runs. The log therefore answers "this session
+     * was ended by the platform", never "every session that ever lapsed" —
+     * decision 0026 section 12 states it rather than hiding it.
+     *
+     * @param  string  $cause  One of the four `CAUSE_*` constants, decided on the
+     *                         server. Never a value from a request.
+     */
+    public function endSession(string $cause): void
+    {
+        $signedInId = $this->signedInIdentityId();
+
+        $this->pending->end();
+        $this->forgetGuard();
+
+        if ($signedInId === null) {
+            // Nothing was signed in, so there is no session this method is about.
+            // The gate does not call it in that state; a caller that did gets no
+            // entry rather than an entry about nobody.
+            return;
+        }
+
+        $this->auditEnd(
+            self::AUDIT_ACTION_SESSION_ENDED,
+            $signedInId,
+            $signedInId,
+            context: [self::CAUSE_CONTEXT_KEY => $cause],
+        );
+    }
+
+    /**
+     * End every session this account holds, on every host, and then this one
+     * (Phase 2 deliverable 13, decision 0026 sections 3 and 11, task T17).
+     *
+     * This is what `POST /sign-out` does, and the only control there is: signing
+     * out ends every practice session and every other device, because one person
+     * with one account pressing one button meant all of them.
+     *
+     * ## How a session on another host is reached
+     *
+     * By raising `identities.credential_version`. Every signed-in session carries
+     * the number it was opened against, and {@see EnforceSessionLifetime} compares
+     * it against the identity row the guard loads anyway — so the next request any
+     * of them makes, on any host, ends that session. It also refuses a pending
+     * sign-in and an unspent handoff token, through the comparisons
+     * {@see CredentialVersion} and {@see HandoffAdmission} already make, which is
+     * correct: a half-finished sign-in holding a verified password and a minted
+     * token nobody has spent are exactly what this button means to revoke.
+     *
+     * ## The version is raised only for a session that is signed in
+     *
+     * A **pending** session must never raise it. Somebody who knows only the
+     * password could otherwise sign the owner out of every practice and every
+     * device, which turns a stolen password into a denial of service against the
+     * person whose account it is. Such a session ends here locally, with the
+     * `system` actor {@see signOut()} gives it.
+     *
+     * And only when the asking session's **stamp still matches the row**: a
+     * session whose number is already behind has been revoked by something else,
+     * so there is nothing of its account's left for it to end, and an unstamped
+     * session cannot prove which release it belongs to. Both end locally, and the
+     * gate ends every sibling of theirs on its own next request in any case.
+     *
+     * ## "Cannot tell" is not "nobody"
+     *
+     * The guard resolves the account through the user provider, which is a query
+     * on the landlord database, so an unreachable landlord throws out of it rather
+     * than answering null. {@see signedInIdentityId()} turns that into a null for
+     * its other callers, which is right for them — an audited write and a
+     * sign-out must not become a 500 because a lookup failed — and wrong here: a
+     * null read as "nobody was signed in" would answer **true** and tell somebody
+     * every session of theirs had been ended when none had. So this method
+     * resolves the account itself, through {@see resolveSignedInIdentity()}, which
+     * keeps the three cases apart.
+     *
+     * ## The asking session always ends
+     *
+     * Whatever happens to the transaction, and whatever the lookup answered. A
+     * sign-out that left the asking session standing because the landlord
+     * database was unreachable would be task T14's one forbidden outcome —
+     * "refusing to sign somebody out because the audit log is unreachable would
+     * leave a verified session open" — so the local end is in a `finally`.
+     *
+     * @return bool True when there was nothing to revoke — nobody signed in, or a
+     *              session that was only ever pending — or when it was revoked.
+     *              False when somebody **was** signed in and their other sessions
+     *              could not be ended, and when it could not be read whether
+     *              anybody was. Both are what the screen turns into one sentence:
+     *              other sessions may still be open.
+     */
+    public function signOutEverywhere(): bool
+    {
+        $signedIn = $this->resolveSignedInIdentity();
+
         try {
-            if ($signedInId === null) {
-                // Only ever pending: a verified password is not a signed-in
-                // person, so the actor stays `system` and `subject_id` names the
-                // identity, exactly as task T9 wrote it.
-                $this->auditSignOut($identityId);
-            } else {
-                $this->acting->whileActingAs($signedInId, function () use ($identityId): void {
-                    $this->auditSignOut($identityId);
-                });
+            if ($signedIn === false) {
+                // The account could not be read. Reported by the resolver above,
+                // and answered as a failure rather than as "nobody".
+                return false;
             }
-        } catch (QueryException $exception) {
-            // The session is already gone, and it is not coming back: refusing
-            // to sign somebody out because the audit log is unreachable would
-            // leave a verified session open, which is the worse failure. The
-            // entry is reported as its codes rather than as itself, for the
-            // reason CreateIdentity gives.
-            report(DriverDiagnosis::of($exception));
-        } catch (Throwable $exception) {
-            report($exception);
+
+            if ($signedIn === null) {
+                return true;
+            }
+
+            return $this->revokeEverySession($signedIn);
+        } finally {
+            $this->signOut();
         }
     }
 
@@ -442,6 +636,42 @@ final class SignInSession implements CompletesSignIn
             report($exception);
 
             return null;
+        }
+
+        return is_int($id) ? $id : null;
+    }
+
+    /**
+     * The signed-in identity's id, telling a failed lookup from an empty one
+     * (task T17).
+     *
+     * {@see signedInIdentityId()} deliberately answers null for both, because its
+     * callers — an audited write and a sign-out — must not turn an unreachable
+     * landlord into a 500, and for them the two cases lead to the same place.
+     * {@see signOutEverywhere()} is the one caller for which they do not: it has
+     * to tell somebody whether their other sessions were ended, and "I could not
+     * look" is not "there were none".
+     *
+     * The exception is reported here and not re-thrown, in the shape the rest of
+     * this class reports a database failure: a `QueryException` as its diagnosis,
+     * because the message carries the database host, port and name whatever the
+     * masking option says, and anything else as itself.
+     *
+     * @return int|false|null The id; null when nobody is signed in; false when the
+     *                        lookup failed.
+     */
+    private function resolveSignedInIdentity(): int|false|null
+    {
+        try {
+            $id = Auth::id();
+        } catch (QueryException $exception) {
+            report(DriverDiagnosis::of($exception));
+
+            return false;
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return false;
         }
 
         return is_int($id) ? $id : null;
@@ -524,19 +754,25 @@ final class SignInSession implements CompletesSignIn
      * deletes the codes too — must be refused as stale and ended, not read as one
      * that merely needs new codes and kept alive.
      *
-     * @return bool|null True: audited, the guard may be called. False: refused,
-     *                   and the caller ends the session. Null: no unused
-     *                   recovery code, and the caller leaves the session alone.
+     * @return int|false|null The credential version read **under the lock**:
+     *                        audited, the guard may be called, and this is the
+     *                        only number the session may be stamped with (task
+     *                        T17, decision 0026 section 2). False: refused, and
+     *                        the caller ends the session. Null: no unused
+     *                        recovery code, and the caller leaves the session
+     *                        alone.
      *
      * @throws SignInUnavailable
      */
-    private function audited(Identity $identity, int $identityId, string $method): ?bool
+    private function audited(Identity $identity, int $identityId, string $method): int|false|null
     {
         try {
-            return $this->landlord()->transaction(function () use ($identityId, $method): ?bool {
+            return $this->landlord()->transaction(function () use ($identityId, $method): int|false|null {
                 // The identity row first, before anything else is read (decision
                 // 0023 section 6): one lock order across the whole identity path.
-                if (! $this->version->matchesPendingLocked($identityId)) {
+                $version = $this->version->pendingVersionLocked($identityId);
+
+                if ($version === null) {
                     return false;
                 }
 
@@ -553,7 +789,7 @@ final class SignInSession implements CompletesSignIn
                     );
                 });
 
-                return true;
+                return $version;
             });
         } catch (QueryException $exception) {
             report(DriverDiagnosis::of($exception));
@@ -635,17 +871,143 @@ final class SignInSession implements CompletesSignIn
     }
 
     /**
-     * The sign-out entry itself, written under whichever actor the caller has
-     * decided on.
+     * Let go of the guard, having already thrown the session away.
+     *
+     * Shared by {@see signOut()} and {@see endSession()}, which both end the
+     * session **before** this runs: by now the guard's own session key has gone
+     * with everything else, so `user()` resolves nobody and reaches no database.
      */
-    private function auditSignOut(int $identityId): void
+    private function forgetGuard(): void
+    {
+        try {
+            Auth::logout();
+        } catch (Throwable $exception) {
+            // Nothing here reaches the database any more — the session key is
+            // gone, so the guard resolves nobody — but a Logout listener in an
+            // application can throw, and the session is already ended.
+            report($exception);
+        }
+    }
+
+    /**
+     * The entry for a session that has just ended, under whichever actor the
+     * caller has decided on.
+     *
+     * Written **after** the session is gone, which is the opposite order from a
+     * sign-in and for the opposite reason: refusing to end a session because the
+     * audit log is unreachable would leave a verified session open, which is the
+     * worse failure. So every failure here is reported and swallowed.
+     *
+     * @param  int  $identityId  The row the entry is about.
+     * @param  int|null  $actorId  The account to pin the entry to, or null to let
+     *                             `Audit\ActorResolver` answer — which it does
+     *                             with `system` for a session that was only ever
+     *                             pending, because a verified password is not a
+     *                             signed-in person (decision 0022 section 3).
+     * @param  array<string, string>|null  $context
+     */
+    private function auditEnd(string $action, int $identityId, ?int $actorId, ?array $context): void
+    {
+        try {
+            if ($actorId === null) {
+                $this->writeEnd($action, $identityId, $context);
+
+                return;
+            }
+
+            $this->acting->whileActingAs($actorId, function () use ($action, $identityId, $context): void {
+                $this->writeEnd($action, $identityId, $context);
+            });
+        } catch (QueryException $exception) {
+            // The entry is reported as its codes rather than as itself, for the
+            // reason CreateIdentity gives.
+            report(DriverDiagnosis::of($exception));
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+    }
+
+    /**
+     * The write itself. One shape for a sign-out and for a platform-decided end,
+     * so neither can drift into carrying a column the other does not.
+     *
+     * @param  array<string, string>|null  $context
+     */
+    private function writeEnd(string $action, int $identityId, ?array $context): void
     {
         $this->audit->write(
-            action: self::AUDIT_ACTION_SIGNED_OUT,
+            action: $action,
             subjectType: self::AUDIT_SUBJECT,
             subjectId: (string) $identityId,
             tenantId: self::currentTenantId(),
+            // The contract takes an array and never null: an entry with no
+            // context carries an empty one, which `AuditLog` stores as nothing.
+            context: $context ?? [],
         );
+    }
+
+    /**
+     * Raise the credential version, having audited the revocation, in one
+     * landlord transaction (task T17).
+     *
+     * The identity row is locked first, before anything that decides anything is
+     * read or written (decision 0023 section 6): one lock order across the whole
+     * identity path, and {@see CredentialVersion::lockedVersion()} is both that
+     * lock and the read the stamp is compared against.
+     *
+     * The entry is written **before** the raise, inside the same transaction, so
+     * that a landlord which cannot be written leaves every session standing
+     * rather than revoking them with no record — task T9's shape for an act that
+     * must be audited.
+     *
+     * The actor is not pinned: the person is still signed in at this instant, so
+     * `Audit\ActorResolver` resolves them from the guard, and a pin that was not
+     * needed is a pin somebody copies to a place where it is wrong (decision 0024
+     * section 10). Under the test runner that entry carries the `cli` actor,
+     * because the resolver checks the console ahead of the guard and the whole
+     * suite runs with `runningInConsole()` true — a property of the runner and not
+     * of the code, and the same one `identity.handoff_issued` already has.
+     */
+    private function revokeEverySession(int $identityId): bool
+    {
+        try {
+            return $this->landlord()->transaction(function () use ($identityId): bool {
+                $stored = $this->version->lockedVersion($identityId);
+
+                if ($stored === null) {
+                    // The identity row is gone. Nothing to raise, and every
+                    // session of it already resolves nobody through the user
+                    // provider.
+                    return false;
+                }
+
+                if ($this->lifetime->version() !== $stored) {
+                    // Already revoked by something else, or a session from before
+                    // the stamps existed. Nothing of this account's is left for it
+                    // to end, and the gate ends each of them on its own next
+                    // request.
+                    return true;
+                }
+
+                $this->audit->write(
+                    action: self::AUDIT_ACTION_SESSIONS_REVOKED,
+                    subjectType: self::AUDIT_SUBJECT,
+                    subjectId: (string) $identityId,
+                );
+
+                $this->version->raise($identityId);
+
+                return true;
+            });
+        } catch (QueryException $exception) {
+            report(DriverDiagnosis::of($exception));
+
+            return false;
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return false;
+        }
     }
 
     /**

@@ -456,20 +456,49 @@ it('compares under a lock when the step writes, and without one when it renders'
         ->and((int) $identity->id)->toBeGreaterThan(0);
 });
 
-it('does not end a session that is already signed in', function (): void {
-    // The recorded gap task T17 owns: Phase 2 has no session index, no sign-out
-    // everywhere and no AuthenticateSession in the stack, so a credential change
-    // takes the account back from the **next** sign-in and does nothing about a
-    // session already holding one. Asserted as a gap rather than claimed as a
-    // guarantee.
+it('ends a session that is already signed in', function (): void {
+    // The gap this test recorded until task T17, now closed and asserted the
+    // other way round. Phase 2 had no session index, no sign-out everywhere and
+    // no AuthenticateSession in the stack, so a credential change took the
+    // account back from the **next** sign-in and did nothing about a session
+    // already holding one.
+    //
+    // What closed it is this very column: a signed-in session carries the number
+    // it was opened against (`Identity\SessionLifetime`), and
+    // `Identity\EnforceSessionLifetime` compares it against the identity row the
+    // guard loads anyway — so raising it reaches every session of the account on
+    // every host, on the next request each makes. The command is unchanged; what
+    // changed is that something now reads the number on the way in.
     [$identity] = $this->totpSignedIn();
 
     expect($this->app->make('auth')->guard()->check())->toBeTrue();
 
     $this->staleByPasswordChange((int) $identity->id);
 
-    $this->get('http://ots.test/account')->assertOk();
+    // The guard is a singleton in the container and `Auth::login()` memoised the
+    // model it was handed, so without this every later request in this test would
+    // see the row as it stood at the sign-in. A real request has a fresh guard and
+    // resolves the account through the user provider, which is a SELECT — the same
+    // call `SignOutTest` makes for the same reason.
+    $this->app->make('auth')->forgetGuards();
 
-    expect($this->app->make('auth')->guard()->check())->toBeTrue()
+    $this->get('http://ots.test/account')->assertRedirect('/session-ended');
+
+    expect($this->app->make('auth')->guard()->check())->toBeFalse()
         ->and(RecoveryCode::SET_SIZE)->toBe(10);
+});
+
+it('ends a session that is already signed in when the factors are reset', function (): void {
+    // The other operator command, and the one MASTERPLAN names: a reset nulls the
+    // password, deletes every factor and every recovery code and raises this
+    // column, and until task T17 it did nothing about a session already signed in.
+    [$identity] = $this->totpSignedIn();
+
+    $this->staleByReset((int) $identity->id);
+
+    $this->app->make('auth')->forgetGuards();
+
+    $this->get('http://ots.test/account')->assertRedirect('/session-ended');
+
+    expect($this->app->make('auth')->guard()->check())->toBeFalse();
 });

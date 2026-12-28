@@ -75,4 +75,36 @@ interface VerifiesCredentials
      * existed.
      */
     public function signOut(): void;
+
+    /**
+     * End every session this account holds, on every host and every device, and
+     * then this one (Phase 2 deliverable 13, decision 0026 sections 3 and 11,
+     * task T17).
+     *
+     * This is what the one sign-out control on the central account page does.
+     * There is no separate "sign out everywhere": somebody with one account,
+     * pressing one button, meant every practice they had open and every device
+     * they left signed in.
+     *
+     * It also refuses a half-finished sign-in and an unspent handoff token
+     * belonging to that account, which is the same thing said once more: what is
+     * revoked is the account's ability to open a session with what it was opened
+     * with, not a list of sessions somebody has to enumerate.
+     *
+     * **A session that was only ever pending ends locally and revokes nothing.**
+     * Somebody who knows only the password must not be able to sign the owner out
+     * of everything, which would turn a stolen password into a denial of service.
+     *
+     * **The asking session always ends**, whatever happened to the rest. A
+     * sign-out that left a verified session standing because a database was
+     * unreachable is the one outcome a sign-out must not have.
+     *
+     * @return bool True when there was nothing to revoke, or when it was revoked.
+     *              False when somebody was signed in and their other sessions
+     *              could not be ended, and when it could not be read whether
+     *              anybody was — "cannot tell" is never answered as "nobody", or
+     *              somebody would be told that sessions had been ended which had
+     *              not. The caller says so in one sentence and never why.
+     */
+    public function signOutEverywhere(): bool;
 }

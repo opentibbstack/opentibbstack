@@ -103,6 +103,7 @@ final readonly class TenantHandoff implements HandsOffToTenant
         private PendingSecondFactor $pending,
         private HandoffHosts $hosts,
         private CentralDomain $domain,
+        private SessionLifetime $lifetime,
         private Closure $tenants,
     ) {}
 
@@ -208,6 +209,9 @@ final readonly class TenantHandoff implements HandsOffToTenant
             $browserHandle,
             $this->pending->factorPassedAt(),
             $this->pending->factorMethod(),
+            // The absolute deadline travels with the token, so that entering a
+            // practice never extends it (task T17, decision 0026 section 7).
+            $this->lifetime->startedAt(),
         );
 
         if ($token === null) {

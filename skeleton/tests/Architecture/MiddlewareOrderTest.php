@@ -7,9 +7,12 @@ use Illuminate\Foundation\Http\Kernel;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Routing\Router;
 use Illuminate\Session\Middleware\StartSession;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
 use OpenTibbStack\Core\Access\CentralRoute;
 use OpenTibbStack\Core\Access\PracticeRoute;
 use OpenTibbStack\Core\Access\RequirePermission;
+use OpenTibbStack\Core\Access\RouteDeclarations;
+use OpenTibbStack\Core\Identity\EnforceSessionLifetime;
 use OpenTibbStack\Core\Identity\RequirePasskeys;
 use Tests\TestCase;
 
@@ -165,10 +168,58 @@ it('gathers the sign-in route as the pipeline will really run it', function (): 
         'Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse',
         'Illuminate\Session\Middleware\StartSession',
         'Illuminate\View\Middleware\ShareErrorsFromSession',
+        // Task T17: the session gate, after the session has started and before
+        // everything that reads the user.
+        'OpenTibbStack\Core\Identity\EnforceSessionLifetime',
         'OpenTibbStack\Core\Access\CentralRoute:guest',
         'Illuminate\Foundation\Http\Middleware\PreventRequestForgery',
         'Illuminate\Routing\Middleware\SubstituteBindings',
     ]);
+});
+
+it('runs the session gate after the session and before everything that reads the user', function (): void {
+    // Task T17, decision 0026 section 5. Four orderings, and each is a rule
+    // rather than a preference:
+    //
+    //  - after StartSession, because a gate that ran before the session exists
+    //    would read nothing;
+    //  - before the three declarations, because all three read the authenticated
+    //    user and a dead session must not reach a check that would admit it;
+    //  - before PreventRequestForgery, for task T9's reason: a 419 a dead session
+    //    could reach on a practice host, where an unknown host gives the neutral
+    //    404, is the oracle NeutralNotFound exists to prevent.
+    $priority = t9Priority();
+
+    $gate = t9IndexOf($priority, EnforceSessionLifetime::class);
+
+    expect($gate)->toBeGreaterThan(-1)
+        ->and(t9IndexOf($priority, StartSession::class))->toBeLessThan($gate)
+        ->and(t9IndexOf($priority, ShareErrorsFromSession::class))->toBeLessThan($gate)
+        ->and($gate)->toBeLessThan(t9IndexOf($priority, CentralRoute::class))
+        ->and($gate)->toBeLessThan(t9IndexOf($priority, PracticeRoute::class))
+        ->and($gate)->toBeLessThan(t9IndexOf($priority, RequirePermission::class))
+        ->and($gate)->toBeLessThan(t9IndexOf($priority, PreventRequestForgery::class));
+});
+
+it('gathers the session gate on a route of every declaration', function (string $name): void {
+    // It is in the web group rather than declared per route, so a route added
+    // later cannot be registered without it — including an `ots.public` one,
+    // which is the declaration that enforces nothing else at all.
+    expect(t9IndexOf(t9RouteMiddleware($name), EnforceSessionLifetime::class))->toBeGreaterThan(-1);
+})->with([
+    'ots.public' => 'ots.sign-in',
+    'ots.central:guest' => 'ots.session-ended',
+    'ots.central' => 'ots.account',
+    'ots.central:pending' => 'ots.sign-in.totp',
+    'ots.practice:guest' => 'ots.practice.arrive',
+    'ots.practice' => 'ots.practice.home',
+]);
+
+it('keeps the session gate out of the four access declarations', function (): void {
+    // It is not one: RouteDeclarations counts four aliases, so a route carrying
+    // the gate still declares exactly one access rule.
+    expect(RouteDeclarations::aliases())->not->toContain(EnforceSessionLifetime::ALIAS)
+        ->and(RouteDeclarations::aliases())->toHaveCount(4);
 });
 
 it('runs the host rule before the CSRF check on the real sign-in route', function (string $name): void {

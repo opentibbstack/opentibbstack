@@ -19,6 +19,7 @@ use OpenTibbStack\Core\Access\RouteDeclarationInvalid;
 use OpenTibbStack\Core\Exceptions\AccessDenied;
 use OpenTibbStack\Core\Exceptions\TenantLookupUnavailable;
 use OpenTibbStack\Core\Exceptions\TenantWriteRefused;
+use OpenTibbStack\Core\Identity\EnforceSessionLifetime;
 use OpenTibbStack\Core\Identity\RequirePasskeys;
 use OpenTibbStack\Core\Identity\SignInUnavailable;
 use OpenTibbStack\Core\Tenancy\CentralHosts;
@@ -88,6 +89,13 @@ return Application::configure(basePath: dirname(__DIR__))
             // can carry such a route; see PracticeRoute for each reason.
             PracticeRoute::ALIAS => PracticeRoute::class,
             RequirePermission::ALIAS => RequirePermission::class,
+            // Not an access declaration either (Phase 2 task T17, decision 0026
+            // section 5): RouteDeclarations counts only the four aliases above,
+            // so a route carrying this one still declares exactly one rule. It
+            // is appended to the web group below rather than declared per route,
+            // because a session's life is not a per-route decision — see the
+            // ordering comment for where it sits and why.
+            EnforceSessionLifetime::ALIAS => EnforceSessionLifetime::class,
             // Not an access declaration (Phase 2 task T13). The four passkey
             // routes declare ots.central:pending and carry this alias as well;
             // RouteDeclarations counts only the three aliases above, so the
@@ -129,7 +137,34 @@ return Application::configure(basePath: dirname(__DIR__))
         // The position is pinned here rather than left to the order a route
         // group happens to declare, for the reason RequireTenant is pinned: the
         // priority list is what Laravel sorts a route's middleware by.
-        $middleware->appendToPriorityList(after: ShareErrorsFromSession::class, append: CentralRoute::class);
+        // The session gate (Phase 2 deliverable 13, task T17, decision 0026
+        // section 5). It is in the web group so that it answers on every route,
+        // including the ots.public ones, and it is pinned here so that it answers
+        // *first* among everything that runs after the session has started:
+        //
+        //  - after StartSession, because a gate that ran before the session
+        //    exists would read nothing. That is also why it is a group middleware
+        //    and not a global one — ResolveTenant is global precisely so that it
+        //    runs before the session;
+        //  - before the three refusing declarations, because all three read the
+        //    authenticated user and a dead session must not reach a check that
+        //    would admit it;
+        //  - before PreventRequestForgery, for task T9's reason: a 419 a dead
+        //    session could reach on a practice host, where an unknown host gives
+        //    the neutral 404, is the oracle NeutralNotFound exists to prevent.
+        //
+        // Ending a session does not by itself refuse the request. A route whose
+        // declaration admits somebody with no identity carries on as a stranger,
+        // so a stored session from yesterday cannot stop a browser starting the
+        // handoff this morning; only a route that needs an identity is answered
+        // with the session-ended page.
+        $middleware->web(append: [EnforceSessionLifetime::class]);
+
+        $middleware->appendToPriorityList(
+            after: ShareErrorsFromSession::class,
+            append: EnforceSessionLifetime::class,
+        );
+        $middleware->appendToPriorityList(after: EnforceSessionLifetime::class, append: CentralRoute::class);
         $middleware->appendToPriorityList(after: CentralRoute::class, append: PracticeRoute::class);
         $middleware->appendToPriorityList(after: PracticeRoute::class, append: RequirePermission::class);
         $middleware->appendToPriorityList(after: RequirePermission::class, append: PreventRequestForgery::class);

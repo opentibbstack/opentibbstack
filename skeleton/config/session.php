@@ -48,7 +48,32 @@ return [
     |
     */
 
-    'lifetime' => (int) env('SESSION_LIFETIME', 120),
+    /*
+     * One day, and this is the **store's** lifetime rather than the session's
+     * (Phase 2 deliverable 13, task T17, decision 0026 section 7).
+     *
+     * Measured in Laravel 13.46.0, not assumed: this value is the Redis TTL
+     * (Illuminate\Session\CacheBasedSessionHandler::write() puts with
+     * `$minutes * 60`, and SessionManager::createCacheHandler() takes `$minutes`
+     * from here) and it is the cookie's expiry
+     * (StartSession::addCookieToResponse()). Both are re-armed on every single
+     * request, because Store::save() writes with no dirty check. So on its own it
+     * is a sliding window and nothing more.
+     *
+     * What ends a session is OpenTibbStack\Core\Identity\EnforceSessionLifetime:
+     * an idle limit (OTS_SESSION_IDLE_MINUTES), an absolute limit
+     * (OTS_SESSION_ABSOLUTE_HOURS) and the credential version. This value only
+     * has to outlive the idle limit, and OTS refuses to boot when it does not —
+     * a store that dropped a session before the idle rule could end it would make
+     * the end silent and unaudited, and would leave a practice host answering the
+     * neutral not-found page where it should be sending the person back to sign
+     * in with one sentence.
+     *
+     * 1440 rather than Laravel's 120 for exactly that last reason: somebody who
+     * comes back the next morning should be told their session ended, not told
+     * the address does not exist.
+     */
+    'lifetime' => (int) env('SESSION_LIFETIME', 1440),
 
     'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', false),
 
@@ -193,6 +218,14 @@ return [
     |
     */
 
+    /*
+     * Unset here, and refused at boot outside `local` and `testing` (Phase 2
+     * task T17, OpenTibbStack\Core\Tenancy\SecureCookieScope). The cookie carries
+     * a signed-in identity, so in production it must be marked secure; on a
+     * development machine serving plain HTTP a secure cookie would never come
+     * back, so every sign-in would appear to work and no session would survive a
+     * redirect.
+     */
     'secure' => env('SESSION_SECURE_COOKIE'),
 
     /*
@@ -223,6 +256,16 @@ return [
     |
     */
 
+    /*
+     * `lax`, and refused at boot if it is anything else (Phase 2 task T17,
+     * OpenTibbStack\Core\Tenancy\SecureCookieScope). It is load bearing rather
+     * than a default: the handoff's fourth leg is a cross-host POST from the
+     * central host into a practice host carrying that practice's own session
+     * cookie, and `lax` is what sends it (decision 0024 section 6). `strict`
+     * would drop it and break entering a practice; `none` would send the cookie
+     * on any cross-site POST, and that POST is the one path in OTS exempt from
+     * the CSRF check.
+     */
     'same_site' => env('SESSION_SAME_SITE', 'lax'),
 
     /*

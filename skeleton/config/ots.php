@@ -181,4 +181,47 @@ return [
      */
     'handoff_token_ttl' => env('OTS_HANDOFF_TOKEN_TTL'),
 
+    /*
+     * How long a signed-in session may go without being used, in minutes (Phase
+     * 2 deliverable 13, decision 0026 section 7,
+     * OpenTibbStack\Core\Identity\SessionDeadlines).
+     *
+     * Unset means 60 minutes. The limits are 5 to 120, and a value outside them
+     * is **refused rather than clamped**: this decides how long an unattended
+     * clinic screen stays able to reach medical records, and a platform that
+     * quietly served two hours where an operator wrote ten is a platform whose
+     * security setting is whatever the code felt like. A value that is not a
+     * whole number of minutes is refused for the same reason.
+     *
+     * The clock is per host. An hour of work inside one practice does not keep
+     * the central session alive, and does not keep another practice's session
+     * alive either; each is reached by its own requests, and a session nobody
+     * sends a request to is a session nobody is using. Max accepted that on
+     * 2026-12-27.
+     *
+     * It must not exceed `session.lifetime`, which is the Redis TTL and the
+     * cookie expiry: boot refuses when it does, because the store would drop the
+     * session before this rule could end it and the end would be silent.
+     */
+    'session_idle_minutes' => env('OTS_SESSION_IDLE_MINUTES'),
+
+    /*
+     * How long a signed-in session may live however busy it is, in hours (Phase
+     * 2 deliverable 13, decision 0026 section 7).
+     *
+     * Unset means 12 hours. The limits are 1 to 24, refused and not clamped, as
+     * above.
+     *
+     * Measured from the **central** sign-in and never from the last request, so
+     * that nobody stays signed in for ever by using the platform steadily. The
+     * value travels to a practice host on the handoff token row
+     * (`identity_handoff_token.session_started_at`), so entering a practice does
+     * not start a second clock, and nothing in OTS may move it forward.
+     *
+     * It must be at least the idle limit, or the idle limit could never fire;
+     * boot refuses when it is not. It needs no relation to `session.lifetime`,
+     * because that TTL slides with every request.
+     */
+    'session_absolute_hours' => env('OTS_SESSION_ABSOLUTE_HOURS'),
+
 ];

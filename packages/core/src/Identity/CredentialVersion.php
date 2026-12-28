@@ -105,11 +105,96 @@ final readonly class CredentialVersion
      */
     public function matchesPendingLocked(int $identityId): bool
     {
+        return $this->pendingVersionLocked($identityId) !== null;
+    }
+
+    /**
+     * The same locking comparison, answering **the number that matched** (task
+     * T17).
+     *
+     * `SignInSession::complete()` needs it: the session it is about to open is
+     * stamped with the credential version, and the only number that may be
+     * stamped is the one read under this lock, inside the transaction that
+     * audits the sign-in. A read afterwards could be a newer number, which would
+     * hand a stamp that looks current to a session an operator's reset has
+     * already taken back — the one thing the stamp exists to prevent (decision
+     * 0026 section 2).
+     *
+     * {@see matchesPendingLocked()} is this method asked as a yes or no, so the
+     * four callers decision 0023 section 7 lists keep the bool they had and
+     * there is one comparison rather than two.
+     *
+     * Must be called with a landlord transaction already open.
+     *
+     * @param  int  $identityId  Resolved on the server by the caller, from the
+     *                           pending state, never from input (AGENTS.md rule
+     *                           17).
+     * @return int|null The stored version when it matches what this session
+     *                  recorded; null when it does not, when the row is gone,
+     *                  when the session holds no version, or when the pending
+     *                  identity is not the one asked about.
+     */
+    public function pendingVersionLocked(int $identityId): ?int
+    {
         if ($this->pending->activeIdentityId() !== $identityId) {
-            return false;
+            return null;
         }
 
-        return $this->matches($this->storedVersion($identityId, locking: true));
+        $stored = $this->storedVersion($identityId, locking: true);
+
+        return $this->matches($stored) ? $stored : null;
+    }
+
+    /**
+     * Raise this identity's credential version by one (task T17).
+     *
+     * This is sign-out everywhere: every session of this account, on every host,
+     * carries the number it was opened against, and
+     * `Identity\EnforceSessionLifetime` compares it on the next request each of
+     * them makes (decision 0026 section 3). It is the same column, and the same
+     * statement shape, that `ots:set-identity-password` and
+     * `ots:reset-identity-factors` already raise.
+     *
+     * Raised in SQL with the query builder's `increment()` over a constant column
+     * name, never from a value loaded earlier in the request: a read-modify-write
+     * would lose a concurrent raise, which is the one thing this counter must not
+     * do (decision 0023 section 6). Nothing in the statement comes from input, so
+     * AGENTS.md rule 21 is untouched.
+     *
+     * Must be called with a landlord transaction already open, having locked the
+     * identity row — {@see lockedVersion()} is the read that takes that lock.
+     */
+    public function raise(int $identityId): void
+    {
+        $this->landlord()->table(Identity::TABLE)
+            ->where('id', $identityId)
+            ->increment('credential_version');
+    }
+
+    /**
+     * The credential version on an identity row that has already been loaded
+     * (task T17).
+     *
+     * The guard resolves the account through the Eloquent user provider, which
+     * selects the whole row, so the gate compares a stamp against a value it
+     * already holds and spends no query at all. It is here because this class
+     * owns every read of the column, and because the normalisation is this
+     * class's: MySQL hands a `BIGINT UNSIGNED` back as a string over some
+     * drivers, and the model declares no cast.
+     *
+     * @return int|null Null when the attribute is missing or is not a number, in
+     *                  which case the caller refuses — fail closed, as it does
+     *                  for a session that cannot say which version it saw.
+     */
+    public static function onRow(Identity $identity): ?int
+    {
+        $value = $identity->getAttribute('credential_version');
+
+        if (is_int($value)) {
+            return $value;
+        }
+
+        return is_string($value) && preg_match('/\A[0-9]+\z/D', $value) === 1 ? (int) $value : null;
     }
 
     /**

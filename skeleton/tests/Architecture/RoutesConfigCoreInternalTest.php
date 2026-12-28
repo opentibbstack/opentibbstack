@@ -73,6 +73,7 @@ $allowed = [
         'OpenTibbStack\Core\Access\RouteDeclarationInvalid' => 'its render rule (task T7)',
         'OpenTibbStack\Core\Identity\SignInUnavailable' => 'its render rule (task T9)',
         'OpenTibbStack\Core\Identity\RequirePasskeys' => 'the passkey availability alias (task T13)',
+        'OpenTibbStack\Core\Identity\EnforceSessionLifetime' => 'the session gate alias, and its slot in the middleware priority list (task T17)',
     ],
     'config/multitenancy.php' => [
         'OpenTibbStack\Core\Tenancy\SubdomainTenantFinder' => 'the tenant finder (task T5)',

@@ -32,6 +32,7 @@ use OpenTibbStack\Core\Database\TenantAccountHost;
 use OpenTibbStack\Core\Database\TenantDatabaseProvisioner;
 use OpenTibbStack\Core\Database\TenantObjectInventory;
 use OpenTibbStack\Core\Database\TestTenantDatabaseTeardown;
+use OpenTibbStack\Core\Identity\SessionConfigRules;
 use OpenTibbStack\Core\Models\Landlord\Tenant;
 use OpenTibbStack\Core\Queue\OtsRedisConnector;
 use OpenTibbStack\Core\Queue\OtsRedisQueue;
@@ -377,6 +378,8 @@ final class TenancyServiceProvider extends ServiceProvider
         $this->assertCentralHostsAreConfigured($config);
         $this->assertRedisIsConfigured($config);
         $this->assertSessionCookieIsHostOnly($config);
+        $this->assertSessionCookieIsSecure($config);
+        $this->assertSessionDeadlinesAreCoherent($config);
 
         // Registered here rather than in register() because it needs the
         // database manager, and nothing should force that to be built while
@@ -488,6 +491,36 @@ final class TenancyServiceProvider extends ServiceProvider
     private function assertSessionCookieIsHostOnly(Repository $config): void
     {
         SessionCookieScope::assertHostOnly($config->get(SessionCookieScope::CONFIG_KEY));
+    }
+
+    /**
+     * The session cookie travels over HTTPS and stays same-site (task T17).
+     *
+     * The other half of the rule above, and the one {@see SessionCookieScope}'s
+     * docblock hands to deliverable 13 by name. Relaxed in `local` and `testing`,
+     * where there is no TLS to mark a cookie for; see {@see SecureCookieScope}.
+     */
+    private function assertSessionCookieIsSecure(Repository $config): void
+    {
+        SecureCookieScope::assertSecure(
+            $this->app->environment(),
+            $config->get(SecureCookieScope::SECURE_CONFIG_KEY),
+            $config->get(SecureCookieScope::SAME_SITE_CONFIG_KEY),
+        );
+    }
+
+    /**
+     * The two session deadlines are inside their limits and do not contradict
+     * the session store (task T17, decision 0026 section 7).
+     *
+     * Fail closed in the same shape as the rules above. It is a boot refusal
+     * rather than a per-request check because these are operator settings, and a
+     * platform that discovered mid-request that it could not decide when a
+     * session ends has no safe answer to give.
+     */
+    private function assertSessionDeadlinesAreCoherent(Repository $config): void
+    {
+        SessionConfigRules::assertCoherent($config);
     }
 
     private function assertCentralHostsAreConfigured(Repository $config): void

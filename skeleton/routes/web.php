@@ -62,6 +62,29 @@ Route::middleware('ots.central:guest')->group(function (): void {
     Route::get('/sign-in', [SignInController::class, 'show'])->name('ots.sign-in');
     Route::post('/sign-in', [SignInController::class, 'store'])->name('ots.sign-in.attempt');
     Route::post('/sign-out', [SignInController::class, 'destroy'])->name('ots.sign-out');
+
+    /*
+    | Where a browser goes when its session has just been ended (Phase 2
+    | deliverable 13, decision 0026 sections 4 and 5, task T17).
+    |
+    | One static page with one sentence and a link onward. It exists because a
+    | sentence cannot be flashed across hosts — the practice host's session is the
+    | one being thrown away, and the central host's is a different session on a
+    | different cookie — and because neither existing page is right for both
+    | cases: /account needs an identity that has just gone, and /sign-in with no
+    | explanation leaves somebody wondering what happened to their work.
+    |
+    | ots.central:guest, so it answers to a browser with no session at all, which
+    | is exactly what the browser arriving here has. On a practice host it is the
+    | neutral not-found page like every other central path, which is why a
+    | practice host redirects to the central origin rather than to a path of its
+    | own.
+    |
+    | Nothing is carried in the URL: no cause, no practice, no next step. The gate
+    | sends every cause here with the same 303.
+    */
+    Route::get('/session-ended', [SignInController::class, 'sessionEnded'])
+        ->name('ots.session-ended');
 });
 
 /*

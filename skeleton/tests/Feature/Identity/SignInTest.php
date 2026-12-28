@@ -17,6 +17,7 @@ use OpenTibbStack\Core\Identity\VerifyCredentials;
 use OpenTibbStack\Core\Models\Landlord\AuditEntry;
 use OpenTibbStack\Core\Models\Landlord\Identity;
 use Tests\Support\RollsBackLandlordRows;
+use Tests\Support\StampsSessions;
 
 /*
  * Central sign-in, over real requests (Phase 2 deliverable 3, decisions 0004,
@@ -46,7 +47,7 @@ use Tests\Support\RollsBackLandlordRows;
  * $this->landlordAuditBaseline and never an absolute count.
  */
 
-uses(RollsBackLandlordRows::class);
+uses(RollsBackLandlordRows::class, StampsSessions::class);
 
 const T9_PASSWORD = 'correct horse battery';
 
@@ -240,15 +241,18 @@ it('signs out with nothing signed in, and audits nothing', function (): void {
 it('renders the screen to somebody who already holds a session', function (): void {
     $identity = t9SignInIdentity();
 
-    // actingAs is the only way to be signed in during task T9, which is the
-    // point of the task: the sign-in flow itself stops short of the guard.
-    $this->actingAs($identity)->get('http://ots.test/sign-in')->assertOk()->assertSee('Sign in');
+    // Signing in without the flow is the only way to be signed in during task
+    // T9, which is the point of the task: the sign-in flow itself stops short of
+    // the guard. From task T17 the session carries the stamps a real sign-in
+    // would have left, or the session gate would end it on the way in and this
+    // test would be about the gate (`Tests\Support\StampsSessions`).
+    $this->signedInWithStamps($identity)->get('http://ots.test/sign-in')->assertOk()->assertSee('Sign in');
 });
 
 it('throws an existing session away before an attempt, and refuses a wrong password', function (): void {
     $identity = t9SignInIdentity();
 
-    $this->actingAs($identity);
+    $this->signedInWithStamps($identity);
 
     $this->post('http://ots.test/sign-in', [
         'email' => 'signin@example.invalid',
@@ -263,7 +267,7 @@ it('throws an existing session away before an attempt, and refuses a wrong passw
 it('accepts a correct password from an already-signed-in browser as an ordinary attempt', function (): void {
     $identity = t9SignInIdentity();
 
-    $this->actingAs($identity);
+    $this->signedInWithStamps($identity);
 
     $this->post('http://ots.test/sign-in', [
         'email' => 'signin@example.invalid',
