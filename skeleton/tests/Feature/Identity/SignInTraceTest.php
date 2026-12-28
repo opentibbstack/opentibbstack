@@ -25,6 +25,10 @@ use Tests\Support\TotpFixtures;
  * `VerifiesCredentials::verify()` would write the typed address and the first
  * fifteen characters of the password into the application log.
  *
+ * A second setting, `zend.exception_string_param_max_len`, decides how much of a
+ * string a trace keeps. It is 15 in PHP itself and 0 in the shipped production
+ * `php.ini`, which CI runs with, so both are set here and both are put back.
+ *
  * `#[SensitiveParameter]` is what closes that, whatever the setting says, and
  * `tests/Architecture/SensitiveParameterTest.php` is what keeps the attribute on.
  * This file is the other half: it turns the setting **off**, makes the one thing
@@ -51,25 +55,33 @@ const T18_TRACED_PASSWORD = 'quintessential-badger-parade';
 beforeEach(function (): void {
     $this->traceSetting = ini_get('zend.exception_ignore_args');
 
-    $this->traceArgsAvailable = ini_set('zend.exception_ignore_args', '0') !== false;
+    $this->traceLength = ini_get('zend.exception_string_param_max_len');
+
+    $this->traceArgsAvailable = ini_set('zend.exception_ignore_args', '0') !== false
+        && ini_set('zend.exception_string_param_max_len', '15') !== false;
 });
 
 afterEach(function (): void {
     if (is_string($this->traceSetting)) {
         ini_set('zend.exception_ignore_args', $this->traceSetting);
     }
+
+    if (is_string($this->traceLength)) {
+        ini_set('zend.exception_string_param_max_len', $this->traceLength);
+    }
 });
 
 it('can turn argument capture on, or says plainly that it cannot', function (): void {
-    // `zend.exception_ignore_args` is PHP_INI_ALL, so this is expected to work and
-    // the whole file depends on it. It is asserted rather than assumed: if a build
-    // ever makes it PHP_INI_SYSTEM, the tests below would silently stop proving
+    // Both settings are PHP_INI_ALL, so this is expected to work and the whole
+    // file depends on it. It is asserted rather than assumed: if a build ever
+    // makes one PHP_INI_SYSTEM, the tests below would silently stop proving
     // anything, and this is the one that says so.
     expect($this->traceArgsAvailable)->toBeTrue(
-        'zend.exception_ignore_args could not be changed at run time on this build, so the stack-trace '
+        'The two zend.exception_ settings could not be changed at run time on this build, so the stack-trace '
         .'assertions below cannot prove what they claim. The attribute is still enforced by '
         .'tests/Architecture/SensitiveParameterTest.php, which needs no ini setting. Set '
-        .'zend.exception_ignore_args=0 in the suite php.ini and run this again, or read that test as the '
+        .'zend.exception_ignore_args=0 and zend.exception_string_param_max_len=15 in the suite php.ini '
+        .'and run this again, or read that test as the '
         .'remaining proof.',
     );
 });
